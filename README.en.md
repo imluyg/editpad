@@ -26,7 +26,7 @@ A windowed notepad built from scratch in Rust: multi-tab, session snapshot resto
 - **Chinese-friendly** — system IME inline composition (underline, following text yields, cursor advances with the composition), CJK double-width alignment layered on real glyph metrics, so the cursor, clicks, and selection never drift;
 - **Never lose work** — closing a dirty window asks nothing: snapshots are flushed write-ahead and it exits directly, and the last session is restored as-is on next launch; a runtime heartbeat does incremental backups, so a crash loses at most one interval;
 - **Every key rebindable** — every action can be remapped in Settings; the `Ctrl+E` command palette reaches any command by fuzzy search, and pressing `F4` on a palette row binds a key to that command right there (no detour through Settings);
-- **Portable distribution** — a single exe; config and snapshots are isolated by the exe's location, so multiple copies don't interfere with one another.
+- **Portable distribution** — a single exe; config and snapshots are **not** next to the exe: they are isolated by the exe's location under `%APPDATA%`, so multiple copies don't interfere with one another.
 
 ## Quick Start
 
@@ -216,7 +216,7 @@ Default is literal matching; the find bar's ".* Regex" (".* 正则") toggle swit
 
 Closing the window with unsaved changes **no longer asks for confirmation**: all dirty tabs (including unnamed ones) are automatically written to the snapshot area (`%APPDATA%\editpad\instances\<instance key>\snapshot\`) and then it exits directly — asking "save or not?" is deferred to the next launch. Writes use a write-ahead order of page files first and the manifest second, so a power cut or crash at any moment never leaves a half-written session; when snapshots total more than 64MB the oldest are evicted first. The confirmation bar's "Discard Changes" ("放弃更改") means discarding the snapshots too.
 
-**Reopening = the last interface**: On startup it silently rebuilds all tabs from the session manifest — unsaved content returns as-is from the snapshot (staying dirty), clean files automatically reload, and the tab order, active tab, and each tab's cursor and scroll position are all restored; unnamed-tab numbering continues. If the last run was an abnormal exit (the manifest lacks a proper shutdown marker), it pops a one-time "Detected an unsaved workspace" ("检测到未保存的工作区") prompt for you to choose restore or discard. Restore volume is bounded by a memory guardrail (256MB); when exceeded it keeps the active tab and summarizes in the status bar. If files were passed on the command line (double-click / "Open with"), session restore is skipped this launch and each file is opened directly; the snapshot is left untouched, so the next parameterless launch can still restore.
+**Reopening = the last interface**: On startup it silently rebuilds all tabs from the session manifest — unsaved content returns as-is from the snapshot (staying dirty), clean files automatically reload, and the tab order, active tab, and each tab's cursor and scroll position are all restored; unnamed-tab numbering continues. If the last run was an abnormal exit (the manifest lacks a proper shutdown marker), it pops a one-time "Detected an unsaved workspace" ("检测到未保存的工作区") prompt for you to choose restore or discard. Restore volume is bounded by a memory guardrail (256MB); when exceeded it keeps the active tab and summarizes in the status bar. If files were passed on the command line (double-click / "Open with"), session restore is skipped this launch and each file is opened directly; the snapshot is left untouched, so the next parameterless launch can still restore. Windows opened by an explicit launch flag (`--read-only` / `--new-instance` / `--single-file`) take no part in sessions at all: they neither restore nor write — at the cost that their own unnamed tabs will not come back after a crash.
 
 **Runtime heartbeat fallback**: While editing, every `snapshot_interval_secs` seconds (default 10, allowed 5–120) it patrols dirty tabs and incrementally writes only tabs whose content changed into the snapshot area — crash or kill mid-typing, and after restart you lose at most one interval of input. Documents over 16MB don't take part in heartbeat rewrites (written only on exit). The intermediate manifest the heartbeat writes lacks the "normal shutdown" marker, which is precisely the criterion the abnormal-exit detection uses.
 
@@ -241,6 +241,16 @@ These switches, together with theme / font size / auto-write-after-edit (default
 Config and session snapshots live in `%APPDATA%\editpad\instances\<instance key>\` — the instance key is derived automatically from **the exe's location** (FNV-1a 64-bit hash), so **each copy keeps its own data**: settings, recent files, and unsaved sessions are mutually invisible (updating / reinstalling to the same location keeps the data). On first run, a legacy-layout `%APPDATA%\editpad\` is moved wholesale into the first instance directory.
 
 The same copy runs **only one instance at a time** (the mutex name derives from the instance key; copies at different locations coexist): a second launch with a file argument writes the path into a handshake file and forwards it to the running instance, opening it in a new tab; without an argument it pops a one-time native prompt and exits.
+
+**Launch flags**: each of the three explicit flags opens its own **separate window** — it does not join the running instance, takes no instance mutex, receives no forwarded files, and neither reads nor writes session snapshots or settings:
+
+| Flag | Effect |
+|---|---|
+| `--read-only` | Window-level default read-only: opened files are locked page by page; `Ctrl+R` still unlocks and Save As is unaffected; `Ctrl+S` on a locked page is refused and autosave never writes it |
+| `--new-instance` | Open another full multi-tab window even if one is already running |
+| `--single-file` | Single-file window: no tab bar; opening another file replaces the current page (refused while unsaved); closing the last page closes the window |
+
+File-manager View/Edit presets: View `Editpad.exe --read-only --single-file "%1"`, Edit `Editpad.exe "%1"` (joins the running window). Every View opens a new window — viewer-window reuse is out of scope for this version.
 
 **Window memory**: The window position and size are recorded to `config.toml` just before closing, and the next launch restores them (drag/resize is throttled and flushed live, with a fallback write on close; geometry isn't remembered while fullscreen).
 

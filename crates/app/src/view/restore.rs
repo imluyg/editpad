@@ -15,15 +15,16 @@ impl Editpad {
             self.settings.remember_session,
         ) {
             // enable_snapshots=false 的清场已在 new() 做过；这里补上
-            // remember_session=false 的清场
+            // remember_session=false 的清场。issue #8：清场也走 `session_dir()`——
+            // Secondary 拿到 None，不会替 Primary 清会话。
             if !self.settings.remember_session {
-                if let Some(dir) = editpad_core::snapshot::snapshot_dir() {
+                if let Some(dir) = self.session_dir() {
                     editpad_core::snapshot::clear_session(&dir);
                 }
             }
             return Task::none();
         }
-        match editpad_core::snapshot::snapshot_dir() {
+        match self.session_dir() {
             Some(dir) => self.restore_from_dir(&dir),
             None => Task::none(),
         }

@@ -767,9 +767,11 @@ impl Settings {
     }
 
     /// 默认配置文件路径；拿不到数据目录时返回 None（功能自动降级）。
-    /// P101：便携模式（exe 同目录存在 `portable.txt`）下为 exe 目录内的
-    /// `config.toml`；否则走系统配置目录（Windows `%APPDATA%\editpad`），
-    /// 见 [`crate::paths`]。
+    ///
+    /// 位置＝数据根目录下的 `config.toml`，而数据根目录按 exe 路径哈希隔离
+    /// （Windows：`%APPDATA%\editpad\instances\<实例键>\`），见 [`crate::paths`]。
+    /// **不在 exe 同目录**：P101 曾引入 `portable.txt` 手动标记，P102 已换掉
+    /// 该机制（用户明确不要手动标记），全仓现在没有任何代码读它。
     pub fn config_path() -> Option<PathBuf> {
         crate::paths::data_root().map(|d| d.join("config.toml"))
     }

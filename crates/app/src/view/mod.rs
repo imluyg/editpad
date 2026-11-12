@@ -178,7 +178,9 @@ impl Editpad {
         // P39：整条标签条再包一层 mouse_area 跟踪指针位置（浮层菜单
         // 锚点数据源；只在标签条悬停时产生消息，量级可忽略）。
         let mut body = column![menubar, rule::horizontal(1)];
-        {
+        // issue #8：单文件窗口整条标签条不渲染（含右端「+」新建按钮与空白双击
+        // 入口），菜单栏保留。「窗口形态」的唯一开关就是这里。
+        if !self.launch.single_file {
             // P100 勘误：P98 把「空白双击」命中面从 Fill 占位按钮改到外层
             // mouse_area 时，strip Row 默认 Shrink 宽——外层鼠标区只盖住
             // 标签本身，右侧空白不在命中面内，双击无消息。补 width(Fill)

@@ -170,6 +170,20 @@ pub(crate) fn pending_open_stream(key: &PendingOpenPoll) -> TickStream {
 impl Editpad {
     // ---------- 多标签访问器（P21） ----------
 
+    /// 把启动计划落到**已经在场**的页上（issue #8）。
+    ///
+    /// 只做一件事：只读窗口把现有页全部上锁。为什么不在 `Default` 里做——
+    /// 初始页由 `Default` 造，那时还不知道启动参数；`new()` 建好状态后补这一次。
+    /// 幂等；非只读窗口是纯空转。
+    pub(crate) fn apply_launch_defaults(&mut self) {
+        if !self.launch.read_only {
+            return;
+        }
+        for tab in &mut self.tabs {
+            tab.editor.borrow_mut().read_only = true;
+        }
+    }
+
     /// 新建标签页的唯一出口：`Tab::empty()` + 套用全局字号设置。
     ///
     /// 历史教训（P43）：曾有多处直接用 `Tab::empty()` 建页——`EditorCore`
@@ -180,6 +194,11 @@ impl Editpad {
     /// （fresh_tab 幂等，重复应用无害）。
     pub(crate) fn fresh_tab(&mut self) -> Tab {
         let tab = Tab::empty();
+        // issue #8：只读窗口的新页（含装载占位页）从出生就锁着。三处应用点之一，
+        // 另两处是 `apply_launch_defaults`（初始页）与 `Loaded` 结算（每次装载）。
+        if self.launch.read_only {
+            tab.editor.borrow_mut().read_only = true;
+        }
         // 设置里的字号可能未归一（旧配置/手改），与 boot 同一 clamp 规则
         tab.editor
             .borrow_mut()
@@ -415,7 +434,7 @@ impl Editpad {
         self.manifest_committed_rev != self.manifest_rev
     }
 
-    pub(crate) fn new(cli_files: Vec<PathBuf>) -> (Self, Task<Message>) {
+    pub(crate) fn new(launch: LaunchPlan, cli_files: Vec<PathBuf>) -> (Self, Task<Message>) {
         // P33：先把 Family::Monospace 的解析目标钉到 CJK 等宽候选（幂等、
         // 进程内一次）——必须发生在首帧排版之前，否则排版缓存里已固化的
         // 逐字回退不会重排
@@ -445,7 +464,7 @@ impl Editpad {
         let gutter_font_family =
             pick_gutter_font_family(&available_fonts).map(|name| leak_font_family(name.to_owned())); // P29：快照总开关关闭时清空存量快照区——只关开关不清数据等于没关
                                                                                                      // （对齐 P20「记住最近文件」先例）
-        if !settings.enable_snapshots {
+        if launch.restores_session() && !settings.enable_snapshots {
             if let Some(dir) = editpad_core::snapshot::snapshot_dir() {
                 editpad_core::snapshot::clear_session(&dir);
             }
@@ -454,6 +473,7 @@ impl Editpad {
         // 设置里的字号可能未归一（旧配置/手改），boot 时按同一规则 clamp
         let font_size = editor::normalize_font_size(settings.font_size);
         let mut state = Self {
+            launch,
             settings,
             dark_mode,
             available_fonts,
@@ -462,6 +482,9 @@ impl Editpad {
             gutter_font_family,
             ..Self::default()
         };
+        // issue #8：只读窗口的第一页是 `Default` 造的那一页（那时还不知道启动
+        // 计划），状态建好之后补一次；`fresh_tab` 与 `Loaded` 结算是另外两处。
+        state.apply_launch_defaults();
         {
             let mut ed = state.cur_handle.borrow_mut();
             ed.set_font_size(font_size);
@@ -505,7 +528,13 @@ impl Editpad {
         // 输出」在窗口创建初期丢失，CaretTick 类延时输出正常；详见
         // 归档第 79 轮）。
         let (mut state, boot_task) = if cli_files.is_empty() {
-            let task = state.boot_restore();
+            // issue #8：Secondary（显式启动模式）不恢复会话——空白窗口。
+            // 数据不删：Primary 的清单原封留着，下次普通启动照旧恢复。
+            let task = if state.launch.restores_session() {
+                state.boot_restore()
+            } else {
+                Task::none()
+            };
             (state, task)
         } else {
             state.boot_cli_kickoff(cli_files);
@@ -956,15 +985,7 @@ impl Editpad {
                 if self.dismiss_all_prompts() {
                     return Task::none();
                 }
-                match self.main_window {
-                    Some(id) => self.update(Message::CloseRequested(id)),
-                    // P386 同款：全新会话还没捕获主窗口 id，先问运行时；
-                    // 一次性意图由 `MainWindowResolved` 兑现或作废。
-                    None => {
-                        self.pending_window_toggle = Some(PendingWindowToggle::Close);
-                        iced::window::oldest().map(Message::MainWindowResolved)
-                    }
-                }
+                self.request_window_close()
             }
             _ => Task::none(),
         }
@@ -1059,14 +1080,31 @@ impl Editpad {
         had
     }
 
+    /// 请求关闭主窗口（与点「×」/裸 Esc 同一条路径：`CloseRequested` →
+    /// 快照直退或未保存确认条）。
+    ///
+    /// P386 同款：主窗口 id 只在收到关窗请求时捕获，**全新会话恒为 `None`**
+    /// （`tests/chrome.rs` 的夹具注释写着这句）。直接调 `handle_close_request`
+    /// 在那种会话里是空操作——所以没有 id 就先问运行时，把这次关闭挂成一次性
+    /// 意图，由 `MainWindowResolved` 兑现（拿到 id 就重放，拿不到整份作废）。
+    ///
+    /// 两个消费者：裸 Esc（空场）与单文件窗口的「关最后一页」。
+    pub(crate) fn request_window_close(&mut self) -> Task<Message> {
+        match self.main_window {
+            Some(id) => self.update(Message::CloseRequested(id)),
+            None => {
+                self.pending_window_toggle = Some(PendingWindowToggle::Close);
+                iced::window::oldest().map(Message::MainWindowResolved)
+            }
+        }
+    }
+
     // ---------- domain methods (round 81 Phase 1: update() split) ----------
     /// 域：会话/快照/关窗/窗口。臂体自原 update() 逐字搬移，零行为变更。
     fn update_session(&mut self, msg: Message) -> Task<Message> {
         match msg {
             // ---------- 关闭确认 ----------
-            Message::CloseRequested(id) => {
-                self.handle_close_request(id, editpad_core::snapshot::snapshot_dir())
-            }
+            Message::CloseRequested(id) => self.handle_close_request(id, self.session_dir()),
             Message::ConfirmSaveAndClose => {
                 self.confirm_visible = false;
                 self.pending_close = true;
@@ -1076,21 +1114,15 @@ impl Editpad {
                     None => self.save_as_dialog(),
                 }
             }
-            Message::DiscardAndClose => {
-                self.discard_all_and_close(editpad_core::snapshot::snapshot_dir())
-            }
+            Message::DiscardAndClose => self.discard_all_and_close(self.session_dir()),
             Message::CancelClose => {
                 self.confirm_visible = false;
                 self.pending_close = false;
                 Task::none()
             }
             // ---------- 启动会话恢复（P30） ----------
-            Message::SessionRecoverAccepted => {
-                self.accept_session_recover(editpad_core::snapshot::snapshot_dir())
-            }
-            Message::SessionRecoverDiscarded => {
-                self.discard_session_recover(editpad_core::snapshot::snapshot_dir())
-            }
+            Message::SessionRecoverAccepted => self.accept_session_recover(self.session_dir()),
+            Message::SessionRecoverDiscarded => self.discard_session_recover(self.session_dir()),
             Message::SnapshotHeartbeatTick => {
                 // P149：节拍已改订阅时钟驱动（subscription 按快照底座开关/
                 // 模式门控），本臂只做巡检，不再自我续期。
@@ -1107,12 +1139,8 @@ impl Editpad {
                 if self.heartbeat_inflight {
                     return Task::none();
                 }
-                // 目录解析走注入点（生产为 None → 系统配置目录）
-                let dir = self
-                    .snapshot_dir_override
-                    .clone()
-                    .or_else(editpad_core::snapshot::snapshot_dir);
-                let Some(dir) = dir else {
+                // 目录解析走唯一开关（Secondary 恒 None = 心跳整体不写）
+                let Some(dir) = self.session_dir() else {
                     return Task::none();
                 };
                 match self.prepare_heartbeat_commit(&dir) {
@@ -1259,10 +1287,14 @@ impl Editpad {
         } else {
             Subscription::none()
         };
-        let heartbeat = if session_restore_allowed(
-            self.settings.enable_snapshots,
-            self.settings.remember_session,
-        ) && self.settings.exit_mode == editpad_core::EXIT_MODE_SNAPSHOT
+        // issue #8：心跳只在 Primary 挂——Secondary 不写会话（`session_dir` 那道
+        // 闸也拦得住写盘，但订阅本身也不该白跑一拍一拍的心跳）。
+        let heartbeat = if self.launch.restores_session()
+            && session_restore_allowed(
+                self.settings.enable_snapshots,
+                self.settings.remember_session,
+            )
+            && self.settings.exit_mode == editpad_core::EXIT_MODE_SNAPSHOT
         {
             Subscription::run_with(
                 TickKind::Heartbeat {
@@ -1280,7 +1312,13 @@ impl Editpad {
         };
         // P210：转发轮询不再走 TickKind 表——它是唯一「空拍不出声」的流，
         // 与周期节拍共用一张表会让「每拍必出声」这个前提变得含糊。
-        let pending_open = Subscription::run_with(PENDING_OPEN_POLL, pending_open_stream);
+        // issue #8：只有 Primary 轮询。Secondary 不取互斥体，若也挂这条流就会
+        // 出现「两个窗口抢同一批转发文件」——文件进了不是用户以为的那个窗口。
+        let pending_open = if self.launch.polls_pending_open() {
+            Subscription::run_with(PENDING_OPEN_POLL, pending_open_stream)
+        } else {
+            Subscription::none()
+        };
         // P10 的查找扫描走 Task::perform（见 schedule_find_scan），不经订阅
         // 0.14 没有 keyboard::on_key_press 了，用 listen_with 手动过滤按键；
         // 同一条流顺带捕获拖拽文件（FileDropped；FileHovered 忽略）。
@@ -1407,6 +1445,12 @@ impl Editpad {
     /// 成功侧**不动**状态栏：改一项就冒一句「已保存」会把状态栏变成噪音，
     /// 用户也就分不清哪一次是真失败。
     pub(crate) fn persist_settings(&mut self) {
+        // issue #8：Secondary 不落盘设置。它启动时读到的是旧快照，写出去会
+        // 覆盖 Primary 期间改过的字段（last-wins lost update）；窗口几何、
+        // 最近文件、显式设置三项共享写也一并由这一闸兜住。
+        if !self.launch.persists_settings() {
+            return;
+        }
         let result = match &self.settings_path_override {
             Some(path) => self.settings.save_to(path),
             None => self.settings.save(),
@@ -1418,6 +1462,21 @@ impl Editpad {
                 &error.to_string(),
             ));
         }
+    }
+
+    /// 本次启动可用的会话目录：Secondary 恒 `None`（不读、不写、不清场）。
+    ///
+    /// 「Secondary 不污染 Primary 会话」的唯一开关——散落的
+    /// `snapshot::snapshot_dir()` 调用一律改走这里。**先折叠测试注入点**
+    /// `snapshot_dir_override`（与心跳那边同一次序）：不折叠的话，用例的
+    /// 关窗路会绕过临时目录去写真实 `%APPDATA%`。
+    pub(crate) fn session_dir(&self) -> Option<PathBuf> {
+        if !self.launch.restores_session() {
+            return None;
+        }
+        self.snapshot_dir_override
+            .clone()
+            .or_else(editpad_core::snapshot::snapshot_dir)
     }
 
     /// P126 的那把尺**只允许有一处**：全屏期间窗口尺寸与位置都是全屏值，

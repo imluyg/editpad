@@ -140,8 +140,8 @@ impl Editpad {
                 let mut tasks: Vec<Task<Message>> = Vec::new();
                 // P126：.LOG 首行时间戳是否已追加（Ok 臂内置位，装载尾部重新置脏）
                 let mut log_appended = false;
-                // P445：本次装载落进的是磁盘只读文件——出声排在整臂收尾之后
-                let mut read_only_notice = false;
+                // P445/issue #8：本次装载要不要「出声」、出哪一句——排在整臂收尾之后
+                let mut read_only_notice: Option<editpad_core::Key> = None;
                 // P133/A8：一次性跳转意图先摘走，只在「本次装载真的落进了某个页」
                 // 时兑现给**接收文件的那一页**；其余出口（结果丢弃/加载失败）自然
                 // 作废。写在 match 之外并作用于「当时的活动页」曾让一次取消或一次
@@ -154,6 +154,9 @@ impl Editpad {
                 // 页 id（本臂稍后在 RefMut 作用域内不方便再读 self.tabs）。
                 let monitor_intent = self.monitor_pending.take();
                 let target_id = target.and_then(|i| self.tabs.get(i).map(|t| t.id));
+                // issue #8：只读窗口在每次装载时重新施加默认值——先取出，
+                // 避免下面 `tab` 的可变借用期间还要读 `self.launch`。
+                let launch_read_only = self.launch.read_only;
                 match (result, target) {
                     (Ok((doc, sample, encoding)), Some(target)) => {
                         // P22：语言解析下沉 core——扩展名别名层 + 无扩展名
@@ -258,9 +261,21 @@ impl Editpad {
                         // 共用同一个开关，于是拒收文案、跨标签替换跳过、拖放拒绝
                         // 全部现成）。**只置真不清真**：手动解除是用户在这一页上
                         // 明确表过的态，装载不该替他解开。
+                        // issue #8 的例外：`--read-only` 窗口每次装载都重新上锁
+                        // （见 R-26）；这里先按磁盘属性判，再让窗口默认值覆盖。
                         if crate::file_is_read_only(&job.path) {
                             tab.editor.borrow_mut().read_only = true;
-                            read_only_notice = target == self.active_tab && !is_restore;
+                            if target == self.active_tab && !is_restore {
+                                read_only_notice = Some(editpad_core::Key::StReadOnlyFromDisk);
+                            }
+                        }
+                        if launch_read_only {
+                            tab.editor.borrow_mut().read_only = true;
+                            if target == self.active_tab && !is_restore {
+                                // 窗口级提示优先：别复用「磁盘只读」那句，
+                                // 否则用户会以为文件属性被改了。
+                                read_only_notice = Some(editpad_core::Key::StReadOnlyWindow);
+                            }
                         }
                         // P25：真实文件已就位，未命名序号使命完成
                         tab.untitled_num = None;
@@ -381,8 +396,8 @@ impl Editpad {
                 }
                 // P445：只读出声排在链尾。本臂中间有 `status.clear()`（装载成功
                 // 要抹掉上一条），恢复汇总也在这之后写状态——早写必被覆盖。
-                if read_only_notice {
-                    self.set_status(self.t(editpad_core::Key::StReadOnlyFromDisk).to_owned());
+                if let Some(key) = read_only_notice {
+                    self.set_status(self.t(key).to_owned());
                 }
                 // （跳转意图已在 match 前摘走、Ok 臂内按接收页兑现；到这里
                 //  只剩任务收尾——失败/丢弃出口的意图自然作废）
@@ -574,7 +589,8 @@ impl Editpad {
                     self.pending_close = false;
                     if idx == self.active_tab {
                         if snapshot_exit {
-                            if let Some(dir) = editpad_core::snapshot::snapshot_dir() {
+                            // issue #8：Secondary 拿到 None ⇒ 不写会话，直接走关窗
+                            if let Some(dir) = self.session_dir() {
                                 return self.exit_via_snapshot(&dir);
                             }
                         }
@@ -1200,6 +1216,11 @@ impl Editpad {
         // 落点由 `target_tab_for_open` 决定：当前页是空净未命名页才就地打开，
         // 否则一律新开一页。新页不会覆盖当前页的未保存内容，所以打开这条路
         // 不需要任何「放弃并打开」裁决（原确认流会清掉原页的 ● 却把内容留下）。
+        // issue #8：单文件窗口只有一个页 ⇒ 打开即替换；脏页第一版直接拒绝
+        // （落点函数返回下标、无法拒绝，故判据单独放在这里）。
+        if !self.single_file_replace_allowed() {
+            return Task::none();
+        }
         let tab = self.target_tab_for_open();
         self.start_loading(path, tab)
     }
@@ -1411,6 +1432,15 @@ impl Editpad {
         };
         // 本页常规落盘：目标 = 已归属的路径，编码 = 该页显式选过的偏好（P67）
         let encoding = tab.save_encoding;
+        // issue #8：只读页不许写盘（Ctrl+S 与「保存并关闭」共用这一处闸）。
+        // 判据必须按**本页**取：`read_only_blocks_write` 查的是活动页，而
+        // `CloseTabSave(idx)` 的 idx 是从页 id 现地解析出来的（切页不清关页
+        // 确认条），它可以指向后台页。另存为走 `save_page_as`，不受此闸影响。
+        let read_only = tab.editor.borrow().read_only;
+        if read_only {
+            self.set_status(self.t(editpad_core::Key::StDocReadOnlyLocked).to_owned());
+            return (Task::none(), false);
+        }
         self.start_save(idx, &path, encoding, true, as_close_chain)
     }
 
@@ -1525,13 +1555,17 @@ impl Editpad {
 
     /// 单个标签页的自动保存是否就绪：已命名、有未存改动、
     /// 无在途 IO、不与手动保存互斥、本页没有挂起任务。
-    pub(super) fn tab_autosave_ready(&self, idx: usize) -> bool {
+    pub(crate) fn tab_autosave_ready(&self, idx: usize) -> bool {
         self.settings.autosave_enabled
             && self.tabs[idx].dirty
             && self.tabs[idx].path.is_some()
             && self.active_load.is_none()
             && !self.busy
             && !self.tabs[idx].autosave_inflight
+            // issue #8：只读页不是「晚点再写」而是「这次不许写」。只堵 Ctrl+S
+            // 不够——编辑后 2 秒防抖窗内按 Ctrl+R 上锁，那次写盘照样会落
+            // （`update/find.rs` 的同族注释早就把这条列为已知危险）。
+            && !self.tabs[idx].editor.borrow().read_only
     }
 
     /// 编辑后调用：遍历全部标签页，把所有就绪页各排一个「睡满防抖窗 →

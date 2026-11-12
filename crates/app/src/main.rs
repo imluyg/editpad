@@ -13,7 +13,12 @@
 //! * 键盘编辑在应用层订阅统一分发；鼠标与输入法在控件层处理；
 //! * 撤销/重做基于 rope 的廉价结构共享快照。
 
+mod cli;
 mod editor;
+
+// 启动期命令行：解析、启动模式与帮助文案都在 `cli` 模块（issue #8 起单遍扫描）。
+// 这里再导出一次，让 `update` / `view` / 测试经 `use super::*` 直接可用。
+pub(crate) use cli::{parse_cli, CliOption, LaunchPlan};
 
 use std::collections::{HashMap, VecDeque};
 use std::fs;
@@ -46,25 +51,39 @@ fn main() -> iced::Result {
     // 两者都有副作用（迁移遗留数据 / 建窗），而用户此刻并不想开窗口。
     // 修前这两个选项被当「未知选项」静默忽略，`editpad --help` 的结果是
     // 打开一个空白窗口——正是用户第一反应会试的入口。
+    //
+    // issue #8：解析改成**单遍**（`cli::parse_cli`）——选项、启动模式、文件
+    // 三件事一次扫完，不再各写一遍 `--` 语义。启动计划在互斥判定之前定下来：
+    // 显式模式 = Secondary，连互斥体都不取（见 `LaunchPlan`）。
     let argv: Vec<std::ffi::OsString> = std::env::args_os().collect();
-    if let Some(opt) = parse_cli_option(argv.iter().cloned()) {
+    let cli = parse_cli(argv);
+    if let Some(opt) = cli.option {
         emit_cli_text(match opt {
             CliOption::Help => HELP_TEXT,
             CliOption::Version => VERSION_LINE,
         });
         return Ok(());
     }
+    // 拼错的启动开关不许静默忽略：忽略 = 退化成普通启动，把文件以**可写**
+    // 状态转发进已运行窗口。对文件管理器的 View 预设这是最坏的失败形态，
+    // 所以这里在单实例判定之前就把话说清楚并退出。
+    if let Some(flag) = &cli.unknown_mode_flag {
+        emit_cli_text(&unknown_mode_flag_message(flag));
+        return Ok(());
+    }
+    let plan = cli.plan;
     // P103：命令行参数 = 待打开文件。资源管理器「双击文件」/右键
     // 「打开方式」/多选右键「打开」都会把文件路径作为 argv 传给本程序
     // （拖动进窗口走 FileDropped 事件，是另一条路）。必须在单实例
     // 判定之前解析——第二实例要靠它决定「转发」还是「弹提示」
-    let cli_files = parse_cli_file_args(argv);
+    let cli_files = cli.files;
     // 单实例互斥：同一份拷贝（同 exe 位置 → 同实例键）只允许一个进程。
     // 有待开文件的第二实例把路径**转发**给已运行实例（握手文件 + 轮询，
     // 在新标签页打开）后静默退出；裸启动的第二实例才弹提示。
     // 拦截必须先于任何 iced/配置初始化——配置加载会触发遗留数据迁移
-    // 等副作用，绝不与已运行实例并发
-    if !single_instance::acquire_single_instance() {
+    // 等副作用，绝不与已运行实例并发。
+    // 显式启动模式（Secondary）整段跳过：它不取互斥体、不转发，直接建窗。
+    if plan.takes_instance_mutex() && !single_instance::acquire_single_instance() {
         if cli_files.is_empty() {
             single_instance::notify_already_running();
         } else if !single_instance::forward_pending_open(&cli_files) {
@@ -83,10 +102,18 @@ fn main() -> iced::Result {
     // 默认尺寸居中；配置损坏等异常均回退，不影响启动）
     let geometry = editpad_core::Settings::load();
     let (window_size, window_position) = restore_window_geometry(&geometry);
-    // boot 函数不收参数，用闭包捕获文件清单传入——boot 仅在事件循环
+    // Secondary 错开 Primary 约 40px，避免两个窗口完全重合；读几何、不写几何
+    // （几何落盘在 `persist_settings` 的 Secondary 闸上）。没有具体坐标时保持
+    // 居中——按监视器算中心要等建窗，v1 不做。
+    let window_position = if plan.is_secondary() {
+        offset_secondary_position(window_position)
+    } else {
+        window_position
+    };
+    // boot 函数不收参数，用闭包捕获启动计划与文件清单传入——boot 仅在事件循环
     // 启动时调用一次，clone 开销可忽略。
     iced::application(
-        move || Editpad::new(cli_files.clone()),
+        move || Editpad::new(plan, cli_files.clone()),
         Editpad::update,
         Editpad::view,
     )
@@ -121,38 +148,27 @@ const HELP_TEXT: &str = concat!(
     "选项:\n",
     "  -h, --help              显示本帮助后退出\n",
     "  -V, --version           显示版本号后退出\n",
+    "      --read-only         只读窗口：打开的文件默认锁定（Ctrl+R 逐页解锁）\n",
+    "      --new-instance      另开一个独立窗口，不并入已运行实例\n",
+    "      --single-file       单文件窗口（不显示标签栏，打开即替换）\n",
     "      --                  其后全部按文件路径处理（含以 - 开头的文件名）\n",
     "\n",
     "说明:\n",
     "  资源管理器双击文件、右键「打开方式」、多选打开，都会把路径作为命令行\n",
     "  参数传入。同一份拷贝同时只运行一个实例，第二实例带文件参数时会把路径\n",
     "  转发给已运行的窗口后自行退出。\n",
+    "  三个启动开关任一出现 = 独立窗口：不取实例互斥、不接收转发、不读写\n",
+    "  会话快照、不保存设置。--read-only 的锁是窗口级默认值，不是文件锁。\n",
 );
 
-/// 启动期就要处理的命令行选项（与待开文件互斥）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CliOption {
-    Help,
-    Version,
-}
-
-/// 识别 `--help` / `--version`（纯函数便于单测）。
+/// `--read-*` / `--new-*` / `--single-*` 里不认识的形态：说清楚并退出。
 ///
-/// 与 [`parse_cli_file_args`] 同口径：跳过程序自身路径，`--` 之后停止
-/// 扫描（让 `-- --help` 这样的合法文件名不被误判成选项）。
-fn parse_cli_option<I>(args: I) -> Option<CliOption>
-where
-    I: IntoIterator<Item = std::ffi::OsString>,
-{
-    for arg in args.into_iter().skip(1) {
-        match arg.to_string_lossy().as_ref() {
-            "--" => break,
-            "--help" | "-h" => return Some(CliOption::Help),
-            "--version" | "-V" => return Some(CliOption::Version),
-            _ => {}
-        }
-    }
-    None
+/// 为什么出声：静默忽略 = 退化成普通启动，文件会被转发进已运行窗口并以
+/// **可写**状态打开（issue #8 的 View 预设最怕这个）。
+fn unknown_mode_flag_message(flag: &str) -> String {
+    format!(
+        "未知选项：{flag}\n\n启动开关只有三个：\n  --read-only    只读窗口（Ctrl+R 可逐页解锁）\n  --new-instance 另开一个独立窗口\n  --single-file  单文件窗口（不显示标签栏）\n\n拼错的开关不会被当成普通启动，以免把文件以可写状态并入已运行窗口。"
+    )
 }
 
 /// 输出命令行文本（`--help` / `--version` 的结果）。
@@ -172,36 +188,18 @@ fn emit_cli_text(text: &str) {
     }
 }
 
-/// 收集命令行传入的待打开文件路径（P103：双击文件 / 「打开方式」/
-/// 多选右键「打开」时资源管理器把全部路径作为 argv 传给本程序）。
+/// Secondary 窗口错开 Primary 的位置（读几何后偏移约 40px，避免完全重合）。
 ///
-/// 约定（纯函数便于单测）：
-/// * 第 0 个参数是程序自身路径，跳过；
-/// * `--` 之后全部视为文件路径（让以 `-` 开头的合法文件名也能打开）；
-/// * 其余以 `-` 开头的参数按未知选项忽略（本程序尚无任何命令行选项）；
-/// * 其余按文件路径原样收集——用 `args_os` 全程不经 UTF-8 转换，
-///   非 Unicode 文件名（GBK 等）也能无损打开。
-fn parse_cli_file_args<I>(args: I) -> Vec<PathBuf>
-where
-    I: IntoIterator<Item = std::ffi::OsString>,
-{
-    let mut files = Vec::new();
-    let mut options_done = false;
-    for arg in args.into_iter().skip(1) {
-        if options_done {
-            files.push(PathBuf::from(arg));
-            continue;
+/// 只有已知具体坐标时才偏移：`Centered` 要按监视器尺寸算中心，得等建窗，
+/// v1 不做。Secondary 不回写几何，所以这个偏移不会累积。
+fn offset_secondary_position(position: window::Position) -> window::Position {
+    const OFFSET: f32 = 40.0;
+    match position {
+        window::Position::Specific(p) => {
+            window::Position::Specific(Point::new(p.x + OFFSET, p.y + OFFSET))
         }
-        let lossy = arg.to_string_lossy();
-        if lossy == "--" {
-            options_done = true;
-        } else if lossy.starts_with('-') {
-            // 未知选项：忽略并继续（无选项可解析，任何 `-x` 都不可能是文件）
-        } else if !lossy.is_empty() {
-            files.push(PathBuf::from(arg));
-        }
+        other => other,
     }
-    files
 }
 
 /// Windows 把**最小化**窗口的矩形报成 `(-32000, -32000)`。这个值绝不能参与

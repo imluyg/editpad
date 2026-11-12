@@ -90,6 +90,13 @@ pub(crate) struct Editpad {
     /// 记 id 而不是下标：见定案 R-14。
     pub(crate) pending_save_as: Option<(u64, PathBuf)>,
 
+    // ---------- 启动模式（issue #8） ----------
+    /// 本次启动的计划：普通启动 = Primary；带 `--read-only` / `--new-instance` /
+    /// `--single-file` 任一 = Secondary（独立窗口：不取互斥体、不轮询转发、
+    /// 不读/写会话快照、不落盘设置）。`Default` = Primary，测试可直接构造
+    /// Secondary（赋 `launch` 后调 `apply_launch_defaults`）。
+    pub(crate) launch: LaunchPlan,
+
     // ---------- 设置 ----------
     pub(crate) settings: editpad_core::Settings,
     /// 配置文件注入点（测试用）；None = 系统配置目录。
@@ -471,6 +478,7 @@ impl Default for Editpad {
             status: String::new(),
             status_is_error: false,
             pending_backup_notice: None,
+            launch: LaunchPlan::default(),
             settings: editpad_core::Settings::default(),
             settings_path_override: None,
             settings_visible: false,

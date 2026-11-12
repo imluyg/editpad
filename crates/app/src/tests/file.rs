@@ -2277,26 +2277,29 @@ fn load_stream_reports_failure_when_loader_panics() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-// ---------- P103：命令行参数打开（双击文件 / 「打开方式」） ----------
+// ---------- P103 / issue #8：命令行参数（双击文件 / 「打开方式」/ 启动开关） ----------
+
+/// 模拟一次真实启动：第 0 个参数是 exe，后面是用户敲的。
+fn cli_argv(xs: &[&str]) -> Vec<std::ffi::OsString> {
+    std::iter::once("editpad.exe")
+        .chain(xs.iter().copied())
+        .map(std::ffi::OsString::from)
+        .collect()
+}
 
 #[test]
-fn cli_file_args_skips_exe_and_options_honors_dashdash() {
-    use std::ffi::OsString;
+fn cli_files_skip_exe_and_options_honor_dashdash() {
     // 模拟资源管理器调用：exe 路径 + 两个真实文件 + 一个未知选项 +
     // `--` 后以 `-` 开头的合法文件名
-    let args: Vec<OsString> = [
-        "E:\\Tools\\editpad.exe",
+    let args = cli_argv(&[
         "C:/notes/a.txt",
         "-fullscreen",
         "--",
         "-dash-name.md",
         "D:/logs/app.log",
-    ]
-    .iter()
-    .map(OsString::from)
-    .collect();
+    ]);
     assert_eq!(
-        parse_cli_file_args(args),
+        parse_cli(args).files,
         vec![
             PathBuf::from("C:/notes/a.txt"),
             PathBuf::from("-dash-name.md"),
@@ -2306,20 +2309,20 @@ fn cli_file_args_skips_exe_and_options_honors_dashdash() {
 }
 
 #[test]
-fn cli_file_args_without_files_is_empty() {
-    use std::ffi::OsString;
+fn cli_without_files_is_empty() {
     // 无参数（直接双击 exe）：空清单 = 走会话恢复原行为
     assert!(
-        parse_cli_file_args(vec![OsString::from("editpad.exe")]).is_empty(),
+        parse_cli(cli_argv(&[])).files.is_empty(),
         "仅有程序自身参数时应无可打开文件"
     );
-    // 纯选项启动（未来预留）：同样不开文件
+    // 纯选项启动：同样不开文件
     assert!(
-        parse_cli_file_args(vec![
-            OsString::from("editpad.exe"),
-            OsString::from("--help"),
-        ])
-        .is_empty(),
+        parse_cli(cli_argv(&["--help"])).files.is_empty(),
+        "选项不是文件"
+    );
+    // 未知选项照旧忽略（既有契约：资源管理器可能夹带别的开关）
+    assert!(
+        parse_cli(cli_argv(&["-fullscreen"])).files.is_empty(),
         "未知选项一律忽略"
     );
 }
@@ -2328,49 +2331,102 @@ fn cli_file_args_without_files_is_empty() {
 /// `editpad --help` 的结果是打开一个空白窗口。
 #[test]
 fn cli_help_and_version_options_are_recognized() {
-    use std::ffi::OsString;
-    let args = |xs: &[&str]| -> Vec<OsString> {
-        std::iter::once("editpad.exe")
-            .chain(xs.iter().copied())
-            .map(OsString::from)
-            .collect()
-    };
-    assert_eq!(parse_cli_option(args(&["--help"])), Some(CliOption::Help));
-    assert_eq!(parse_cli_option(args(&["-h"])), Some(CliOption::Help));
-    assert_eq!(
-        parse_cli_option(args(&["--version"])),
-        Some(CliOption::Version)
-    );
-    assert_eq!(parse_cli_option(args(&["-V"])), Some(CliOption::Version));
+    let opt = |xs: &[&str]| parse_cli(cli_argv(xs)).option;
+    assert_eq!(opt(&["--help"]), Some(CliOption::Help));
+    assert_eq!(opt(&["-h"]), Some(CliOption::Help));
+    assert_eq!(opt(&["--version"]), Some(CliOption::Version));
+    assert_eq!(opt(&["-V"]), Some(CliOption::Version));
     // 文件与选项混排：选项优先（此刻用户要看帮助，不是打开文件）
-    assert_eq!(
-        parse_cli_option(args(&["C:/a.txt", "--help"])),
-        Some(CliOption::Help)
-    );
+    assert_eq!(opt(&["C:/a.txt", "--help"]), Some(CliOption::Help));
     // 无选项 = 照旧打开文件 / 恢复会话
-    assert_eq!(parse_cli_option(args(&[])), None);
-    assert_eq!(parse_cli_option(args(&["C:/a.txt"])), None);
-    assert_eq!(parse_cli_option(args(&["-fullscreen"])), None);
+    assert_eq!(opt(&[]), None);
+    assert_eq!(opt(&["C:/a.txt"]), None);
+    assert_eq!(opt(&["-fullscreen"]), None);
+    // 先出现的优先（与旧实现同序）：--version 在前就报版本
+    assert_eq!(opt(&["--version", "--help"]), Some(CliOption::Version));
 }
 
 /// `--` 之后一律按文件路径处理：`editpad -- --help` 要打开一个叫
 /// `--help` 的文件，而不是打印帮助。
 #[test]
 fn cli_option_scan_stops_after_double_dash() {
-    use std::ffi::OsString;
-    let args: Vec<OsString> = ["editpad.exe", "--", "--help", "-V"]
-        .iter()
-        .map(OsString::from)
-        .collect();
+    let cli = parse_cli(cli_argv(&["--", "--help", "-V", "--read-only"]));
     assert_eq!(
-        parse_cli_option(args.clone()),
-        None,
+        cli.option, None,
         "`--` 之后的 --help / -V 是文件名，不得被当选项"
     );
     assert_eq!(
-        parse_cli_file_args(args),
-        vec![PathBuf::from("--help"), PathBuf::from("-V")],
-        "同一份参数的另一半口径：两个都当文件"
+        cli.files,
+        vec![
+            PathBuf::from("--help"),
+            PathBuf::from("-V"),
+            PathBuf::from("--read-only"),
+        ],
+        "同一份参数的另一半口径：`--` 之后连启动开关也是文件名"
+    );
+    assert_eq!(cli.plan, LaunchPlan::default(), "`--` 之后不再识别开关");
+}
+
+/// issue #8：三只启动开关可出现在文件前/后；组合即叠加。
+#[test]
+fn cli_launch_flags_mix_with_files_and_stack() {
+    let cli = parse_cli(cli_argv(&["--read-only", "C:/a.txt", "--single-file"]));
+    assert!(cli.plan.read_only);
+    assert!(cli.plan.single_file);
+    assert!(!cli.plan.new_instance);
+    assert_eq!(cli.files, vec![PathBuf::from("C:/a.txt")]);
+
+    // 只有开关、没有文件
+    let cli = parse_cli(cli_argv(&["--new-instance"]));
+    assert!(cli.plan.new_instance);
+    assert!(cli.files.is_empty());
+
+    // 三个叠加：窗口形态看 single-file，锁看 read-only（报告 §3.3）
+    let cli = parse_cli(cli_argv(&[
+        "--read-only",
+        "--new-instance",
+        "--single-file",
+    ]));
+    assert_eq!(
+        cli.plan,
+        LaunchPlan {
+            read_only: true,
+            new_instance: true,
+            single_file: true,
+        }
+    );
+}
+
+/// issue #8：三个新开关的前缀兜底——拼错要出声，不能静默退化成普通启动
+/// （那会把文件以可写状态转发进已运行窗口，是 View 预设最坏的失败形态）。
+#[test]
+fn cli_misspelled_launch_flag_is_reported_not_ignored() {
+    let cli = parse_cli(cli_argv(&["--read-onyl", "C:/a.txt"]));
+    assert_eq!(cli.unknown_mode_flag.as_deref(), Some("--read-onyl"));
+    assert_eq!(cli.plan, LaunchPlan::default(), "拼错的开关不许生效");
+    assert_eq!(cli.files, vec![PathBuf::from("C:/a.txt")]);
+
+    assert_eq!(
+        parse_cli(cli_argv(&["--new-instnce"]))
+            .unknown_mode_flag
+            .as_deref(),
+        Some("--new-instnce")
+    );
+    assert_eq!(
+        parse_cli(cli_argv(&["--single-filex"]))
+            .unknown_mode_flag
+            .as_deref(),
+        Some("--single-filex")
+    );
+    // 其余未知选项照旧忽略（既有契约）
+    assert_eq!(
+        parse_cli(cli_argv(&["-fullscreen"])).unknown_mode_flag,
+        None
+    );
+    // `--` 之后是文件名，不做前缀兜底
+    assert_eq!(
+        parse_cli(cli_argv(&["--", "--read-onyl"])).unknown_mode_flag,
+        None
     );
 }
 

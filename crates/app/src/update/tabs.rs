@@ -247,9 +247,16 @@ impl Editpad {
         }
     }
 
-    /// 打开文件应落入的标签下标：当前页「未命名且干净且为空」→
-    /// 就地打开；否则新开一页。
+    /// 打开文件应落入的标签下标：单文件窗口恒落在当前页（打开即替换，
+    /// 脏页由 [`Self::single_file_replace_allowed`] 先拒）；其余窗口按
+    /// 「当前页未命名且干净且为空」就地打开，否则新开一页。
+    ///
+    /// 「打开」与「重开已关闭」共用这一个落点（重开路径在 `start_loading`
+    /// 之前也调这里），所以单文件规则只写这一处。
     pub(super) fn target_tab_for_open(&self) -> usize {
+        if self.launch.single_file && self.tabs.len() == 1 {
+            return self.active_tab;
+        }
         let t = self.tab();
         let fresh = t.path.is_none() && !t.dirty && t.editor.borrow().doc.is_empty();
         if fresh {
@@ -257,6 +264,17 @@ impl Editpad {
         } else {
             self.tabs.len()
         }
+    }
+
+    /// 单文件窗口的替换许可（issue #8）：脏页第一版直接拒绝，不造
+    /// 「放弃并打开」的确认流（`R-26`）。返回 false 时已给出状态提示。
+    /// 非单文件窗口恒 true——R-25 的落点规则在普通窗口里一个字不动。
+    pub(crate) fn single_file_replace_allowed(&mut self) -> bool {
+        if !self.launch.single_file || !self.tab().dirty {
+            return true;
+        }
+        self.set_status(self.t(editpad_core::Key::StSingleFileDirty).to_owned());
+        false
     }
 
     // ---------- domain methods (round 81 Phase 1: update() split) ----------
@@ -314,6 +332,12 @@ impl Editpad {
                     self.set_status(self.t(editpad_core::Key::StMemoryGuard).to_owned());
                     return Task::none();
                 }
+                // issue #8：单文件窗口里「重开」就是「换成另一个文件」，与打开
+                // 同一道脏页闸；被拒时那一格照内存护栏的口径放回栈顶（这次没兑现）。
+                if !self.single_file_replace_allowed() {
+                    self.closed_stack.insert(0, path);
+                    return Task::none();
+                }
                 // 复用打开管线：置脏走既有确认流，光标记忆由 P32 免费找回
                 let tab = self.target_tab_for_open();
                 self.recents_visible = false;
@@ -321,6 +345,12 @@ impl Editpad {
             }
             // ---------- 多标签（P21） ----------
             Message::NewTab => {
+                // issue #8：单文件窗口不造第二页（标签条根本不渲染）。
+                // Ctrl+T / Ctrl+N / 命令面板「新建标签页」/ 标签条「+」都归这一条。
+                if self.launch.single_file {
+                    self.set_status(self.t(editpad_core::Key::StSingleFileNoNewTab).to_owned());
+                    return Task::none();
+                }
                 let tab = self.fresh_tab();
                 self.tabs.push(tab);
                 let last = self.tabs.len() - 1;
@@ -378,6 +408,12 @@ impl Editpad {
                 Task::none()
             }
             Message::CloseTabRequest => {
+                // issue #8：单文件窗口关最后一页 = 关窗（与点「×」同一条关窗
+                // 路径，未保存内容由窗口级确认条接手）。**不能**直接调
+                // `handle_close_request`：全新会话还没捕获窗口 id，那是空操作。
+                if self.launch.single_file {
+                    return self.request_window_close();
+                }
                 let idx = self.active_tab;
                 // P28：固定页对键盘路径（Ctrl+W）同样豁免，与右键菜单一致
                 if self.tabs[idx].pinned {
@@ -393,6 +429,14 @@ impl Editpad {
             }
             Message::ConfirmCloseTabDiscard(idx) => {
                 self.close_tab_confirm = None;
+                // issue #8：单文件窗口的关页命令已改走关窗，正常不会走到这里；
+                // 万一有条旧确认条在途——丢弃这次改动后直接关窗，不许再补空页。
+                if self.launch.single_file {
+                    if let Some(tab) = self.tabs.get_mut(idx) {
+                        tab.dirty = false;
+                    }
+                    return self.request_window_close();
+                }
                 // P387（池 M3）：落地时重查固定标记。豁免原本只写在两处"发起关闭"的闸上，
                 // 而〔固定〕在确认条停留期间是可达的（`TabContextMenu` 只挡 busy）⇒
                 // 用户刚按下 📌 的那一页连未保存内容被〔放弃并关闭〕一起带走，
