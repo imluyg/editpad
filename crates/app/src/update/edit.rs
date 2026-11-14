@@ -247,6 +247,13 @@ impl Editpad {
                     handle.read_only = !handle.read_only;
                     handle.read_only
                 };
+                if now {
+                    // 上锁必须同时作废**在途**自动保存：`tab_autosave_ready` 只挡
+                    // 新的调度，已经睡下的那条任务醒来照样写盘——「编辑后在防抖
+                    // 窗内按 Ctrl+R 上锁」那一格就是这么漏的（P146 的代次闸正是
+                    // 为此存在：推进代次，任务醒来见代次不符即作废，不落盘）。
+                    self.tab_mut().invalidate_autosave();
+                }
                 self.set_status(if now {
                     self.t(editpad_core::Key::StReadOnlyOn).to_owned()
                 } else {

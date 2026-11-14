@@ -299,6 +299,74 @@ fn read_only_page_is_not_autosave_ready() {
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
+/// 只读锁定必须作废**在途**的自动保存（P146 代次闸）。
+///
+/// `tab_autosave_ready` 只挡新的调度，挡不住已经睡下的那条任务：编辑后
+/// 在防抖窗内按 `Ctrl+R` 上锁，它醒来照样会写盘。本格用「调度 → 上锁 →
+/// 醒来」的真线程顺序量这一格；`lock = false` 是反空转自证（同一条在途
+/// 任务不锁时必须真的落盘），否则"没写"可能是因为任务根本没跑。
+#[test]
+fn locking_a_page_voids_an_autosave_still_in_flight() {
+    use std::sync::atomic::Ordering;
+    for lock in [false, true] {
+        let (mut app, path) = loaded_real_file_app(&format!("lock-voids-autosave-{lock}"));
+        app.settings.autosave_enabled = true;
+        dispatch(
+            &mut app,
+            Message::Edit(EditOp::Motion(crate::editor::Motion::DocEnd, false)),
+        );
+        dispatch(&mut app, Message::Edit(EditOp::InsertText("XX".into())));
+        let doc = app.tabs[0].editor.borrow().doc.clone();
+        assert_eq!(doc.to_text(), "baseXX", "夹具自证：手里是待写的那份内容");
+        let (tid, version) = (app.tabs[0].id, app.tabs[0].version);
+        // 与生产调度点同一套取法：页 id、代次 Arc、调度时刻的代次值
+        let gen = app.tabs[0].autosave_gen.clone();
+        let my_gen = gen.load(Ordering::Relaxed);
+        let enc = crate::autosave::autosave_encoding(
+            app.tabs[0].save_encoding,
+            &app.tabs[0].encoding_label,
+        )
+        .expect("夹具的标签必须指得到可写编码");
+
+        if lock {
+            dispatch(&mut app, Message::ToggleReadOnly);
+        }
+
+        // 那一份在途写盘此刻醒来（真跑写盘线程，与既有 P146/P381 同款）
+        let msg = block_on(drive_autosave_once(
+            tid,
+            path.clone(),
+            doc,
+            version,
+            gen,
+            my_gen,
+            AutosaveTask {
+                encoding: enc,
+                expected_stamp: None,
+                delay: std::time::Duration::from_millis(20),
+                lang: editpad_core::Lang::default(),
+            },
+        ));
+        let on_disk = std::fs::read_to_string(&path).unwrap();
+        if lock {
+            assert_eq!(on_disk, "base", "上锁之后，在途自动保存不得写盘");
+            assert!(
+                matches!(
+                    msg,
+                    Message::TabAutosaved(_, _, _, AutosaveOutcome::Superseded)
+                ),
+                "回报必须是\"已被作废\"，而不是写完了还说没写"
+            );
+        } else {
+            assert_eq!(
+                on_disk, "baseXX",
+                "反空转自证：不锁时同一份在途写盘要真的落盘"
+            );
+        }
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+}
+
 // ---------- --single-file：窗口形态与落点 ----------
 
 #[test]
