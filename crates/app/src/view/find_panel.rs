@@ -187,6 +187,24 @@ impl Editpad {
                 .size(uipx)
                 .font(uifont),
             );
+            // 失败文件逐条列出（封顶后由总数兜底）：只报数量没法让人去修
+            if !applied.failed_paths.is_empty() {
+                let base = self.fif_dir.as_deref().unwrap_or(std::path::Path::new(""));
+                let names: Vec<String> = applied
+                    .failed_paths
+                    .iter()
+                    .map(|p| p.strip_prefix(base).unwrap_or(p).display().to_string())
+                    .collect();
+                rows = rows.push(
+                    text(editpad_core::fmt_fif_replace_failed(
+                        self.lang(),
+                        &names,
+                        applied.failed,
+                    ))
+                    .size(uipx)
+                    .font(uifont),
+                );
+            }
         }
         if !scanning && self.find_query.is_empty() {
             rows = rows.push(

@@ -1392,6 +1392,7 @@ fn fif_replace_all_writes_bak_then_saves_target() {
             replacements: 1,
             skipped: 0,
             failed: 0,
+            failed_paths: Vec::new(),
         }
     );
     assert_eq!(std::fs::read_to_string(&a).unwrap(), "fox\nconcat\n");
@@ -1461,6 +1462,7 @@ fn fif_replace_all_skips_file_changed_after_preview() {
             replacements: 0,
             skipped: 1,
             failed: 0,
+            failed_paths: Vec::new(),
         }
     );
     assert_eq!(
@@ -1526,6 +1528,11 @@ fn fif_replace_all_save_failure_leaves_file_untouched() {
     assert_eq!(applied.files, 0, "保存失败不许记成已替换");
     assert_eq!(applied.failed, 1);
     assert_eq!(
+        applied.failed_paths,
+        vec![a.clone()],
+        "失败文件要进摘要清单，只报数量没法让人去修"
+    );
+    assert_eq!(
         std::fs::read_to_string(&a).unwrap(),
         "cat\n",
         "原子写失败：目标文件保持旧内容"
@@ -1541,6 +1548,133 @@ fn fif_replace_all_save_failure_leaves_file_untouched() {
 /// N-15：正则**运行期**失败的文件必须单独计数，不能混进「零命中」。
 /// 旧写法 `.unwrap_or_default()` 让整批文件都没跑完时面板写「无匹配」——
 /// 一个坏查询被伪装成了一个好答案。
+/// 落盘按原编码写回：GBK 文件仍是 GBK 字节、UTF-8(BOM) 仍带 BOM，
+/// 备份里是替换前的原始字节。编码判定只此一份（SaveEncoding），不在
+/// 替换路径另开一套。
+#[test]
+fn fif_replace_all_writes_back_in_the_original_encoding() {
+    use crate::find_scan::{
+        fif_replace_all, fif_replace_preview, FifReplaceAllPayload, FifReplacePreviewPayload,
+    };
+    let dir = scratch_dir("fif-apply-encoding");
+    fs_create_dir_all(&dir);
+    // "中文 cat\n" 的 GBK 字节（中文 = D6 D0 CE C4）
+    let gbk = dir.join("gbk.txt");
+    let gbk_old = [0xD6u8, 0xD0, 0xCE, 0xC4, b' ', b'c', b'a', b't', b'\n'];
+    let gbk_new = [0xD6u8, 0xD0, 0xCE, 0xC4, b' ', b'f', b'o', b'x', b'\n'];
+    std::fs::write(&gbk, gbk_old).unwrap();
+    // UTF-8 BOM + "cat\n"
+    let bom = dir.join("bom.txt");
+    let bom_old = [0xEFu8, 0xBB, 0xBF, b'c', b'a', b't', b'\n'];
+    let bom_new = [0xEFu8, 0xBB, 0xBF, b'f', b'o', b'x', b'\n'];
+    std::fs::write(&bom, bom_old).unwrap();
+
+    let preview = fif_replace_preview(&FifReplacePreviewPayload {
+        seq: 1,
+        paths: vec![gbk.clone(), bom.clone()],
+        query: "cat".into(),
+        replacement: "fox".into(),
+        case_sensitive: true,
+        regex: false,
+        whole_word: false,
+        open_paths: std::collections::HashSet::new(),
+    });
+    assert_eq!(preview.files, 2, "两种编码都该判为可替换");
+    assert_eq!(preview.skipped, 0);
+
+    let applied = fif_replace_all(&FifReplaceAllPayload {
+        seq: 1,
+        targets: preview.targets,
+        query: "cat".into(),
+        replacement: "fox".into(),
+        case_sensitive: true,
+        regex: false,
+        whole_word: false,
+        open_paths: std::collections::HashSet::new(),
+    });
+    assert_eq!((applied.files, applied.failed), (2, 0));
+    assert_eq!(
+        std::fs::read(&gbk).unwrap(),
+        gbk_new,
+        "GBK 不许被转成 UTF-8"
+    );
+    assert_eq!(std::fs::read(&bom).unwrap(), bom_new, "BOM 必须保留");
+    assert_eq!(std::fs::read(dir.join("gbk.txt.bak")).unwrap(), gbk_old);
+    assert_eq!(std::fs::read(dir.join("bom.txt.bak")).unwrap(), bom_old);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 正则档落盘：组引用（$1 等）与预览走同一个 Matcher 展开，替换的是真实
+/// 命中文本，不是把替换串当字面量写进去。
+#[test]
+fn fif_replace_all_expands_regex_groups() {
+    use crate::find_scan::{
+        fif_replace_all, fif_replace_preview, FifReplaceAllPayload, FifReplacePreviewPayload,
+    };
+    let dir = scratch_dir("fif-apply-regex");
+    fs_create_dir_all(&dir);
+    let a = dir.join("a.txt");
+    std::fs::write(&a, "a1 b2\n").unwrap();
+
+    let preview = fif_replace_preview(&FifReplacePreviewPayload {
+        seq: 1,
+        paths: vec![a.clone()],
+        query: r"([a-z])(\d)".into(),
+        replacement: "$2$1".into(),
+        case_sensitive: true,
+        regex: true,
+        whole_word: false,
+        open_paths: std::collections::HashSet::new(),
+    });
+    assert_eq!((preview.files, preview.replacements), (1, 2));
+
+    let applied = fif_replace_all(&FifReplaceAllPayload {
+        seq: 1,
+        targets: preview.targets,
+        query: r"([a-z])(\d)".into(),
+        replacement: "$2$1".into(),
+        case_sensitive: true,
+        regex: true,
+        whole_word: false,
+        open_paths: std::collections::HashSet::new(),
+    });
+    assert_eq!((applied.files, applied.replacements), (1, 2));
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "1a 2b\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+/// 失败清单封顶：失败总数照实报，路径只留前 20 条（面板不被一次坏权限撑爆）。
+#[test]
+fn fif_replace_all_caps_the_failed_path_list() {
+    use crate::find_scan::{
+        fif_replace_all, FifReplaceAllPayload, FifReplaceTarget, FIF_MAX_REPORTED_FAILURES,
+    };
+    let targets: Vec<FifReplaceTarget> = (0..FIF_MAX_REPORTED_FAILURES + 5)
+        .map(|i| FifReplaceTarget {
+            path: PathBuf::from(format!("C:/dir/{i}.txt")),
+            len: 1,
+            modified: None,
+            encoding: editpad_core::SaveEncoding::Utf8,
+        })
+        .collect();
+    let applied = fif_replace_all(&FifReplaceAllPayload {
+        seq: 1,
+        targets,
+        // 编译不出来的正则：整批在 matcher 那一步就失败，正好走记失败清单的路
+        query: "(".into(),
+        replacement: "x".into(),
+        case_sensitive: true,
+        regex: true,
+        whole_word: false,
+        open_paths: std::collections::HashSet::new(),
+    });
+    assert_eq!(applied.failed, FIF_MAX_REPORTED_FAILURES + 5, "总数照实");
+    assert_eq!(
+        applied.failed_paths.len(),
+        FIF_MAX_REPORTED_FAILURES,
+        "路径清单封顶"
+    );
+    assert!(applied.failed_paths[0].ends_with("0.txt"));
+}
 /// 状态机：「全部替换」必须先有预览；落盘期间 busy 挡住开页/编辑；
 /// 结算后预览被消费、摘要留在面板上，迟到/重复的回报不生效。
 #[test]
@@ -1580,15 +1714,20 @@ fn fif_replace_all_requires_preview_and_settles_once() {
         replacements: 1,
         skipped: 0,
         failed: 0,
+        failed_paths: Vec::new(),
     };
-    dispatch(&mut app, Message::FifReplaceAllDone(1, applied));
+    dispatch(&mut app, Message::FifReplaceAllDone(1, applied.clone()));
     assert!(!app.busy, "结算后放开护栏");
     assert!(app.fif_apply_scan.is_none());
     assert!(
         app.fif_replace_preview.is_none(),
         "预览已被这次落盘消费，数字不再承诺"
     );
-    assert_eq!(app.fif_replace_applied, Some(applied), "摘要留在面板上");
+    assert_eq!(
+        app.fif_replace_applied.as_ref(),
+        Some(&applied),
+        "摘要留在面板上"
+    );
     assert!(
         app.status.contains("已替换"),
         "状态栏说已经发生的事：{}",
@@ -1606,10 +1745,15 @@ fn fif_replace_all_requires_preview_and_settles_once() {
                 replacements: 0,
                 skipped: 0,
                 failed: 1,
+                failed_paths: Vec::new(),
             },
         ),
     );
-    assert_eq!(app.fif_replace_applied, Some(applied), "旧回报不许覆盖摘要");
+    assert_eq!(
+        app.fif_replace_applied.as_ref(),
+        Some(&applied),
+        "旧回报不许覆盖摘要"
+    );
     assert!(app.busy, "无关的 busy 不许被迟到回报清掉");
     app.busy = false;
 }

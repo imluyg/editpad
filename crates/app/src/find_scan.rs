@@ -425,13 +425,27 @@ pub(crate) struct FifReplaceAllPayload {
     pub(crate) open_paths: std::collections::HashSet<String>,
 }
 
+/// 落盘失败清单最多留几条（面板逐条列出）：失败总数由 `failed` 交代，
+/// 只留前几条路径免得一次坏权限把整个面板撑爆。
+pub(crate) const FIF_MAX_REPORTED_FAILURES: usize = 20;
+
 /// 落盘结果：与预览同形（已改 / 跳过 / 失败），但语义是**已经发生**。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct FifReplaceApplied {
     pub(crate) files: usize,
     pub(crate) replacements: usize,
     pub(crate) skipped: usize,
     pub(crate) failed: usize,
+    /// 失败文件清单（封顶 [`FIF_MAX_REPORTED_FAILURES`] 条，`failed` 才是总数）
+    pub(crate) failed_paths: Vec<std::path::PathBuf>,
+}
+
+/// 记一次文件级失败：计数照实、清单封顶。
+fn note_failed(out: &mut FifReplaceApplied, path: &std::path::Path) {
+    out.failed += 1;
+    if out.failed_paths.len() < FIF_MAX_REPORTED_FAILURES {
+        out.failed_paths.push(path.to_path_buf());
+    }
 }
 
 /// 目标文件是否仍是预览那一刻的那一份（大小与 mtime 等值）。
@@ -460,10 +474,11 @@ pub(crate) fn fif_replace_all(payload: &FifReplaceAllPayload) -> FifReplaceAppli
         editpad_core::FifMatcher::build(&payload.query, payload.case_sensitive, payload.regex)
     else {
         // 正则都编译不出来：整批一个文件也落不了，如实记失败，不伪装成跳过
-        return FifReplaceApplied {
-            failed: payload.targets.len(),
-            ..FifReplaceApplied::default()
-        };
+        let mut out = FifReplaceApplied::default();
+        for target in &payload.targets {
+            note_failed(&mut out, &target.path);
+        }
+        return out;
     };
     let mut out = FifReplaceApplied::default();
     for target in &payload.targets {
@@ -482,13 +497,13 @@ pub(crate) fn fif_replace_all(payload: &FifReplaceAllPayload) -> FifReplaceAppli
                 continue;
             }
             None => {
-                out.failed += 1;
+                note_failed(&mut out, &target.path);
                 continue;
             }
         }
         // 重读正文与编码（预览不驻留全文，写盘必须拿到当前这一份）
         let Ok(loaded) = editpad_core::load_file(&target.path) else {
-            out.failed += 1;
+            note_failed(&mut out, &target.path);
             continue;
         };
         // 读完再复核一次：读的当口被改过，手里这份正文就不再是要落盘的那份
@@ -499,7 +514,7 @@ pub(crate) fn fif_replace_all(payload: &FifReplaceAllPayload) -> FifReplaceAppli
                 continue;
             }
             None => {
-                out.failed += 1;
+                note_failed(&mut out, &target.path);
                 continue;
             }
         }
@@ -517,7 +532,7 @@ pub(crate) fn fif_replace_all(payload: &FifReplaceAllPayload) -> FifReplaceAppli
             match matcher.replace_all(&loaded.text, &payload.replacement, payload.whole_word) {
                 Ok(pair) => pair,
                 Err(_) => {
-                    out.failed += 1;
+                    note_failed(&mut out, &target.path);
                     continue;
                 }
             };
@@ -534,7 +549,7 @@ pub(crate) fn fif_replace_all(payload: &FifReplaceAllPayload) -> FifReplaceAppli
             ),
             Some(BackupNote::Backed(_))
         ) {
-            out.failed += 1;
+            note_failed(&mut out, &target.path);
             continue;
         }
         let doc = editpad_core::Document::from_str(&new_text);
@@ -544,7 +559,7 @@ pub(crate) fn fif_replace_all(payload: &FifReplaceAllPayload) -> FifReplaceAppli
                 out.replacements += count;
             }
             // 原子写：临时文件在 rename 前失败 ⇒ 目标文件仍是旧内容
-            Err(_) => out.failed += 1,
+            Err(_) => note_failed(&mut out, &target.path),
         }
     }
     out

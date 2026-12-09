@@ -976,6 +976,26 @@ pub fn fmt_fif_replace_applied(
     s
 }
 
+/// 落盘失败文件清单：「失败：a.txt、b.txt（共 N 个）」。只列前几条
+/// （调用侧封顶），其余用总数交代——失败本来就少，全列会把面板撑爆。
+pub fn fmt_fif_replace_failed(lang: Lang, names: &[String], total: usize) -> String {
+    let sep = match lang {
+        Lang::ZhCn => "、",
+        Lang::En => ", ",
+    };
+    let mut s = match lang {
+        Lang::ZhCn => format!("失败：{}", names.join(sep)),
+        Lang::En => format!("Failed: {}", names.join(sep)),
+    };
+    if total > names.len() {
+        s.push_str(&match lang {
+            Lang::ZhCn => format!("（共 {total} 个）"),
+            Lang::En => format!(" ({total} total)"),
+        });
+    }
+    s
+}
+
 /// 在文件中查找的扫描摘要（`在文件中查找：N 个文件 M 处`）。
 pub fn fmt_fif_summary(lang: Lang, files: usize, hits: usize) -> String {
     match lang {
@@ -1195,6 +1215,27 @@ mod tests {
         assert_eq!(unknown.language, Lang::ZhCn);
     }
 
+    /// 落盘失败清单：名字按语言分隔符拼、超出封顶段用总数交代。
+    #[test]
+    fn fmt_fif_replace_failed_lists_names_and_total() {
+        let names = vec!["a.txt".to_string(), "b.txt".to_string()];
+        assert_eq!(
+            fmt_fif_replace_failed(Lang::ZhCn, &names, 2),
+            "失败：a.txt、b.txt"
+        );
+        assert_eq!(
+            fmt_fif_replace_failed(Lang::ZhCn, &names, 5),
+            "失败：a.txt、b.txt（共 5 个）"
+        );
+        assert_eq!(
+            fmt_fif_replace_failed(Lang::En, &names, 2),
+            "Failed: a.txt, b.txt"
+        );
+        assert_eq!(
+            fmt_fif_replace_failed(Lang::En, &names, 7),
+            "Failed: a.txt, b.txt (7 total)"
+        );
+    }
     /// 语言名自述用本族文字（英文字面量与中文界面语言无关）。
     #[test]
     fn lang_native_names_are_self_describing() {
