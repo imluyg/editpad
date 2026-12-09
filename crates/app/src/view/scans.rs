@@ -8,6 +8,8 @@ impl Editpad {
     /// A8：按当前模式路由查询触发（查询变化/大小写/正则/整词开关共用
     /// ——FIF 开态驱动目录扫描，否则驱动活动文档扫描）
     pub(crate) fn schedule_active_scan(&mut self) -> Task<Message> {
+        // 用户改了查询/开关：上一次「全部替换」的落盘摘要不再属于当前条件
+        self.fif_replace_applied = None;
         if self.fif_visible {
             self.schedule_fif_scan()
         } else {
@@ -78,6 +80,9 @@ impl Editpad {
     }
 
     /// 作废替换预览（结果代次推进，在途任务回来也挂不上）。
+    ///
+    /// 不动 `fif_replace_applied`：落盘摘要是「已经发生过的事」的日志，
+    /// 落盘完成后紧随的那次目录重扫会走到这里，摘要必须活过重扫。
     pub(crate) fn invalidate_fif_preview(&mut self) {
         self.fif_preview_seq += 1;
         self.fif_preview_scan = None;

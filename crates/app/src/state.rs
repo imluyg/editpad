@@ -250,6 +250,13 @@ pub(crate) struct Editpad {
     pub(crate) fif_preview_scan: Option<u64>,
     /// 最近一次替换预览（只读统计；不落盘、不入会话快照）
     pub(crate) fif_replace_preview: Option<crate::find_scan::FifReplacePreview>,
+    /// 「全部替换」落盘代次（每次点击推进；与预览代次分开——预览可反复做，
+    /// 落盘只认自己那一次）
+    pub(crate) fif_apply_seq: u64,
+    /// 在途落盘代次（None = 没有）；期间 busy 挡住开页/编辑
+    pub(crate) fif_apply_scan: Option<u64>,
+    /// 最近一次落盘摘要（跨结果刷新保留到下一次预览/条件变化）
+    pub(crate) fif_replace_applied: Option<crate::find_scan::FifReplaceApplied>,
     /// 最近一次扫描里**没能完成匹配**的文件数（正则运行期错误，如回溯超限）。
     /// 与「零命中」分开记：混在一起等于替用户把坏查询报成好答案（N-15）。
     pub(crate) fif_failed: usize,
@@ -539,6 +546,9 @@ impl Default for Editpad {
             fif_preview_seq: 0,
             fif_preview_scan: None,
             fif_replace_preview: None,
+            fif_apply_seq: 0,
+            fif_apply_scan: None,
+            fif_replace_applied: None,
             fif_failed: 0,
             pending_fif_goto: None,
             hl_paving: None,

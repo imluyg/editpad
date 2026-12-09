@@ -418,6 +418,8 @@ impl Editpad {
                 if self.fif_visible {
                     self.find_visible = true; // 面板停靠在查找区内
                     self.find_all_visible = false; // 同槽互斥
+                                                   // 换了一轮目录锚点：上一轮的落盘摘要不再属于当前面板
+                    self.fif_replace_applied = None;
                     self.fif_dir = self
                         .tab()
                         .path
@@ -447,6 +449,8 @@ impl Editpad {
                 self.busy = false;
                 if let Some(dir) = picked {
                     self.fif_dir = Some(dir);
+                    // 新目录：上一轮落盘摘要作废
+                    self.fif_replace_applied = None;
                     return self.schedule_fif_scan();
                 }
                 Task::none()
@@ -514,6 +518,7 @@ impl Editpad {
                 if self.busy
                     || self.fif_scan.is_some()
                     || self.fif_preview_scan.is_some()
+                    || self.fif_apply_scan.is_some()
                     || self.fif_results.is_empty()
                     || self.find_query.is_empty()
                 {
@@ -541,6 +546,8 @@ impl Editpad {
                 let seq = self.fif_preview_seq;
                 self.fif_preview_scan = Some(seq);
                 self.fif_replace_preview = None;
+                // 新预览取代上一次落盘摘要（两者说的不是同一批数字）
+                self.fif_replace_applied = None;
                 let open_paths: std::collections::HashSet<String> = self
                     .tabs
                     .iter()
@@ -565,18 +572,93 @@ impl Editpad {
                     self.fif_preview_scan = None;
                     let empty =
                         preview.replacements == 0 && preview.failed == 0 && preview.skipped == 0;
-                    self.fif_replace_preview = Some(preview);
-                    if empty {
-                        self.set_status(self.t(editpad_core::Key::FifPreviewNone).to_owned());
+                    let summary = if empty {
+                        self.t(editpad_core::Key::FifPreviewNone).to_owned()
                     } else {
-                        self.set_status(editpad_core::fmt_fif_replace_preview(
+                        editpad_core::fmt_fif_replace_preview(
                             self.lang(),
                             preview.files,
                             preview.replacements,
                             preview.skipped,
                             preview.failed,
-                        ));
-                    }
+                        )
+                    };
+                    self.fif_replace_preview = Some(preview);
+                    self.set_status(summary);
+                }
+                Task::none()
+            }
+            // 预览确认后的落盘：只处理预览报告可替换的文件。逐文件先写
+            // 同目录 .bak 再原子保存；预览之后变过的文件跳过（R-30）。
+            Message::FifReplaceAll => {
+                if self.busy
+                    || self.fif_scan.is_some()
+                    || self.fif_preview_scan.is_some()
+                    || self.fif_apply_scan.is_some()
+                {
+                    return Task::none();
+                }
+                let Some(targets) = self.fif_replace_preview.as_ref().map(|p| p.targets.clone())
+                else {
+                    return Task::none();
+                };
+                if targets.is_empty() {
+                    return Task::none();
+                }
+                let (query, replacement) = if self.regex_enabled {
+                    (self.find_query.clone(), self.replace_query.clone())
+                } else {
+                    (
+                        unescape_query(&self.find_query),
+                        unescape_query(&self.replace_query),
+                    )
+                };
+                self.fif_apply_seq += 1;
+                let seq = self.fif_apply_seq;
+                self.fif_apply_scan = Some(seq);
+                self.fif_replace_applied = None;
+                let open_paths: std::collections::HashSet<String> = self
+                    .tabs
+                    .iter()
+                    .filter_map(|t| t.path.as_deref())
+                    .map(editpad_core::lexical_path_key)
+                    .collect();
+                let payload = FifReplaceAllPayload {
+                    seq,
+                    targets,
+                    query,
+                    replacement,
+                    case_sensitive: self.case_sensitive,
+                    regex: self.regex_enabled,
+                    whole_word: self.whole_word && !self.regex_enabled,
+                    open_paths,
+                };
+                // 批量写盘期间 busy 挡住新开页/编辑（与跨标签正则替换同口径），
+                // 保证「落盘时还开着的页」就是这里登记的这一份。
+                self.enter_busy();
+                self.set_status(self.t(editpad_core::Key::FifReplaceRunning).to_owned());
+                Task::perform(drive_fif_replace_all(payload), |message| message)
+            }
+            Message::FifReplaceAllDone(seq, applied) => {
+                if self.fif_apply_scan == Some(seq) {
+                    // busy 只在「这一次落盘」的结算里放开：迟到/重复的回报
+                    // 不许替别的在途操作清掉护栏
+                    self.busy = false;
+                    self.fif_apply_scan = None;
+                    // 预览已被这次落盘消费：数字不再承诺，按钮随之消失
+                    self.invalidate_fif_preview();
+                    self.set_status(editpad_core::fmt_fif_replace_applied(
+                        self.lang(),
+                        applied.files,
+                        applied.replacements,
+                        applied.skipped,
+                        applied.failed,
+                    ));
+                    // 结果刷新走后台重扫（与单页「全部替换」同口径）；
+                    // 摘要在重扫回来后仍留在面板上，不随 FifScanDone 消失
+                    let refresh = self.schedule_fif_scan();
+                    self.fif_replace_applied = Some(applied);
+                    return refresh;
                 }
                 Task::none()
             }
@@ -584,6 +666,8 @@ impl Editpad {
                 self.replace_query = query;
                 // 替换文本变了，上一次预览的统计不再成立
                 self.invalidate_fif_preview();
+                // 上一次落盘摘要同样是按旧替换串写的，不再代表当前条件
+                self.fif_replace_applied = None;
                 Task::none()
             }
             Message::ReplaceCurrent => {

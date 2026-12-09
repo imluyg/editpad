@@ -294,18 +294,36 @@ pub(crate) struct FifReplacePreviewPayload {
     pub(crate) open_paths: std::collections::HashSet<String>,
 }
 
+/// 一个**预览判定可替换**的文件在预览那一刻的磁盘快照：落盘前据它复核
+/// 「预览之后有没有被人改过」（R-30 的写前复核）。只带身份与快照，不带
+/// 正文——预览不驻留全文。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FifReplaceTarget {
+    pub(crate) path: std::path::PathBuf,
+    /// 预览读到的磁盘字节数（落盘前重查，变了即跳过）
+    pub(crate) len: u64,
+    /// 预览读到的修改时间；`None` = 该文件系统不提供（那就只比大小）。
+    pub(crate) modified: Option<std::time::SystemTime>,
+    /// 预览认出的落盘编码（UTF-16 等没有对应落盘编码的格式早已跳过）。
+    /// 落盘前再确认一次：编码在预览之后被改过就跳过，不按旧判断写出
+    /// 另一种编码。
+    pub(crate) encoding: editpad_core::SaveEncoding,
+}
+
 /// 预览结果：只统计，不落盘。skipped 汇总打开页/超大/二进制/不支持编码/
 /// 读取失败；failed 单列正则运行期错误（与 FIF 扫描 N-15 同口径）。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// `targets` 是「确认后可以写哪些文件」的唯一依据——「全部替换」只处理它。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct FifReplacePreview {
     pub(crate) files: usize,
     pub(crate) replacements: usize,
     pub(crate) skipped: usize,
     pub(crate) failed: usize,
+    pub(crate) targets: Vec<FifReplaceTarget>,
 }
 
 /// 预览本体（同步、可单测）：逐文件重读 → 编码支持性检查 → matcher 纯替换。
-/// **不写任何文件**；新文本算完即丢，只留次数。
+/// **不写任何文件**；新文本算完即丢，只留次数与写前快照。
 pub(crate) fn fif_replace_preview(payload: &FifReplacePreviewPayload) -> FifReplacePreview {
     let Some(matcher) =
         editpad_core::FifMatcher::build(&payload.query, payload.case_sensitive, payload.regex)
@@ -324,10 +342,13 @@ pub(crate) fn fif_replace_preview(payload: &FifReplacePreviewPayload) -> FifRepl
             out.skipped += 1;
             continue;
         }
-        if std::fs::metadata(path)
-            .map(|m| m.len() > editpad_core::MAX_SCAN_FILE_BYTES)
-            .unwrap_or(true)
-        {
+        // 写前快照读在重读正文**前后各一次**：两次一致才说明「正文对应这个
+        // 大小/mtime」，否则文件正好在我们读的当口被改了，宁可跳过。
+        let Ok(before) = std::fs::metadata(path) else {
+            out.skipped += 1;
+            continue;
+        };
+        if !before.is_file() || before.len() > editpad_core::MAX_SCAN_FILE_BYTES {
             out.skipped += 1;
             continue;
         }
@@ -335,17 +356,34 @@ pub(crate) fn fif_replace_preview(payload: &FifReplacePreviewPayload) -> FifRepl
             out.skipped += 1;
             continue;
         };
-        // UTF-16 等 loader 支持、但 SaveEncoding 没有对应落盘编码的格式：
-        // 预览阶段就跳过，免得到 apply 阶段写出另一种编码。
-        if editpad_core::SaveEncoding::from_label(loaded.encoding).is_none() {
+        let Ok(after) = std::fs::metadata(path) else {
+            out.skipped += 1;
+            continue;
+        };
+        if !after.is_file()
+            || after.len() != before.len()
+            || after.modified().ok() != before.modified().ok()
+        {
             out.skipped += 1;
             continue;
         }
+        // UTF-16 等 loader 支持、但 SaveEncoding 没有对应落盘编码的格式：
+        // 预览阶段就跳过，免得到落盘阶段写出另一种编码。
+        let Some(encoding) = editpad_core::SaveEncoding::from_label(loaded.encoding) else {
+            out.skipped += 1;
+            continue;
+        };
         match matcher.replace_all(&loaded.text, &payload.replacement, payload.whole_word) {
             Ok((_new_text, count)) => {
                 if count > 0 {
                     out.files += 1;
                     out.replacements += count;
+                    out.targets.push(FifReplaceTarget {
+                        path: path.clone(),
+                        len: after.len(),
+                        modified: after.modified().ok(),
+                        encoding,
+                    });
                 }
             }
             Err(_) => out.failed += 1,
@@ -367,4 +405,160 @@ pub(crate) async fn drive_fif_replace_preview(payload: FifReplacePreviewPayload)
     .await
     .unwrap_or_default();
     Message::FifReplacePreviewDone(seq, preview)
+}
+
+// ---------- A8 Phase 4（落盘）: 确认后的在文件中替换 ----------
+
+/// 一次「全部替换」落盘的输入：**只**带预览报告可替换的目标（路径 + 写前
+/// 快照），不带 FIF 全量结果——没被预览认可的文件一个都不碰。
+#[derive(Clone)]
+pub(crate) struct FifReplaceAllPayload {
+    pub(crate) seq: u64,
+    pub(crate) targets: Vec<FifReplaceTarget>,
+    pub(crate) query: String,
+    pub(crate) replacement: String,
+    pub(crate) case_sensitive: bool,
+    pub(crate) regex: bool,
+    pub(crate) whole_word: bool,
+    /// 发起落盘那一刻的已打开页身份键——再查一次：预览之后新开的页也要躲开
+    /// （批量写盘期间 busy 挡住新开页，这里兜的是「预览与点击之间」那段窗口）。
+    pub(crate) open_paths: std::collections::HashSet<String>,
+}
+
+/// 落盘结果：与预览同形（已改 / 跳过 / 失败），但语义是**已经发生**。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct FifReplaceApplied {
+    pub(crate) files: usize,
+    pub(crate) replacements: usize,
+    pub(crate) skipped: usize,
+    pub(crate) failed: usize,
+}
+
+/// 目标文件是否仍是预览那一刻的那一份（大小与 mtime 等值）。
+///
+/// `None` = 文件已经不在了/读不到元数据（计失败）；`Some(false)` = 还在但
+/// 已不是预览那一刻的那一份（计跳过）。
+fn fif_target_unchanged(path: &std::path::Path, target: &FifReplaceTarget) -> Option<bool> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some(meta.is_file() && meta.len() == target.len && meta.modified().ok() == target.modified)
+}
+
+/// 落盘本体（同步、可单测）：逐文件复核 → 重读重算 → 写 `.bak` → 原子保存。
+///
+/// 三道闸门（R-30）：
+/// 1. 已打开页照旧跳过——磁盘改了而内存页还是旧内容，下次保存就会把替换
+///    结果覆回去；
+/// 2. 预览之后被改过（大小 / mtime 任一不符）→ 跳过：我们统计的是旧那份，
+///    对新内容写旧结果就是另一种误伤；
+/// 3. 逐文件先写同目录 `.bak`（simple 覆盖式），备份拿不到就**不保存**
+///    ——没有回退副本的批量写盘不允许发生。
+///
+/// 不做跨文件撤销；任一文件失败只影响该文件（原子写保证目标要么全旧要么
+/// 全新），摘要如实列出。
+pub(crate) fn fif_replace_all(payload: &FifReplaceAllPayload) -> FifReplaceApplied {
+    let Some(matcher) =
+        editpad_core::FifMatcher::build(&payload.query, payload.case_sensitive, payload.regex)
+    else {
+        // 正则都编译不出来：整批一个文件也落不了，如实记失败，不伪装成跳过
+        return FifReplaceApplied {
+            failed: payload.targets.len(),
+            ..FifReplaceApplied::default()
+        };
+    };
+    let mut out = FifReplaceApplied::default();
+    for target in &payload.targets {
+        if payload
+            .open_paths
+            .contains(&editpad_core::lexical_path_key(&target.path))
+        {
+            out.skipped += 1;
+            continue;
+        }
+        // 复核：预览之后文件变过？变了就不写——我们统计的是旧那份
+        match fif_target_unchanged(&target.path, target) {
+            Some(true) => {}
+            Some(false) => {
+                out.skipped += 1;
+                continue;
+            }
+            None => {
+                out.failed += 1;
+                continue;
+            }
+        }
+        // 重读正文与编码（预览不驻留全文，写盘必须拿到当前这一份）
+        let Ok(loaded) = editpad_core::load_file(&target.path) else {
+            out.failed += 1;
+            continue;
+        };
+        // 读完再复核一次：读的当口被改过，手里这份正文就不再是要落盘的那份
+        match fif_target_unchanged(&target.path, target) {
+            Some(true) => {}
+            Some(false) => {
+                out.skipped += 1;
+                continue;
+            }
+            None => {
+                out.failed += 1;
+                continue;
+            }
+        }
+        let Some(encoding) = editpad_core::SaveEncoding::from_label(loaded.encoding) else {
+            out.skipped += 1;
+            continue;
+        };
+        if encoding != target.encoding {
+            // 预览之后编码变了（被别的工具另存过）：按旧判断落盘会写出另一种
+            // 编码，跳过比猜一个更安全
+            out.skipped += 1;
+            continue;
+        }
+        let (new_text, count) =
+            match matcher.replace_all(&loaded.text, &payload.replacement, payload.whole_word) {
+                Ok(pair) => pair,
+                Err(_) => {
+                    out.failed += 1;
+                    continue;
+                }
+            };
+        if count == 0 {
+            // 复核到内容已无命中：不写、也不留空备份
+            out.skipped += 1;
+            continue;
+        }
+        // 先备份再保存：备份失败即放弃该文件，绝不写没有回退副本的文件
+        if !matches!(
+            perform_backup_before_overwrite(
+                &target.path,
+                editpad_core::settings::BACKUP_MODE_SIMPLE
+            ),
+            Some(BackupNote::Backed(_))
+        ) {
+            out.failed += 1;
+            continue;
+        }
+        let doc = editpad_core::Document::from_str(&new_text);
+        match editpad_core::save_document_encoded(&target.path, &doc, encoding) {
+            Ok(_) => {
+                out.files += 1;
+                out.replacements += count;
+            }
+            // 原子写：临时文件在 rename 前失败 ⇒ 目标文件仍是旧内容
+            Err(_) => out.failed += 1,
+        }
+    }
+    out
+}
+
+/// 与 drive_fif_replace_preview 同骨架：后台线程 + catch_unwind，必回一条
+/// FifReplaceAllDone；stale 结果由 update 按代次丢弃。
+pub(crate) async fn drive_fif_replace_all(payload: FifReplaceAllPayload) -> Message {
+    let seq = payload.seq;
+    let applied = await_on_thread(move || {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fif_replace_all(&payload)))
+            .unwrap_or_default()
+    })
+    .await
+    .unwrap_or_default();
+    Message::FifReplaceAllDone(seq, applied)
 }

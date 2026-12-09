@@ -174,6 +174,20 @@ impl Editpad {
                 .font(uifont),
             );
         }
+        if let Some(applied) = &self.fif_replace_applied {
+            // 已经发生的落盘结果：与预览摘要分开显示，重扫之后仍留着
+            rows = rows.push(
+                text(editpad_core::fmt_fif_replace_applied(
+                    self.lang(),
+                    applied.files,
+                    applied.replacements,
+                    applied.skipped,
+                    applied.failed,
+                ))
+                .size(uipx)
+                .font(uifont),
+            );
+        }
         if !scanning && self.find_query.is_empty() {
             rows = rows.push(
                 text(self.t(editpad_core::Key::FifQueryEmpty))
@@ -382,10 +396,22 @@ impl Editpad {
         .align_y(Alignment::Center);
 
         // ③替换行 / A8 目录行（两模式互斥）
-        // 预览按钮：结果非空、扫描/预览都不在途才可用（预览只读，不落盘）
+        // 预览按钮：结果非空、扫描/预览/落盘都不在途才可用（预览只读，不落盘）
         let can_preview = !self.fif_results.is_empty()
             && self.fif_scan.is_none()
-            && self.fif_preview_scan.is_none();
+            && self.fif_preview_scan.is_none()
+            && self.fif_apply_scan.is_none();
+        // 「全部替换」只在预览给出可写文件后才出现——没有预览数字的批量写盘
+        // 不允许存在（设计 §8 / R-30）
+        let apply_visible = self
+            .fif_replace_preview
+            .as_ref()
+            .is_some_and(|p| p.files > 0 && !p.targets.is_empty());
+        let can_apply = apply_visible
+            && !self.busy
+            && self.fif_scan.is_none()
+            && self.fif_preview_scan.is_none()
+            && self.fif_apply_scan.is_none();
         let third_row: Element<'_, Message> = if self.fif_visible {
             let dir_text = match &self.fif_dir {
                 Some(d) => d.display().to_string(),
@@ -434,9 +460,10 @@ impl Editpad {
             ]
             .spacing(8)
             .align_y(Alignment::Center);
-            // 替换预览行：替换串与普通替换共用同一个字段；目录模式没有
-            // 磁盘写入，本相位只算次数（下一相位才落盘 + 备份）。
-            let replace_row = row![
+            // 替换行：替换串与普通替换共用同一个字段。先「预览替换」只算
+            // 次数、不写盘；预览给出可写文件后才出现「全部替换」（逐文件
+            // .bak + 原子保存，见设计 §8 / R-30）。
+            let mut replace_row = row![
                 text_input(
                     self.t(editpad_core::Key::ReplaceQueryPlaceholder),
                     &self.replace_query
@@ -453,9 +480,19 @@ impl Editpad {
                 )
                 .style(move |theme, status| find_button_style(theme, status, dim))
                 .on_press_maybe(can_preview.then_some(Message::FifPreviewReplace)),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center);
+            ];
+            if apply_visible {
+                replace_row = replace_row.push(
+                    button(
+                        text(self.t(editpad_core::Key::FindReplaceAll))
+                            .size(uipx)
+                            .font(uifont),
+                    )
+                    .style(move |theme, status| find_button_style(theme, status, dim))
+                    .on_press_maybe(can_apply.then_some(Message::FifReplaceAll)),
+                );
+            }
+            let replace_row = replace_row.spacing(8).align_y(Alignment::Center);
             column![dir_row, replace_row].spacing(6).width(Fill).into()
         } else {
             row![

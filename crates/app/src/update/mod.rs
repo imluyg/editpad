@@ -869,6 +869,8 @@ impl Editpad {
             | Message::FifGoto(..)
             | Message::FifPreviewReplace
             | Message::FifReplacePreviewDone(..)
+            | Message::FifReplaceAll
+            | Message::FifReplaceAllDone(..)
             | Message::CaseToggled(..)
             | Message::RegexToggled(..)
             | Message::WholeWordToggled(..)

@@ -420,6 +420,11 @@ enum Message {
     FifPreviewReplace,
     /// 替换预览完成：(代次, 统计)。代次过期直接丢弃
     FifReplacePreviewDone(u64, crate::find_scan::FifReplacePreview),
+    /// 预览确认后的「全部替换」：只处理预览报告里可替换的文件（逐文件
+    /// `.bak` 备份 + 原子保存）
+    FifReplaceAll,
+    /// 全部替换完成：(代次, 落盘统计)。代次过期直接丢弃
+    FifReplaceAllDone(u64, crate::find_scan::FifReplaceApplied),
     // ---------- 行操作扩充 + 查找全部（第 62 轮） ----------
     /// 「查找全部」结果面板开关（数据源 = 既有后台扫描的全量命中表）
     FindAllToggled,

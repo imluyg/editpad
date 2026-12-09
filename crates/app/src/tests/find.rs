@@ -1324,10 +1324,216 @@ fn fif_replace_preview_counts_without_writing_and_skips_open_or_unsupported() {
     assert_eq!(preview.skipped, 2, "b 是已打开页、u 是 UTF-16");
     assert_eq!(preview.failed, 0);
 
+    // 可替换清单是「全部替换」的唯一依据：路径 + 写前快照
+    assert_eq!(preview.targets.len(), 1);
+    assert_eq!(preview.targets[0].path, a);
+    assert_eq!(
+        preview.targets[0].encoding,
+        editpad_core::SaveEncoding::Utf8
+    );
+    assert_eq!(preview.targets[0].len, std::fs::metadata(&a).unwrap().len());
+    assert_eq!(
+        preview.targets[0].modified,
+        std::fs::metadata(&a).unwrap().modified().ok(),
+        "写前快照取的就是预览读到的 mtime"
+    );
+
     assert_eq!(
         std::fs::read_to_string(&a).unwrap(),
         "cat\nconcat\n",
         "预览不许写盘"
+    );
+    assert!(!dir.join("a.txt.bak").exists(), "预览连备份都不许产生");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 落盘（Phase 4 第二半）：预览认可的文件才写；先写同目录 `.bak` 再原子
+/// 保存，备份里是替换前的原样。
+#[test]
+fn fif_replace_all_writes_bak_then_saves_target() {
+    use crate::find_scan::{
+        fif_replace_all, fif_replace_preview, FifReplaceAllPayload, FifReplaceApplied,
+        FifReplacePreviewPayload,
+    };
+    let dir = scratch_dir("fif-apply");
+    fs_create_dir_all(&dir);
+    let a = dir.join("a.txt");
+    std::fs::write(&a, "cat\nconcat\n").unwrap();
+    // 同目录里另一个也命中查询、但**不在预览清单**里的文件：落盘不许碰它
+    let other = dir.join("c.txt");
+    std::fs::write(&other, "cat\n").unwrap();
+
+    let preview = fif_replace_preview(&FifReplacePreviewPayload {
+        seq: 1,
+        paths: vec![a.clone()],
+        query: "cat".into(),
+        replacement: "fox".into(),
+        case_sensitive: true,
+        regex: false,
+        whole_word: true,
+        open_paths: std::collections::HashSet::new(),
+    });
+    assert_eq!(preview.files, 1);
+
+    let applied = fif_replace_all(&FifReplaceAllPayload {
+        seq: 1,
+        targets: preview.targets,
+        query: "cat".into(),
+        replacement: "fox".into(),
+        case_sensitive: true,
+        regex: false,
+        whole_word: true,
+        open_paths: std::collections::HashSet::new(),
+    });
+    assert_eq!(
+        applied,
+        FifReplaceApplied {
+            files: 1,
+            replacements: 1,
+            skipped: 0,
+            failed: 0,
+        }
+    );
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "fox\nconcat\n");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("a.txt.bak")).unwrap(),
+        "cat\nconcat\n",
+        "备份必须是替换前的磁盘原样"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&other).unwrap(),
+        "cat\n",
+        "没进预览清单的文件一个字节都不许动"
+    );
+    assert!(
+        !dir.join("c.txt.bak").exists(),
+        "没进预览清单的文件也不该有备份"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 写前复核：预览之后文件被改过（大小相同、mtime 不同也要拦住）就跳过，
+/// 且跳过发生在备份之前——不会留下一个和现状无关的 .bak。
+#[test]
+fn fif_replace_all_skips_file_changed_after_preview() {
+    use crate::find_scan::{
+        fif_replace_all, fif_replace_preview, FifReplaceAllPayload, FifReplaceApplied,
+        FifReplacePreviewPayload,
+    };
+    let dir = scratch_dir("fif-apply-mtime");
+    fs_create_dir_all(&dir);
+    let a = dir.join("a.txt");
+    std::fs::write(&a, "cat\ncat\n").unwrap();
+
+    let preview = fif_replace_preview(&FifReplacePreviewPayload {
+        seq: 1,
+        paths: vec![a.clone()],
+        query: "cat".into(),
+        replacement: "fox".into(),
+        case_sensitive: true,
+        regex: false,
+        whole_word: false,
+        open_paths: std::collections::HashSet::new(),
+    });
+    assert_eq!(preview.files, 1);
+
+    // 等长改写 + 显式把 mtime 推后：大小一模一样，只有时间戳能识别这次变化
+    std::fs::write(&a, "cat\nfox\n").unwrap();
+    let file = std::fs::OpenOptions::new().write(true).open(&a).unwrap();
+    file.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(3600))
+        .unwrap();
+    drop(file);
+
+    let applied = fif_replace_all(&FifReplaceAllPayload {
+        seq: 1,
+        targets: preview.targets,
+        query: "cat".into(),
+        replacement: "fox".into(),
+        case_sensitive: true,
+        regex: false,
+        whole_word: false,
+        open_paths: std::collections::HashSet::new(),
+    });
+    assert_eq!(
+        applied,
+        FifReplaceApplied {
+            files: 0,
+            replacements: 0,
+            skipped: 1,
+            failed: 0,
+        }
+    );
+    assert_eq!(
+        std::fs::read_to_string(&a).unwrap(),
+        "cat\nfox\n",
+        "被改过的文件一个字节都不许动"
+    );
+    assert!(
+        !dir.join("a.txt.bak").exists(),
+        "跳过发生在备份之前，不留无关备份"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 保存失败不落盘：目标只读（Windows 上 rename 覆盖被拒）时该文件计失败，
+/// 正文保持原样；备份已经在保存之前写好——这正是「回退靠备份」的形态。
+// clippy::permissions_set_readonly_false 的口径是 Unix（去掉只读位 = 人人可写）；
+// 本夹具依赖的是 Windows 的只读属性语义（rename 覆盖只读目标被拒），CI 也只在
+// Windows 上跑这些用例，故按本平台语义放行。
+#[allow(clippy::permissions_set_readonly_false)]
+#[test]
+fn fif_replace_all_save_failure_leaves_file_untouched() {
+    use crate::find_scan::{
+        fif_replace_all, fif_replace_preview, FifReplaceAllPayload, FifReplacePreviewPayload,
+    };
+    let dir = scratch_dir("fif-apply-fail");
+    fs_create_dir_all(&dir);
+    let a = dir.join("a.txt");
+    std::fs::write(&a, "cat\n").unwrap();
+
+    let preview = fif_replace_preview(&FifReplacePreviewPayload {
+        seq: 1,
+        paths: vec![a.clone()],
+        query: "cat".into(),
+        replacement: "fox".into(),
+        case_sensitive: true,
+        regex: false,
+        whole_word: false,
+        open_paths: std::collections::HashSet::new(),
+    });
+    assert_eq!(preview.files, 1);
+
+    let mut perms = std::fs::metadata(&a).unwrap().permissions();
+    perms.set_readonly(true);
+    std::fs::set_permissions(&a, perms).unwrap();
+
+    let applied = fif_replace_all(&FifReplaceAllPayload {
+        seq: 1,
+        targets: preview.targets,
+        query: "cat".into(),
+        replacement: "fox".into(),
+        case_sensitive: true,
+        regex: false,
+        whole_word: false,
+        open_paths: std::collections::HashSet::new(),
+    });
+
+    // 先还原可写，否则 Windows 上删不掉这份夹具
+    let mut perms = std::fs::metadata(&a).unwrap().permissions();
+    perms.set_readonly(false);
+    std::fs::set_permissions(&a, perms).unwrap();
+
+    assert_eq!(applied.files, 0, "保存失败不许记成已替换");
+    assert_eq!(applied.failed, 1);
+    assert_eq!(
+        std::fs::read_to_string(&a).unwrap(),
+        "cat\n",
+        "原子写失败：目标文件保持旧内容"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("a.txt.bak")).unwrap(),
+        "cat\n",
+        "备份在保存之前落地，失败也留档"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1335,6 +1541,78 @@ fn fif_replace_preview_counts_without_writing_and_skips_open_or_unsupported() {
 /// N-15：正则**运行期**失败的文件必须单独计数，不能混进「零命中」。
 /// 旧写法 `.unwrap_or_default()` 让整批文件都没跑完时面板写「无匹配」——
 /// 一个坏查询被伪装成了一个好答案。
+/// 状态机：「全部替换」必须先有预览；落盘期间 busy 挡住开页/编辑；
+/// 结算后预览被消费、摘要留在面板上，迟到/重复的回报不生效。
+#[test]
+fn fif_replace_all_requires_preview_and_settles_once() {
+    use crate::find_scan::{FifReplaceApplied, FifReplacePreview, FifReplaceTarget};
+    let mut app = Editpad::default();
+    // 没有预览 ⇒ 不排队（视图里按钮也不出现，判据同源）
+    dispatch(&mut app, Message::FifReplaceAll);
+    assert!(app.fif_apply_scan.is_none(), "无预览不许落盘");
+    assert!(!app.busy);
+
+    app.fif_visible = true;
+    app.find_query = "cat".into();
+    app.fif_dir = Some(PathBuf::from("C:/dir"));
+    app.fif_replace_preview = Some(FifReplacePreview {
+        files: 1,
+        replacements: 1,
+        skipped: 0,
+        failed: 0,
+        targets: vec![FifReplaceTarget {
+            path: PathBuf::from("C:/dir/a.txt"),
+            len: 4,
+            modified: None,
+            encoding: editpad_core::SaveEncoding::Utf8,
+        }],
+    });
+    dispatch(&mut app, Message::FifReplaceAll);
+    assert_eq!(app.fif_apply_scan, Some(1), "有预览即可落盘");
+    assert!(app.busy, "批量写盘期间挡住开页/编辑");
+    assert_eq!(
+        app.status,
+        app.t(editpad_core::Key::FifReplaceRunning).to_owned()
+    );
+
+    let applied = FifReplaceApplied {
+        files: 1,
+        replacements: 1,
+        skipped: 0,
+        failed: 0,
+    };
+    dispatch(&mut app, Message::FifReplaceAllDone(1, applied));
+    assert!(!app.busy, "结算后放开护栏");
+    assert!(app.fif_apply_scan.is_none());
+    assert!(
+        app.fif_replace_preview.is_none(),
+        "预览已被这次落盘消费，数字不再承诺"
+    );
+    assert_eq!(app.fif_replace_applied, Some(applied), "摘要留在面板上");
+    assert!(
+        app.status.contains("已替换"),
+        "状态栏说已经发生的事：{}",
+        app.status
+    );
+
+    // 重复/迟到的同代回报：既不重复生效，也不替别人清 busy
+    app.busy = true;
+    dispatch(
+        &mut app,
+        Message::FifReplaceAllDone(
+            1,
+            FifReplaceApplied {
+                files: 0,
+                replacements: 0,
+                skipped: 0,
+                failed: 1,
+            },
+        ),
+    );
+    assert_eq!(app.fif_replace_applied, Some(applied), "旧回报不许覆盖摘要");
+    assert!(app.busy, "无关的 busy 不许被迟到回报清掉");
+    app.busy = false;
+}
 #[test]
 fn fif_scan_dir_counts_files_that_failed_to_match() {
     use crate::find_scan::{fif_scan_dir, FifScanPayload};

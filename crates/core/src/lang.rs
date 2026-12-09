@@ -437,6 +437,7 @@ key_table! {
     { FifPreviewReplace => "预览替换", "Preview Replace" },
     { FifPreviewRunning => "正在统计替换…", "Counting replacements…" },
     { FifPreviewNone => "没有可替换的命中", "No replaceable matches" },
+    { FifReplaceRunning => "正在写入替换…", "Writing replacements…" },
     { PaletteNoMatch => "无匹配命令或标签", "No matching command or tab" },
     { PaletteTabsDetail => "（未保存）", "(unsaved)" },
     { ColumnEditorTitle => "列编辑器", "Column Editor" },
@@ -910,7 +911,7 @@ pub fn fmt_replaced_in_tabs(
 }
 
 /// 在文件中替换的**预览**摘要（不落盘）：将改 N 个文件的 M 处，另报跳过/失败
-/// 文件数。相位 1 只算不改；真正落盘前还要经过确认与备份（见设计）。
+/// 文件数。只算不改；落盘走确认后的「全部替换」，逐文件备份（见设计 §8）。
 pub fn fmt_fif_replace_preview(
     lang: Lang,
     files: usize,
@@ -935,6 +936,39 @@ pub fn fmt_fif_replace_preview(
     if failed > 0 {
         let extra = match lang {
             Lang::ZhCn => format!("，{failed} 个文件替换失败"),
+            Lang::En => format!(", {failed} file(s) failed"),
+        };
+        s.push_str(&extra);
+    }
+    s
+}
+
+/// 在文件中替换的**落盘**摘要：已改 N 个文件的 M 处，另报跳过/失败文件数。
+/// 与预览摘要分开写：一个是承诺，一个是已经发生的事，措辞不能共用。
+pub fn fmt_fif_replace_applied(
+    lang: Lang,
+    files: usize,
+    replacements: usize,
+    skipped: usize,
+    failed: usize,
+) -> String {
+    let mut s = match lang {
+        Lang::ZhCn => format!("已替换 {files} 个文件的 {replacements} 处（逐文件备份 .bak）"),
+        Lang::En => match files {
+            1 => format!("Replaced {replacements} occurrence(s) in {files} file (.bak per file)"),
+            n => format!("Replaced {replacements} occurrence(s) in {n} files (.bak per file)"),
+        },
+    };
+    if skipped > 0 {
+        let extra = match lang {
+            Lang::ZhCn => format!("，跳过 {skipped} 个文件"),
+            Lang::En => format!(", {skipped} file(s) skipped"),
+        };
+        s.push_str(&extra);
+    }
+    if failed > 0 {
+        let extra = match lang {
+            Lang::ZhCn => format!("，失败 {failed} 个文件"),
             Lang::En => format!(", {failed} file(s) failed"),
         };
         s.push_str(&extra);
