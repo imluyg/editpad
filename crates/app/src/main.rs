@@ -416,6 +416,10 @@ enum Message {
     FifScanDone(u64, Vec<crate::find_scan::FileHits>, bool, usize),
     /// 点击结果面板某文件的某条命中：已开页切换跳转，未开页装载后跳转
     FifGoto(usize, usize),
+    /// 对当前 FIF 结果做一次**只读**替换预览（不落盘）
+    FifPreviewReplace,
+    /// 替换预览完成：(代次, 统计)。代次过期直接丢弃
+    FifReplacePreviewDone(u64, crate::find_scan::FifReplacePreview),
     // ---------- 行操作扩充 + 查找全部（第 62 轮） ----------
     /// 「查找全部」结果面板开关（数据源 = 既有后台扫描的全量命中表）
     FindAllToggled,

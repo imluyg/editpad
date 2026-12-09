@@ -1291,6 +1291,47 @@ fn fif_scan_dir_walks_tree_skips_binary_and_truncates() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 替换预览（Phase 4 第一半）：只统计不落盘；已打开页与 UTF-16 等
+/// SaveEncoding 不支持的格式在预览阶段就跳过。
+#[test]
+fn fif_replace_preview_counts_without_writing_and_skips_open_or_unsupported() {
+    use crate::find_scan::{fif_replace_preview, FifReplacePreviewPayload};
+    let dir = scratch_dir("fif-preview");
+    fs_create_dir_all(&dir);
+    let a = dir.join("a.txt");
+    let b = dir.join("b.txt");
+    let u = dir.join("utf16.txt");
+    std::fs::write(&a, "cat\nconcat\n").unwrap();
+    std::fs::write(&b, "cat cat\n").unwrap();
+    // UTF-16LE BOM + "cat"：loader 认，SaveEncoding 没有对应落盘编码
+    std::fs::write(&u, [0xFF, 0xFE, b'c', 0, b'a', 0, b't', 0]).unwrap();
+
+    let open_paths: std::collections::HashSet<String> =
+        std::iter::once(editpad_core::lexical_path_key(&b)).collect();
+    let payload = FifReplacePreviewPayload {
+        seq: 1,
+        paths: vec![a.clone(), b.clone(), u.clone()],
+        query: "cat".into(),
+        replacement: "fox".into(),
+        case_sensitive: true,
+        regex: false,
+        whole_word: true,
+        open_paths,
+    };
+    let preview = fif_replace_preview(&payload);
+    assert_eq!(preview.files, 1, "只有 a.txt 真正可替换");
+    assert_eq!(preview.replacements, 1, "整词只算独立 cat，concat 不算");
+    assert_eq!(preview.skipped, 2, "b 是已打开页、u 是 UTF-16");
+    assert_eq!(preview.failed, 0);
+
+    assert_eq!(
+        std::fs::read_to_string(&a).unwrap(),
+        "cat\nconcat\n",
+        "预览不许写盘"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// N-15：正则**运行期**失败的文件必须单独计数，不能混进「零命中」。
 /// 旧写法 `.unwrap_or_default()` 让整批文件都没跑完时面板写「无匹配」——
 /// 一个坏查询被伪装成了一个好答案。

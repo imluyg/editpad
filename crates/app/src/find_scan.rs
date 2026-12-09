@@ -274,3 +274,97 @@ pub(crate) async fn drive_find_in_files(payload: FifScanPayload) -> Message {
     .unwrap_or((Vec::new(), false, 0));
     Message::FifScanDone(seq, results, truncated, failed)
 }
+
+// ---------- A8 Phase 4（预览）: 在文件中替换的只读统计 ----------
+
+/// 一次「替换预览」的输入：只带 FIF 结果里的路径与当前查询/替换条件，
+/// 不带命中表——预览要按**当前磁盘内容**重算，结果可能与扫描时略漂移
+/// （同 FIF 跳转口径）。
+#[derive(Clone)]
+pub(crate) struct FifReplacePreviewPayload {
+    pub(crate) seq: u64,
+    pub(crate) paths: Vec<std::path::PathBuf>,
+    pub(crate) query: String,
+    pub(crate) replacement: String,
+    pub(crate) case_sensitive: bool,
+    pub(crate) regex: bool,
+    pub(crate) whole_word: bool,
+    /// 已打开页的身份键（lexical_path_key）——批量替换会跳过它们：
+    /// 磁盘改了而内存页还是旧内容，下一次保存就会把替换结果覆回去。
+    pub(crate) open_paths: std::collections::HashSet<String>,
+}
+
+/// 预览结果：只统计，不落盘。skipped 汇总打开页/超大/二进制/不支持编码/
+/// 读取失败；failed 单列正则运行期错误（与 FIF 扫描 N-15 同口径）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct FifReplacePreview {
+    pub(crate) files: usize,
+    pub(crate) replacements: usize,
+    pub(crate) skipped: usize,
+    pub(crate) failed: usize,
+}
+
+/// 预览本体（同步、可单测）：逐文件重读 → 编码支持性检查 → matcher 纯替换。
+/// **不写任何文件**；新文本算完即丢，只留次数。
+pub(crate) fn fif_replace_preview(payload: &FifReplacePreviewPayload) -> FifReplacePreview {
+    let Some(matcher) =
+        editpad_core::FifMatcher::build(&payload.query, payload.case_sensitive, payload.regex)
+    else {
+        return FifReplacePreview {
+            failed: 1,
+            ..FifReplacePreview::default()
+        };
+    };
+    let mut out = FifReplacePreview::default();
+    for path in &payload.paths {
+        if payload
+            .open_paths
+            .contains(&editpad_core::lexical_path_key(path))
+        {
+            out.skipped += 1;
+            continue;
+        }
+        if std::fs::metadata(path)
+            .map(|m| m.len() > editpad_core::MAX_SCAN_FILE_BYTES)
+            .unwrap_or(true)
+        {
+            out.skipped += 1;
+            continue;
+        }
+        let Ok(loaded) = editpad_core::load_file(path) else {
+            out.skipped += 1;
+            continue;
+        };
+        // UTF-16 等 loader 支持、但 SaveEncoding 没有对应落盘编码的格式：
+        // 预览阶段就跳过，免得到 apply 阶段写出另一种编码。
+        if editpad_core::SaveEncoding::from_label(loaded.encoding).is_none() {
+            out.skipped += 1;
+            continue;
+        }
+        match matcher.replace_all(&loaded.text, &payload.replacement, payload.whole_word) {
+            Ok((_new_text, count)) => {
+                if count > 0 {
+                    out.files += 1;
+                    out.replacements += count;
+                }
+            }
+            Err(_) => out.failed += 1,
+        }
+    }
+    out
+}
+
+/// 与 drive_find_in_files 同骨架：后台线程 + catch_unwind，必回一条
+/// FifReplacePreviewDone；stale 结果由 update 按 seq 丢弃。
+pub(crate) async fn drive_fif_replace_preview(payload: FifReplacePreviewPayload) -> Message {
+    let seq = payload.seq;
+    let preview = await_on_thread(move || {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            fif_replace_preview(&payload)
+        }))
+        .unwrap_or_default()
+    })
+    .await
+    .unwrap_or_default();
+    Message::FifReplacePreviewDone(seq, preview)
+}

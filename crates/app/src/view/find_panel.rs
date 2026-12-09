@@ -161,6 +161,19 @@ impl Editpad {
         .padding([4, 10]);
 
         let mut rows = column![].spacing(0).width(Fill);
+        if let Some(preview) = &self.fif_replace_preview {
+            rows = rows.push(
+                text(editpad_core::fmt_fif_replace_preview(
+                    self.lang(),
+                    preview.files,
+                    preview.replacements,
+                    preview.skipped,
+                    preview.failed,
+                ))
+                .size(uipx)
+                .font(uifont),
+            );
+        }
         if !scanning && self.find_query.is_empty() {
             rows = rows.push(
                 text(self.t(editpad_core::Key::FifQueryEmpty))
@@ -369,6 +382,10 @@ impl Editpad {
         .align_y(Alignment::Center);
 
         // ③替换行 / A8 目录行（两模式互斥）
+        // 预览按钮：结果非空、扫描/预览都不在途才可用（预览只读，不落盘）
+        let can_preview = !self.fif_results.is_empty()
+            && self.fif_scan.is_none()
+            && self.fif_preview_scan.is_none();
         let third_row: Element<'_, Message> = if self.fif_visible {
             let dir_text = match &self.fif_dir {
                 Some(d) => d.display().to_string(),
@@ -402,7 +419,7 @@ impl Editpad {
                 Some(c) => scan_label.color(c).into(),
                 None => scan_label.into(),
             };
-            row![
+            let dir_row = row![
                 dir_label,
                 // 长路径裁剪显示：不撑破定宽卡片（取舍：卡片内不可横向滚动）
                 container(dir_path).width(Fill).clip(true),
@@ -416,8 +433,30 @@ impl Editpad {
                 scan_label,
             ]
             .spacing(8)
-            .align_y(Alignment::Center)
-            .into()
+            .align_y(Alignment::Center);
+            // 替换预览行：替换串与普通替换共用同一个字段；目录模式没有
+            // 磁盘写入，本相位只算次数（下一相位才落盘 + 备份）。
+            let replace_row = row![
+                text_input(
+                    self.t(editpad_core::Key::ReplaceQueryPlaceholder),
+                    &self.replace_query
+                )
+                .size(uipx)
+                .font(uifont)
+                .on_input(Message::ReplaceQueryChanged)
+                .style(move |theme, status| find_input_style(theme, status, dim))
+                .width(Fill),
+                button(
+                    text(self.t(editpad_core::Key::FifPreviewReplace))
+                        .size(uipx)
+                        .font(uifont)
+                )
+                .style(move |theme, status| find_button_style(theme, status, dim))
+                .on_press_maybe(can_preview.then_some(Message::FifPreviewReplace)),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+            column![dir_row, replace_row].spacing(6).width(Fill).into()
         } else {
             row![
                 text_input(

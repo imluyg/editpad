@@ -434,6 +434,9 @@ key_table! {
     { FifTitle => "在文件中查找", "Find in Files" },
     { FifReachedCapSuffix => "（已达封顶，结果不完整）", " (cap reached; results are incomplete)" },
     { FifQueryEmpty => "先输入查询内容", "Enter a search term first" },
+    { FifPreviewReplace => "预览替换", "Preview Replace" },
+    { FifPreviewRunning => "正在统计替换…", "Counting replacements…" },
+    { FifPreviewNone => "没有可替换的命中", "No replaceable matches" },
     { PaletteNoMatch => "无匹配命令或标签", "No matching command or tab" },
     { PaletteTabsDetail => "（未保存）", "(unsaved)" },
     { ColumnEditorTitle => "列编辑器", "Column Editor" },
@@ -902,6 +905,39 @@ pub fn fmt_replaced_in_tabs(
     if skipped_unprocessed > 0 {
         s.push_str(sep);
         s.push_str(&up);
+    }
+    s
+}
+
+/// 在文件中替换的**预览**摘要（不落盘）：将改 N 个文件的 M 处，另报跳过/失败
+/// 文件数。相位 1 只算不改；真正落盘前还要经过确认与备份（见设计）。
+pub fn fmt_fif_replace_preview(
+    lang: Lang,
+    files: usize,
+    replacements: usize,
+    skipped: usize,
+    failed: usize,
+) -> String {
+    let mut s = match lang {
+        Lang::ZhCn => format!("将替换 {files} 个文件的 {replacements} 处"),
+        Lang::En => match files {
+            1 => format!("Will replace {replacements} occurrence(s) in {files} file"),
+            n => format!("Will replace {replacements} occurrence(s) in {n} files"),
+        },
+    };
+    if skipped > 0 {
+        let extra = match lang {
+            Lang::ZhCn => format!("，跳过 {skipped} 个文件"),
+            Lang::En => format!(", {skipped} file(s) skipped"),
+        };
+        s.push_str(&extra);
+    }
+    if failed > 0 {
+        let extra = match lang {
+            Lang::ZhCn => format!("，{failed} 个文件替换失败"),
+            Lang::En => format!(", {failed} file(s) failed"),
+        };
+        s.push_str(&extra);
     }
     s
 }

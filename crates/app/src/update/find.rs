@@ -455,6 +455,8 @@ impl Editpad {
             Message::FifScanDone(seq, results, truncated, failed) => {
                 if self.fif_scan == Some(seq) {
                     self.fif_scan = None;
+                    // 结果集变了，旧预览作废（新结果可能命中不同文件）
+                    self.invalidate_fif_preview();
                     let files = results.len();
                     let hits: usize = results.iter().map(|f| f.hits.len()).sum();
                     self.fif_results = results;
@@ -506,8 +508,82 @@ impl Editpad {
                 self.pending_fif_goto = Some((path.clone(), line, col, len));
                 self.request_open(path)
             }
+            // 只读预览：算「将改 N 个文件的 M 处」，不写任何文件。真正的
+            // 落盘替换（含逐文件备份）是下一相位，见 docs/find-in-files-design.md。
+            Message::FifPreviewReplace => {
+                if self.busy
+                    || self.fif_scan.is_some()
+                    || self.fif_preview_scan.is_some()
+                    || self.fif_results.is_empty()
+                    || self.find_query.is_empty()
+                {
+                    return Task::none();
+                }
+                let (query, replacement) = if self.regex_enabled {
+                    (self.find_query.clone(), self.replace_query.clone())
+                } else {
+                    (
+                        unescape_query(&self.find_query),
+                        unescape_query(&self.replace_query),
+                    )
+                };
+                if self.regex_enabled {
+                    if let Err(e) = editpad_core::compile_regex(&query, self.case_sensitive) {
+                        self.set_status_error(editpad_core::fmt_suffix(
+                            self.lang(),
+                            editpad_core::Key::StInvalidRegex,
+                            &e.to_string(),
+                        ));
+                        return Task::none();
+                    }
+                }
+                self.fif_preview_seq += 1;
+                let seq = self.fif_preview_seq;
+                self.fif_preview_scan = Some(seq);
+                self.fif_replace_preview = None;
+                let open_paths: std::collections::HashSet<String> = self
+                    .tabs
+                    .iter()
+                    .filter_map(|t| t.path.as_deref())
+                    .map(editpad_core::lexical_path_key)
+                    .collect();
+                let payload = FifReplacePreviewPayload {
+                    seq,
+                    paths: self.fif_results.iter().map(|f| f.path.clone()).collect(),
+                    query,
+                    replacement,
+                    case_sensitive: self.case_sensitive,
+                    regex: self.regex_enabled,
+                    whole_word: self.whole_word && !self.regex_enabled,
+                    open_paths,
+                };
+                self.set_status(self.t(editpad_core::Key::FifPreviewRunning).to_owned());
+                Task::perform(drive_fif_replace_preview(payload), |message| message)
+            }
+            Message::FifReplacePreviewDone(seq, preview) => {
+                if self.fif_preview_scan == Some(seq) {
+                    self.fif_preview_scan = None;
+                    let empty =
+                        preview.replacements == 0 && preview.failed == 0 && preview.skipped == 0;
+                    self.fif_replace_preview = Some(preview);
+                    if empty {
+                        self.set_status(self.t(editpad_core::Key::FifPreviewNone).to_owned());
+                    } else {
+                        self.set_status(editpad_core::fmt_fif_replace_preview(
+                            self.lang(),
+                            preview.files,
+                            preview.replacements,
+                            preview.skipped,
+                            preview.failed,
+                        ));
+                    }
+                }
+                Task::none()
+            }
             Message::ReplaceQueryChanged(query) => {
                 self.replace_query = query;
+                // 替换文本变了，上一次预览的统计不再成立
+                self.invalidate_fif_preview();
                 Task::none()
             }
             Message::ReplaceCurrent => {

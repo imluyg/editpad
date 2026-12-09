@@ -179,6 +179,47 @@ impl FifMatcher {
             })
         }
     }
+
+    /// 批量替换的纯计算（**不落盘**）：与 [`find_in_file_with`] 共用同一个
+    /// matcher 与整词口径，调用方负责编码识别、备份与原子保存。
+    /// 返回 `(新文本, 替换次数)`；正则运行期错误（回溯超限等）上抛，
+    /// 与 `find_in_file_with` 的 Err 口径一致。
+    pub fn replace_all(
+        &self,
+        text: &str,
+        replacement: &str,
+        whole_word: bool,
+    ) -> Result<(String, usize), String> {
+        match self {
+            Self::Literal {
+                query,
+                case_sensitive,
+            } => {
+                let out = if whole_word {
+                    crate::search::replace_all_word(text, query, replacement, *case_sensitive)
+                } else {
+                    crate::search::replace_all(text, query, replacement, *case_sensitive)
+                };
+                Ok(out)
+            }
+            Self::Regex(re) => {
+                // 计数与替换分两趟：try_replacen 不把「命中次数」交回来，
+                // 而运行期错误必须在计数趟就上抛（不能静默报 0 处）。
+                let mut count = 0usize;
+                for m in re.find_iter(text) {
+                    m.map_err(|e| e.to_string())?;
+                    count += 1;
+                }
+                if count == 0 {
+                    return Ok((text.to_owned(), 0));
+                }
+                let out = re
+                    .try_replacen(text, 0, replacement)
+                    .map_err(|e| e.to_string())?;
+                Ok((out.into_owned(), count))
+            }
+        }
+    }
 }
 
 /// 单文件命中组装的复用版：命中口径与 [`find_in_file`] 完全一致
@@ -264,6 +305,29 @@ mod tests {
     /// 统一落盘入口：工作区根 target/test-scratch（cargo clean 可回收）。
     fn scratch(tag: &str) -> PathBuf {
         crate::test_scratch::dir(&format!("fif-{tag}"))
+    }
+
+    #[test]
+    fn fif_matcher_replace_all_matches_find_semantics() {
+        let literal = FifMatcher::build("a", false, false).expect("字面 matcher");
+        let (out, n) = literal.replace_all("A a b", "X", false).unwrap();
+        assert_eq!((out.as_str(), n), ("X X b", 2), "大小写不敏感 + 全局");
+
+        let word = FifMatcher::build("cat", true, false).expect("字面 matcher");
+        let (out, n) = word.replace_all("cat concat cat", "dog", true).unwrap();
+        assert_eq!((out.as_str(), n), ("dog concat dog", 2), "整词只替换独立词");
+
+        let regex = FifMatcher::build("(a)(b)", true, true).expect("正则 matcher");
+        let (out, n) = regex.replace_all("ab", "$2$1", false).unwrap();
+        assert_eq!(
+            (out.as_str(), n),
+            ("ba", 1),
+            "组引用按 fancy-regex 语法展开"
+        );
+
+        let zero = FifMatcher::build("(?m)^", true, true).expect("正则 matcher");
+        let (out, n) = zero.replace_all("a\nb", "> ", false).unwrap();
+        assert_eq!((out.as_str(), n), ("> a\n> b", 2), "零宽命中也要计数并替换");
     }
 
     #[test]

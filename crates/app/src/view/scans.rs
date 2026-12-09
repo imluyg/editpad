@@ -19,6 +19,8 @@ impl Editpad {
     /// 扫描（面板给提示）；目录未定（未命名页）/装载中 = 静默拒。
     /// 正则预校验与文档扫描同口径；代次 + 取消标志与 find_scan 同构。
     pub(crate) fn schedule_fif_scan(&mut self) -> Task<Message> {
+        // 查询/开关/目录一变，旧预览立即作废（预览是替换按钮的唯一依据）
+        self.invalidate_fif_preview();
         if !self.fif_visible || self.find_query.is_empty() {
             self.cancel_fif_scan();
             return Task::none();
@@ -72,6 +74,14 @@ impl Editpad {
     pub(crate) fn cancel_fif_scan(&mut self) {
         self.fif_cancel.store(true, Ordering::Relaxed);
         self.fif_scan = None;
+        self.invalidate_fif_preview();
+    }
+
+    /// 作废替换预览（结果代次推进，在途任务回来也挂不上）。
+    pub(crate) fn invalidate_fif_preview(&mut self) {
+        self.fif_preview_seq += 1;
+        self.fif_preview_scan = None;
+        self.fif_replace_preview = None;
     }
 
     /// 排队一次后台查找扫描（P10）。查询为空或查找栏已关闭时转为取消。

@@ -244,6 +244,12 @@ pub(crate) struct Editpad {
     pub(crate) fif_results: Vec<crate::find_scan::FileHits>,
     /// 结果是否因封顶截断（2 万文件 / 5000 总命中）
     pub(crate) fif_truncated: bool,
+    /// 替换预览代次（查询/替换/目录变化即推进，旧结果作废）
+    pub(crate) fif_preview_seq: u64,
+    /// 在途替换预览代次（None = 没有）
+    pub(crate) fif_preview_scan: Option<u64>,
+    /// 最近一次替换预览（只读统计；不落盘、不入会话快照）
+    pub(crate) fif_replace_preview: Option<crate::find_scan::FifReplacePreview>,
     /// 最近一次扫描里**没能完成匹配**的文件数（正则运行期错误，如回溯超限）。
     /// 与「零命中」分开记：混在一起等于替用户把坏查询报成好答案（N-15）。
     pub(crate) fif_failed: usize,
@@ -530,6 +536,9 @@ impl Default for Editpad {
             fif_progress: Arc::new(AtomicUsize::new(0)),
             fif_results: Vec::new(),
             fif_truncated: false,
+            fif_preview_seq: 0,
+            fif_preview_scan: None,
+            fif_replace_preview: None,
             fif_failed: 0,
             pending_fif_goto: None,
             hl_paving: None,
