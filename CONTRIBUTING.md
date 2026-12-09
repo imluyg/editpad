@@ -60,9 +60,16 @@ Font::MONOSPACE …
 ## 3. 提交前检查
 
 ```powershell
-& "$env:USERPROFILE\.cargo\bin\cargo.exe" test --workspace     # 必须全绿
-& "$env:USERPROFILE\.cargo\bin\cargo.exe" clippy --workspace --all-targets -- -D warnings
+& "$env:USERPROFILE\.cargo\bin\cargo.exe" test --locked --workspace     # 必须全绿
+& "$env:USERPROFILE\.cargo\bin\cargo.exe" clippy --locked --workspace --all-targets -- -D warnings
+& "$env:USERPROFILE\.cargo\bin\cargo.exe" fmt --all -- --check
+$env:RUSTDOCFLAGS = "-D warnings"
+& "$env:USERPROFILE\.cargo\bin\cargo.exe" doc --locked --workspace --no-deps
+Remove-Item Env:RUSTDOCFLAGS
 ```
+
+四道闸门与 CI 一致（`.github/workflows/ci.yml`）；`--locked` 防 `Cargo.lock`
+与清单漂移，`package.ps1` 的发布构建同样是 `--locked`。
 
 - 只暂存本提交相关的文件：**显式写路径 `git add <file>`，禁止 `git add -A`**
   （避免把 `dist/`、日志、临时探针一起带进来）；

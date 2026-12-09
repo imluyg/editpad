@@ -105,8 +105,11 @@ $revLabel = if ($rev) { $rev } else { 'unknown' }
 $tagLabel = if ($tag) { " (tag $tag)" } else { ' [UNTAGGED]' }
 $env:EDITPAD_BUILD = "{0}{1} · release" -f $revLabel, $tagLabel
 if (-not $SkipBuild) {
-    Write-Host ('== cargo build --release (build stamp: {0}) ==' -f $env:EDITPAD_BUILD)
-    & $cargo build --release --manifest-path (Join-Path $root 'Cargo.toml')
+    Write-Host ('== cargo build --locked --release (build stamp: {0}) ==' -f $env:EDITPAD_BUILD)
+    # --locked：发布物唯一的构建路径必须与 CI 同口径。Cargo.lock 与清单
+    # 不一致时宁可在这里失败，也不让发布物悄悄绕过 [patch.crates-io] 的
+    # vendor 补丁（cargo 对未命中的补丁只给一条 warning）。
+    & $cargo build --locked --release --manifest-path (Join-Path $root 'Cargo.toml')
     if ($LASTEXITCODE -ne 0) { throw "build failed (exit $LASTEXITCODE)" }
 }
 $exe = Join-Path $root 'target\release\editpad.exe'

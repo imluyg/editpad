@@ -1,4 +1,4 @@
-# Editpad CI：test / release / clippy / fmt 全部阻断。
+# Editpad CI：test / clippy / doc / release / fmt 全部阻断。
 #
 # fmt 已于 2026-09-25 转阻断：本机 `cargo fmt --all -- --check` 实测 **0 hunk**
 # （分两批收敛：`editpad-core` 203 hunk / `editpad` 552 hunk，均为纯格式化独立
@@ -31,11 +31,12 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # test 与 clippy 合一个作业（原先两个 windows 作业各编译一遍依赖树）。
-  # 两个命令仍是独立步骤，红了看步骤名就能定位，不会因为输出混在一起难查。
+  # test / clippy / doc 合一个作业（原先各自一个 windows 作业，各编译一遍依赖树）。
+  # 三个命令仍是独立步骤，红了看步骤名就能定位，不会因为输出混在一起难查。
   test-and-clippy:
-    name: test + clippy (workspace)
+    name: test + clippy + doc (workspace)
     runs-on: windows-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -50,6 +51,18 @@ jobs:
       # 锁断言是唯一能提前发现的机制。本机 `cargo metadata --locked` 已验证
       # 锁与清单同步，加上它不会把 CI 弄红。
       - run: cargo test --locked --workspace
+      # 2026-12-10：测试落盘统一到工作区根 target/test-scratch（cargo clean
+      # 可回收）。crate 内 target 必须绝迹，根 scratch 超 8MB 视为夹具泄漏。
+      - name: assert test scratch stays under the workspace target
+        shell: pwsh
+        run: |
+          if (Test-Path 'crates/app/target') { throw '测试又往 crates/app/target 落盘了' }
+          if (Test-Path 'crates/core/target') { throw '测试又往 crates/core/target 落盘了' }
+          $p = 'target/test-scratch'
+          if (Test-Path $p) {
+            $bytes = (Get-ChildItem $p -Recurse -File -Force | Measure-Object -Sum Length).Sum
+            if ($bytes -gt 8MB) { throw "测试落盘残留 $([math]::Round($bytes/1MB,1)) MB，超过 8MB 上限" }
+          }
       # E-6：断言 vendor 补丁真的被命中。[patch.crates-io] 指向
       # vendor/iced_tiny_skia，命中时 Cargo.lock 里该包**没有** source 行；
       # 一旦解析走到上游（版本线前进 / 锁丢失后重解析），cargo 只输出一条
@@ -66,10 +79,18 @@ jobs:
           echo "vendor iced_tiny_skia 补丁命中（lock 中无 source 行）"
       # 放在 test 之后：测试挂了先修测试，不必等 clippy。
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      # E-12：rustdoc 死链关卡。2026-12-10 并入本作业：原先独立 doc 作业
+      # 让整棵依赖树在另一个 Windows runner 上再走一遍；这里与 test/clippy
+      # 共用同一份 target，且仍以 -D warnings 阻断。
+      - name: rustdoc (-D warnings)
+        run: cargo doc --locked --workspace --no-deps
+        env:
+          RUSTDOCFLAGS: -D warnings
 
   release-build:
     name: release build
     runs-on: windows-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -94,24 +115,10 @@ jobs:
             dist/Editpad-*-sha256.txt
           if-no-files-found: error
 
-  # E-12：rustdoc 死链关卡。本轮一次性清了 18 处（多为「公开文档链接到私有项」，
-  # 另含 `Vec<PathBuf>` 被当成未闭合 HTML 标签、`[3,12]`/`[0]` 被当成链接），
-  # 其中三处是本轮新写的注释——不设闸就会持续回长。本地同口径：
-  #   RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
-  doc:
-    name: rustdoc (-D warnings)
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo doc --locked --workspace --no-deps
-        env:
-          RUSTDOCFLAGS: -D warnings
-
   fmt:
     name: fmt (blocking)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
