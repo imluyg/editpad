@@ -14,7 +14,9 @@ impl Editpad {
             tab.dirty = false;
         }
         self.confirm_visible = false;
-        if self.settings.enable_snapshots {
+        // 恢复提示未裁决时，清场只清**当前**会话；崩前那份清单/页文件必须
+        // 留给下次启动继续提示。要丢弃它，用户得先点提示条上的〔丢弃〕。
+        if self.settings.enable_snapshots && self.recover_prompt.is_none() {
             if let Some(dir) = snapshot_dir {
                 editpad_core::snapshot::clear_session(&dir);
             }
@@ -75,6 +77,15 @@ impl Editpad {
     /// 干净页只记元数据（路径/光标/滚动），不产生内容文件；
     /// 失败降级：回退旧确认条（数据仍在内存不丢），状态栏留原因。
     pub(crate) fn exit_via_snapshot(&mut self, dir: &Path) -> Task<Message> {
+        // 崩溃恢复提示还挂着时**不许**走快照直退：这里会用当前标签页覆盖清单，
+        // 并 GC 掉提示持有的崩前页文件（2026-11-06 登记）。回退旧确认条：旧清单
+        // 原封不动，当前未保存页仍按保存/放弃确认；下次启动还能继续弹恢复提示。
+        // 要丢弃崩前会话，先点提示条上的〔丢弃〕。
+        // 放在函数入口而不是只放 handle_close_request：保存并关闭的 Saved 臂也会
+        // 调到这里（update/file.rs），只守关窗入口会漏掉那条路。
+        if self.recover_prompt.is_some() {
+            return self.confirm_or_close();
+        }
         let pages: Vec<editpad_core::snapshot::SessionPage> = self
             .tabs
             .iter()

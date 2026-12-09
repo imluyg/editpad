@@ -1346,6 +1346,51 @@ fn remember_session_disabled_means_blank_start_and_ask_style_close() {
     fs::remove_dir_all(&dir).ok();
 }
 
+/// 崩溃恢复提示未裁决时退出：不许用当前标签页覆盖清单，也不许 GC 崩前页文件。
+///
+/// 改前 exit_via_snapshot 走 write_session（无 keeping、clean_exit=true）：新清单
+/// 覆盖旧清单，GC 把提示条还持有的崩前页当残留删掉，下一次启动也不再提示。现在
+/// 回退旧确认条，并在〔放弃并关闭〕时也不清会话区。
+#[test]
+fn closing_with_a_pending_recovery_prompt_keeps_the_crash_session() {
+    let dir = snapshot_scratch_dir("p389-close-preserve");
+    plant_orphan_session(&dir);
+    let crashed = editpad_core::snapshot::read_manifest(&dir).expect("夹具：崩前清单可读");
+    let page = crashed.tabs[0]
+        .file
+        .clone()
+        .expect("夹具：崩前页有内容文件");
+
+    let mut app = Editpad::default();
+    app.recover_prompt = Some(crashed.clone());
+    dispatch(
+        &mut app,
+        Message::Edit(EditOp::InsertText("这期间敲的字".into())),
+    );
+
+    let _ = app.handle_close_request(iced::window::Id::unique(), Some(dir.clone()));
+    assert!(
+        app.confirm_visible,
+        "提示未裁决 + 当前页置脏 ⇒ 先起保存确认，不许静默退出"
+    );
+    let after = editpad_core::snapshot::read_manifest(&dir).expect("崩前清单必须还在");
+    assert_eq!(
+        after.generation, crashed.generation,
+        "不得写新代次覆盖崩前清单"
+    );
+    assert!(dir.join(&page).exists(), "崩前页文件不得被 GC 掉");
+
+    // 〔放弃更改并关闭〕也只放当前页：崩前会话仍留给下次启动。
+    let _ = app.discard_all_and_close(Some(dir.clone()));
+    assert!(
+        editpad_core::snapshot::read_manifest(&dir).is_some(),
+        "放弃当前改动不得清崩前会话"
+    );
+    assert!(dir.join(&page).exists());
+
+    fs::remove_dir_all(&dir).ok();
+}
+
 /// P218：恢复链的续排点必须也覆盖「**非**恢复任务结算」那一路。
 ///
 /// 崩溃恢复提示条挂着期间用户自己打开一个文件（〔恢复〕按钮没有 busy
