@@ -95,16 +95,15 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --locked --release --workspace
-      # E-12 第④点：打包脚本此前从不在 CI 跑——它对版本资源的校验
-      # （ProductName / FileVersion vs Cargo.toml 版本）与 `Resolve-Cargo`
-      # 解析逻辑一次都没被执行过，资源注入回归只能等本地打包时才发现。
-      # `-SkipBuild` 复用上面刚编好的 release exe；`-SkipCheck` 是因为 CI 的
-      # HEAD 通常没有精确 tag（打 tag 是发布动作，由维护者本机决定），而
-      # 本步要验的是**资源与打包管线**，不是可追溯性。
-      - name: package (verify resources, no rebuild)
+      # 2026-12-10：改走真实发布路径，不再用 `cargo build` + `package.ps1
+      # -SkipBuild` 拼一条平行构建。package.ps1 现在带 --locked，CI 因此真的
+      # 覆盖发布物唯一的构建行；EDITPAD_BUILD 也由脚本设置，exe 的出处戳不再
+      # 退化成 `dev · release`。
+      # `-SkipCheck`：CI 的 HEAD 通常没有精确 tag（打 tag 是维护者本机决定），
+      # 本步要验的是构建/资源/打包管线，不是可追溯性。
+      - name: package (real release path)
         shell: pwsh
-        run: ./package.ps1 -SkipBuild -SkipCheck
+        run: ./package.ps1 -SkipCheck
       # D-4：把校验过的产物上传成 artifact（保留 14 天）。它不等于发行——
       # 清单里那行 `UNTAGGED` 会如实标出这次构建没打标。
       - uses: actions/upload-artifact@v4

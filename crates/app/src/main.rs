@@ -71,8 +71,10 @@ fn main() -> iced::Result {
     // 状态转发进已运行窗口。对文件管理器的 View 预设这是最坏的失败形态，
     // 所以这里在单实例判定之前就把话说清楚并退出。
     if let Some(flag) = &cli.unknown_mode_flag {
+        // 用法错误必须让脚本能看见：退出码 2（而不是“打印一句然后 0”）。
+        // 终端里先写父控制台；无控制台时消息框关掉后再退出 2。
         emit_cli_text(&unknown_mode_flag_message(flag));
-        return Ok(());
+        std::process::exit(2);
     }
     let plan = cli.plan;
     // P103：命令行参数 = 待打开文件。资源管理器「双击文件」/右键
