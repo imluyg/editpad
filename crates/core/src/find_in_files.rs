@@ -261,14 +261,9 @@ pub fn filter_whole_word_text(text: &str, hits: Vec<MatchPos>) -> Vec<MatchPos> 
 mod tests {
     use super::*;
 
-    /// 项目内落盘的 scratch（saver.rs 同款：系统 TEMP 在部分沙箱下不可写）。
+    /// 统一落盘入口：工作区根 target/test-scratch（cargo clean 可回收）。
     fn scratch(tag: &str) -> PathBuf {
-        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target/test-scratch")
-            .join(format!("fif-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+        crate::test_scratch::dir(&format!("fif-{tag}"))
     }
 
     #[test]

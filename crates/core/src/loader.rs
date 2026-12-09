@@ -881,11 +881,9 @@ mod tests {
     use super::*;
     use crate::document::LineEnding;
 
-    /// 项目内落盘目录：系统 TEMP 在部分沙箱下不可写。
+    /// 统一落盘入口：工作区根 target/test-scratch（cargo clean 可回收）。
     fn scratch_dir(tag: &str) -> std::path::PathBuf {
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target/test-scratch")
-            .join(format!("{tag}-{}", std::process::id()))
+        crate::test_scratch::dir(tag)
     }
 
     /// O-9 主护栏：非 BOM 的 UTF-8 文件**只读一遍**。

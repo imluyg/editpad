@@ -44,8 +44,9 @@ pub(crate) fn acquire_single_instance() -> bool {
 /// 原生消息框（不依赖 iced 窗口——调用点都在应用尚未启动或已退出的时刻）。
 ///
 /// 当前两处消费：单实例「已在运行」提示（[`notify_already_running`]）与
-/// 发布构建的 `--help` / `--version` 输出——后者不能走 stdout：P24 起
-/// 发布版是 windows 子系统应用，**没有控制台**（见 main.rs 顶部）。
+/// 发布构建的 `--help` / `--version` 输出。后者优先写父控制台/重定向句柄
+/// （见 `cli_io`），只有完全没有可用出口时才落到这里——P24 起发布版是
+/// windows 子系统应用，进程自己没有控制台。
 #[cfg(windows)]
 pub(crate) fn show_message(title: &str, body: &str) {
     use std::os::windows::ffi::OsStrExt;

@@ -14,7 +14,10 @@
 //! * 撤销/重做基于 rope 的廉价结构共享快照。
 
 mod cli;
+mod cli_io;
 mod editor;
+#[cfg(test)]
+mod test_scratch;
 
 // 启动期命令行：解析、启动模式与帮助文案都在 `cli` 模块（issue #8 起单遍扫描）。
 // 这里再导出一次，让 `update` / `view` / 测试经 `use super::*` 直接可用。
@@ -173,17 +176,15 @@ fn unknown_mode_flag_message(flag: &str) -> String {
 
 /// 输出命令行文本（`--help` / `--version` 的结果）。
 ///
-/// 调试构建（有控制台）与非 Windows 平台走 stdout；**发布构建的 Windows
-/// 版没有控制台**（P24 windows 子系统），改弹原生消息框——与单实例提示
-/// 同一手法，否则用户敲完 `--help` 什么也看不到。
+/// 非 Windows / 调试构建直接走 stdout；发布构建的 Windows 版没有自己的
+/// 控制台（P24 windows 子系统），但父进程（cmd / PowerShell / Windows
+/// Terminal）可能有——先尝试写父控制台或重定向句柄，实在没有才回退原生
+/// 消息框。改前一律弹框，终端里敲 `--version` 会阻塞到用户点确定。
 fn emit_cli_text(text: &str) {
     #[cfg(test)]
     let _ = text;
     #[cfg(not(test))]
-    {
-        #[cfg(any(debug_assertions, not(windows)))]
-        println!("{text}");
-        #[cfg(all(not(debug_assertions), windows))]
+    if !cli_io::emit(text) {
         single_instance::show_message("Editpad", text);
     }
 }

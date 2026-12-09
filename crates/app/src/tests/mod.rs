@@ -11,31 +11,14 @@ fn scanned(hits: Vec<editpad_core::MatchPos>) -> crate::editor::FindHitTable {
     crate::editor::FindHitTable::new(hits, false)
 }
 
-/// 落盘夹具目录：`%TEMP%\editpad-app-tests\<tag>-<pid>`（P212 纠注释——
-/// 原文写「项目内落盘目录：系统 TEMP 在部分沙箱下不可写」，与代码相反；
-/// autosave.rs 的同款假注释已随体检项 E-7 改过，这处是它的出处）。
+/// 落盘夹具目录：工作区根 `target/test-scratch/<tag>-<pid>`。
+///
+/// 2026-12-10 统一到 `crate::test_scratch`：此前在 `%TEMP%`，而会话/保存类
+/// 夹具另挂 crate 内 `target/test-scratch`——后者 `cargo clean` 管不到，实测
+/// 堆了 513.5MB。helper 会先清同名旧目录（Windows 会复用 PID，P290 的残留
+/// 串味由此而来），再建空目录。
 fn scratch_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir()
-        .join("editpad-app-tests")
-        .join(format!("{tag}-{}", std::process::id()));
-    fs_create_dir_all(&dir);
-    // P290：夹具地基隔离。目录名按进程 ID 拼，而 Windows **会回收 PID**——上一次运行
-    // 留下的文件会被下次运行当成"本次改名成功了"（实测：`rename_commit_...` 用例
-    // 因残留 `renamed-b.txt` 命中 `update/file.rs:913` 的"目标已存在"分支而静默拒绝
-    // 改名，磁盘侧三条断言却被残留替着通过，只有内存 path 那条红）。
-    // 只清**子项**、不动目录本身：若某条用例故意把这条路径占成文件（E-7 那类
-    // `remove_dir_all` 恒失败的情形），`read_dir` 报错即静默跳过，行为与改前一致。
-    if let Ok(entries) = std::fs::read_dir(&dir) {
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if p.is_dir() {
-                let _ = std::fs::remove_dir_all(&p);
-            } else {
-                let _ = std::fs::remove_file(&p);
-            }
-        }
-    }
-    dir
+    crate::test_scratch::dir(tag)
 }
 
 /// P220：外部改动提示条队列存的是**页 id**（下标会随关页漂移）。

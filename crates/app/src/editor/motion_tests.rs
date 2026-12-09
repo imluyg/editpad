@@ -1308,10 +1308,7 @@ fn four_byte_emoji_survives_edit_roundtrip() {
     );
 
     // 分块原子保存往返（P19 路径对非 ASCII 同样透明）
-    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("target/test-scratch")
-        .join(format!("emoji-save-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_scratch::dir("emoji-save");
     let target = dir.join("emoji.txt");
     editpad_core::save_document_atomic(&target, &c.doc).unwrap();
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "发射🚀!");

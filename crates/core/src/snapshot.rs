@@ -687,11 +687,9 @@ pub fn enforce_quota(dir: &Path, cap_bytes: u64) -> usize {
 mod tests {
     use super::*;
 
-    /// 项目内落盘目录：系统 TEMP 在部分沙箱下不可写。
+    /// 统一落盘入口：工作区根 target/test-scratch（cargo clean 可回收）。
     fn scratch_dir(tag: &str) -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target/test-scratch")
-            .join(format!("snapshot-{tag}-{}", std::process::id()))
+        crate::test_scratch::path(&format!("snapshot-{tag}"))
     }
 
     fn page(tab: SessionTab, text: &str) -> SessionPage {

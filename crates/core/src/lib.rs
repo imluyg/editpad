@@ -22,6 +22,8 @@ pub mod search;
 pub mod settings;
 pub mod snapshot;
 pub(crate) mod syntaxes;
+#[cfg(test)]
+pub(crate) mod test_scratch;
 pub mod toolkit;
 
 pub use brackets::{bracket_kind, scan_forward, BRACKET_PAIRS, MAX_BRACKET_SCAN_CHARS};
@@ -63,8 +65,8 @@ pub use pairing::{
     closer_for, opener_for, pair_action, pair_deletes_whole_pair, PairAction, PairProbe, AUTO_PAIRS,
 };
 pub use paths::{
-    data_root, data_root_for, data_root_for_base, instance_mutex_name, normalized_path_key,
-    pending_open_path,
+    data_root, data_root_for, data_root_for_base, instance_mutex_name, lexical_path_key,
+    normalized_path_key, pending_open_path,
 };
 pub use saver::{
     save_atomic, save_document_atomic, save_document_encoded, EncodeNotice, SaveEncoding,

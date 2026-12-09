@@ -1330,19 +1330,29 @@ impl Editpad {
                     // P50：路径变了旧戳作废，按新路径重记
                     tab.file_stamp = file_stamp(&target);
                 }
-                // P20/P32：最近文件与光标记忆随路径迁移（旧路径条目失效）
-                let old_key = old.display().to_string();
+                // P20/P32：最近文件与光标记忆随路径迁移（旧路径条目失效）。
+                // 2026-12-10：按路径身份键找旧条目——大小写/分隔符变体在列表里
+                // 可能不是逐字相等的那一条（R-28）。
+                let old_ident = editpad_core::lexical_path_key(&old);
                 let new_key = target.display().to_string();
-                if let Some(view) = self.settings.recent_views.remove(&old_key) {
-                    self.settings.recent_views.insert(new_key.clone(), view);
-                }
-                if let Some(pos) = self
+                let old_entry = self
                     .settings
                     .recent_files
                     .iter()
-                    .position(|p| *p == old_key)
-                {
-                    self.settings.recent_files[pos] = new_key.clone();
+                    .find(|p| editpad_core::lexical_path_key(std::path::Path::new(p)) == old_ident)
+                    .cloned();
+                if let Some(old_entry) = old_entry {
+                    if let Some(view) = self.settings.recent_views.remove(&old_entry) {
+                        self.settings.recent_views.insert(new_key.clone(), view);
+                    }
+                    if let Some(pos) = self
+                        .settings
+                        .recent_files
+                        .iter()
+                        .position(|p| *p == old_entry)
+                    {
+                        self.settings.recent_files[pos] = new_key.clone();
+                    }
                 }
                 self.persist_settings();
                 // 会话清单里记的是旧路径，下一拍重写

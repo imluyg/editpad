@@ -311,12 +311,8 @@ mod tests {
     use super::*;
 
     fn scratch_dir(tag: &str) -> PathBuf {
-        // 项目内落盘：系统 TEMP 在部分沙箱下不可写
-        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target/test-scratch")
-            .join(format!("saver-{tag}-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        dir
+        // 统一落盘入口：工作区根 target/test-scratch（cargo clean 可回收）
+        crate::test_scratch::dir(&format!("saver-{tag}"))
     }
 
     /// P260：`from_label` 是 `label` 的**exact 逆**，且标签全集唯一。

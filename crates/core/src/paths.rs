@@ -89,7 +89,11 @@ pub fn normalized_path_key(path: &Path) -> String {
     lexical_path_key(canonical.as_deref().unwrap_or(path))
 }
 
-fn lexical_path_key(path: &Path) -> String {
+/// 纯词法身份键：**不做任何文件系统 IO**，只做 [`normalized_path_key`] 的
+/// 回退那一半（`/`→`\`、剥 `\\?\`、折叠 `.`/`..`、Windows 大小写与尾随
+/// 空格/点）。给「最近文件」这类热路径用：它需要同一个文件的不同写法相等，
+/// 但不该为一次菜单刷新逐条 `canonicalize`。**只用于比较，不用于展示**。
+pub fn lexical_path_key(path: &Path) -> String {
     let mut s = path.to_string_lossy().replace('/', "\\");
     // canonicalize 在 Windows 上返回 `\\?\C:\...`（UNC 是 `\\?\UNC\...`）
     if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {

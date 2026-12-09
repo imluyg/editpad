@@ -179,11 +179,10 @@ fn fs_remove_dir_all(dir: &Path) {
 
 // ---------- P29 会话快照直退（关窗状态机） ----------
 
-/// 项目内落盘目录：快照测试绝不触碰真实 %APPDATA%。
+/// 统一落盘目录：工作区根 `target/test-scratch`，快照测试绝不触碰真实 %APPDATA%。
+/// 用 `path` 而不是 `dir`：`snapshot_failure_*` 要故意把这条路径占成普通文件。
 fn snapshot_scratch_dir(tag: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("target/test-scratch")
-        .join(format!("app-p29-{tag}-{}", std::process::id()))
+    crate::test_scratch::path(&format!("app-p29-{tag}"))
 }
 
 #[test]

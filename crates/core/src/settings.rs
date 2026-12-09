@@ -221,6 +221,16 @@ pub struct Settings {
 ///   升级后在设置里重新勾选的用户（version 已是 1）不受影响。
 pub const SETTINGS_VERSION: u32 = 1;
 
+/// 最近文件身份键：纯词法归一（无文件系统 IO），供去重/查表用。
+/// 展示串仍是 `recent_files` 里的原始写法——键只用于比较，见 R-28。
+fn recent_key(path: &Path) -> String {
+    crate::paths::lexical_path_key(path)
+}
+
+fn recent_entry_key(entry: &str) -> String {
+    crate::paths::lexical_path_key(Path::new(entry))
+}
+
 // 手写 Default 而非 derive：f32/String 的派生默认值（0.0 / ""）不是合法偏好，
 // 必须落到规范默认值（"light" / 16.0）。
 impl Default for Settings {
@@ -647,6 +657,10 @@ impl Settings {
         if !self.remember_recent_files && !self.recent_views.is_empty() {
             self.recent_views.clear();
         }
+        // 最近文件按路径身份去重：Windows 大小写/分隔符变体、`.`/`..` 写法
+        // 在旧配置里可能已各占一条。保留最前（最新）一条，展示串不动，
+        // 被合并条目的 view 迁到保留条目。
+        self.dedupe_recent_files();
         // P32：滚动值消毒（非有限 → 0，防单个坏值；P29 清单同款先例）
         for view in self.recent_views.values_mut() {
             if !view.scroll_top.is_finite() {
@@ -794,24 +808,52 @@ impl Settings {
         }
     }
 
-    /// 记录一次打开：去重后提到最前，超出上限截断。
+    /// 记录一次打开：按路径身份去重后提到最前，超出上限截断。
     /// P20：关闭「记住最近文件」后变 no-op——路径根本不落盘。
+    /// 2026-12-10：去重键从「原串相等」改成词法身份键（Windows 大小写 /
+    /// 分隔符变体不再各占一条）；展示串仍用调用方给的原始写法。
     pub fn push_recent(&mut self, path: &Path) {
         if !self.remember_recent_files {
             return;
         }
         let entry = path.display().to_string();
-        self.recent_files.retain(|p| p != &entry);
-        self.recent_files.insert(0, entry);
+        let key = recent_key(path);
+        let mut removed = Vec::new();
+        self.recent_files.retain(|p| {
+            if recent_entry_key(p) == key {
+                removed.push(p.clone());
+                false
+            } else {
+                true
+            }
+        });
+        // 被合并条目的光标记忆迁到新条目；已有记忆优先（最新一次打开的那份）
+        let mut inherited = None;
+        for old in removed {
+            if inherited.is_none() {
+                inherited = self.recent_views.remove(&old);
+            } else {
+                let _ = self.recent_views.remove(&old);
+            }
+        }
+        self.recent_files.insert(0, entry.clone());
         self.recent_files.truncate(MAX_RECENT_FILES);
+        if let Some(view) = inherited {
+            self.recent_views.entry(entry).or_insert(view);
+        }
         // P32：被挤出上限的条目，其光标记忆一并修剪（列表与记忆恒对齐）
         self.prune_recent_views();
     }
 
     /// 查询某路径的光标/滚动记忆（P32）；无记录返回 None。
+    /// 按身份键找列表里的实际条目——调用方给的写法不必与展示串逐字相同。
     pub fn recent_view(&self, path: &Path) -> Option<RecentView> {
-        let key = path.display().to_string();
-        self.recent_views.get(&key).copied()
+        let key = recent_key(path);
+        let entry = self
+            .recent_files
+            .iter()
+            .find(|p| recent_entry_key(p) == key)?;
+        self.recent_views.get(entry).copied()
     }
 
     /// 记录/更新某路径的光标/滚动记忆（P32）。仅在「记住最近文件」开启
@@ -822,19 +864,45 @@ impl Settings {
         if !self.remember_recent_files {
             return false;
         }
-        let key = path.display().to_string();
-        if !self.recent_files.iter().any(|p| p == &key) {
+        let key = recent_key(path);
+        let Some(entry) = self
+            .recent_files
+            .iter()
+            .find(|p| recent_entry_key(p) == key)
+            .cloned()
+        else {
             return false;
-        }
+        };
         let mut view = view;
         if !view.scroll_top.is_finite() {
             view.scroll_top = 0.0;
         }
-        if self.recent_views.get(&key) == Some(&view) {
+        if self.recent_views.get(&entry) == Some(&view) {
             return false; // 无变化不落盘
         }
-        self.recent_views.insert(key, view);
+        self.recent_views.insert(entry, view);
         true
+    }
+
+    /// 加载归一：按身份键去重，保留最前（最新）一条；重复条目的 view
+    /// 在保留条目没有记忆时补上（有记忆则保留原记忆，避免旧滚动位置
+    /// 盖掉新的）。
+    fn dedupe_recent_files(&mut self) {
+        let entries = std::mem::take(&mut self.recent_files);
+        let mut kept = Vec::with_capacity(entries.len());
+        let mut kept_keys: HashMap<String, String> = HashMap::new();
+        for entry in entries {
+            let key = recent_entry_key(&entry);
+            if let Some(existing) = kept_keys.get(&key) {
+                if let Some(view) = self.recent_views.remove(&entry) {
+                    self.recent_views.entry(existing.clone()).or_insert(view);
+                }
+            } else {
+                kept_keys.insert(key, entry.clone());
+                kept.push(entry);
+            }
+        }
+        self.recent_files = kept;
     }
 
     /// 修剪孤儿光标记忆：键不在最近文件列表中的条目删除（P32）。
@@ -856,11 +924,9 @@ impl Settings {
 mod tests {
     use super::*;
 
-    /// 项目内落盘目录：系统 TEMP 在部分沙箱下不可写。
+    /// 统一落盘入口：工作区根 target/test-scratch（cargo clean 可回收）。
     fn scratch_dir(tag: &str) -> std::path::PathBuf {
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target/test-scratch")
-            .join(format!("settings-{tag}-{}", std::process::id()))
+        crate::test_scratch::path(&format!("settings-{tag}"))
     }
 
     #[test]
@@ -986,6 +1052,96 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn push_recent_merges_separator_variants_and_keeps_latest_display() {
+        let mut s = Settings::default();
+        s.push_recent(Path::new("C:/foo/a.txt"));
+        s.push_recent(Path::new(r"C:\foo\a.txt"));
+        assert_eq!(s.recent_files.len(), 1, "同一路径的两种分隔符写法只留一条");
+        assert_eq!(s.recent_files[0], r"C:\foo\a.txt", "展示串用最后一次的写法");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn push_recent_merges_case_variants_on_windows() {
+        let mut s = Settings::default();
+        s.push_recent(Path::new(r"C:\Foo\A.txt"));
+        s.push_recent(Path::new(r"c:\foo\a.TXT"));
+        assert_eq!(s.recent_files.len(), 1, "Windows 大小写变体只留一条");
+        assert_eq!(s.recent_files[0], r"c:\foo\a.TXT", "展示串用最后一次的写法");
+    }
+
+    #[test]
+    fn push_recent_carries_the_view_into_the_merged_entry() {
+        let mut s = Settings::default();
+        let view = RecentView {
+            line: 7,
+            col: 3,
+            scroll_top: 42.0,
+        };
+        s.push_recent(Path::new("C:/foo/a.txt"));
+        assert!(s.set_recent_view(Path::new("C:/foo/a.txt"), view));
+        s.push_recent(Path::new(r"C:\foo\a.txt"));
+
+        assert_eq!(s.recent_files.len(), 1);
+        assert_eq!(s.recent_views.len(), 1, "旧键的记忆必须迁到保留条目");
+        assert_eq!(s.recent_view(Path::new("C:/foo/a.txt")), Some(view));
+    }
+
+    #[test]
+    fn recent_view_lookup_and_update_accept_path_variants() {
+        let mut s = Settings::default();
+        s.push_recent(Path::new("C:/foo/a.txt"));
+        let v1 = RecentView {
+            line: 1,
+            col: 0,
+            scroll_top: 0.0,
+        };
+        let v2 = RecentView {
+            line: 9,
+            col: 2,
+            scroll_top: 20.0,
+        };
+        assert!(s.set_recent_view(Path::new("C:/foo/a.txt"), v1));
+        // 变体写法查得到同一条记忆
+        assert_eq!(s.recent_view(Path::new(r"C:\foo\a.txt")), Some(v1));
+        // 变体写法更新也落在同一条上，不新增键
+        assert!(s.set_recent_view(Path::new(r"C:\foo\a.txt"), v2));
+        assert_eq!(s.recent_views.len(), 1);
+        assert_eq!(s.recent_view(Path::new("C:/foo/a.txt")), Some(v2));
+    }
+
+    #[test]
+    fn load_dedupes_legacy_recent_variants_and_merges_views() {
+        let dir = scratch_dir("recent-identity-load");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        fs::write(
+            &path,
+            "recent_files = [\"C:/foo/a.txt\", \"C:/foo/./a.txt\"]\n\
+             [recent_views.\"C:/foo/./a.txt\"]\nline = 5\ncol = 1\nscroll_top = 2.0\n",
+        )
+        .unwrap();
+
+        let loaded = Settings::load_from(&path);
+        assert_eq!(
+            loaded.recent_files,
+            vec!["C:/foo/a.txt".to_string()],
+            "旧配置里的两种写法必须在加载时合并，保留最前一条"
+        );
+        assert_eq!(
+            loaded.recent_view(Path::new("C:/foo/a.txt")),
+            Some(RecentView {
+                line: 5,
+                col: 1,
+                scroll_top: 2.0
+            }),
+            "重复条目的 view 必须迁到保留条目"
+        );
+
+        fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
