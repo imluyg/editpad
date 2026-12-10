@@ -188,6 +188,10 @@ pub enum EditOp {
     ConvertCase(CaseKind),
     /// P398：全角/半角互转（有选区只转选区，无选区转整份；逐字 1:1 映射）
     ConvertWidth(editpad_core::toolkit::Width),
+    /// P399：中英文之间补一个半角空格（有选区只作用选区，无选区作用整份）
+    SpaceCjkLatin,
+    /// P399：左侧紧邻中文的半角标点转全角（有选区只作用选区，无选区作用整份）
+    NormalizeCjkPunctuation,
     /// 去行首/行尾空白：有选区只清触及行，无选区清全文档
     TrimLines(TrimMode),
     // ---------- 行排序与去重（第 59 轮，仿主流编辑器行操作菜单） ----------

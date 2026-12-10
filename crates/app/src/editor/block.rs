@@ -308,6 +308,60 @@ impl EditorCore {
         true
     }
 
+    /// P399：中英文之间补空格（见 core 的 space_cjk_latin）。
+    pub fn space_cjk_latin(&mut self) -> bool {
+        self.transform_region(editpad_core::cjk::space_cjk_latin)
+    }
+
+    /// P399：左侧紧邻中文的半角标点转全角（见 core 的 normalize_cjk_punctuation）。
+    pub fn normalize_cjk_punctuation(&mut self) -> bool {
+        self.transform_region(editpad_core::cjk::normalize_cjk_punctuation)
+    }
+
+    /// 选区或整份的纯文本改写（P399 的中文排版两件共用）。
+    ///
+    /// 两个变换都会改变长度（补空格、标点变宽字形），所以有选区时把终点按
+    /// 新文本重算（与 convert_case 一致）；内容没变则 no-op、不产快照。
+    fn transform_region(&mut self, f: fn(&str) -> String) -> bool {
+        let (start, end) = match self.selection_offsets() {
+            Some((s, e)) if s < e => (s, e),
+            _ => (0, self.doc.text_len()),
+        };
+        if start >= end {
+            return false;
+        }
+        let src = self.doc.slice_text(start, end);
+        let out = f(&src);
+        if out == src {
+            return false;
+        }
+        let had_selection = self.has_selection();
+        let keep = self.cursor;
+        self.snapshot();
+        self.doc.remove_range(start, end);
+        self.doc.insert(start, &out);
+        self.invalidate_highlight_from(start);
+        // 长度可能变（补空格是加长、标点同宽）：列高水位交惰性收敛（P45 口径）
+        self.max_cols_stale = true;
+        if had_selection {
+            let end_off = (start + out.chars().count()).min(self.doc.text_len());
+            let sl = self.doc.char_to_line(start);
+            let sc = start - self.doc.line_to_char(sl);
+            let el = self.doc.char_to_line(end_off);
+            let ec = end_off - self.doc.line_to_char(el);
+            self.anchor = Some(CursorPos { line: sl, col: sc });
+            self.cursor = CursorPos { line: el, col: ec };
+        } else {
+            self.anchor = None;
+            self.cursor = CursorPos {
+                col: keep.col.min(self.line_display_len(keep.line)),
+                ..keep
+            };
+        }
+        self.ensure_visible();
+        true
+    }
+
     /// 去除行首/行尾空白：有选区只清触及行，无选区清全文档。返回是否改动。
     ///
     /// - 空白口径 = `char::is_whitespace`（Unicode White_Space：半角/全角

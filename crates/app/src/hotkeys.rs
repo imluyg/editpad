@@ -545,6 +545,17 @@ pub(crate) const HOTKEY_ACTIONS: &[HotkeyAction] = &[
         default_combos: &[],
         desc: HkDocStats,
     },
+    // P399：中文排版两件（同样无默认键：F 家族与 Ctrl+Shift 字母都已排满）
+    HotkeyAction {
+        id: "tool_cjk_spacing",
+        default_combos: &[],
+        desc: HkCjkSpacing,
+    },
+    HotkeyAction {
+        id: "tool_cjk_punct",
+        default_combos: &[],
+        desc: HkCjkPunct,
+    },
     // P129：命令面板 / 快速标签切换。Ctrl+Shift+P（主流编辑器同款）已被
     // spaces_to_tabs_leading 占用、26 个 Ctrl+Shift 字母全部用尽，命令
     // 面板取空闲的 Ctrl+E；Ctrl+P 为 同类编辑器/浏览器通用快速切换键位。
@@ -907,6 +918,8 @@ pub(crate) fn dispatch_action(id: &str, mods: keyboard::Modifiers) -> Option<Mes
         "tool_to_halfwidth" => edit(EditOp::ConvertWidth(editpad_core::toolkit::Width::Half)),
         "tool_to_fullwidth" => edit(EditOp::ConvertWidth(editpad_core::toolkit::Width::Full)),
         "doc_stats" => Some(Message::StatsToggled),
+        "tool_cjk_spacing" => edit(EditOp::SpaceCjkLatin),
+        "tool_cjk_punct" => edit(EditOp::NormalizeCjkPunctuation),
         // P129：命令面板 / 快速标签切换
         "command_palette" => Some(Message::PaletteToggled(crate::state::PaletteMode::Commands)),
         "quick_switch_tab" => Some(Message::PaletteToggled(crate::state::PaletteMode::Tabs)),

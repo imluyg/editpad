@@ -5,6 +5,7 @@
 
 pub mod brackets;
 pub mod case_fold;
+pub mod cjk;
 pub mod document;
 pub mod error;
 pub mod find_in_files;
@@ -29,6 +30,7 @@ pub mod toolkit;
 
 pub use brackets::{bracket_kind, scan_forward, BRACKET_PAIRS, MAX_BRACKET_SCAN_CHARS};
 pub use case_fold::case_fold_eq;
+pub use cjk::{normalize_cjk_punctuation, space_cjk_latin};
 pub use document::{trim_line_breaks, Document, LineEnding};
 pub use error::CoreError;
 pub use find_in_files::{

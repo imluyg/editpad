@@ -386,6 +386,48 @@ fn convert_width_whole_document_is_idempotent_and_keeps_cursor() {
 }
 
 #[test]
+fn cjk_spacing_is_selection_scoped_and_keeps_selection_over_the_result() {
+    let mut c = core_with("中文English混排\nold");
+    // 选区 = 第一行整行（11 个字符）
+    c.anchor = Some(CursorPos { line: 0, col: 0 });
+    c.cursor = CursorPos { line: 0, col: 11 };
+    assert!(c.space_cjk_latin());
+    assert_eq!(
+        c.doc.to_text(),
+        "中文 English 混排\nold",
+        "只转选区，第二行不动"
+    );
+    // 结果保持选中：起点不动、终点按新长度（13）落位
+    assert_eq!(c.anchor, Some(CursorPos { line: 0, col: 0 }));
+    assert_eq!(c.cursor, CursorPos { line: 0, col: 13 });
+    assert!(c.undo());
+    assert_eq!(c.doc.to_text(), "中文English混排\nold");
+}
+
+#[test]
+fn cjk_punctuation_whole_document_is_idempotent_and_spares_code_like_text() {
+    let mut c = core_with("今天,很好.\nfile.txt 1,000");
+    c.cursor = CursorPos { line: 0, col: 1 };
+    let depth = c.undo_stack.len();
+    assert!(c.normalize_cjk_punctuation());
+    assert_eq!(
+        c.doc.to_text(),
+        "今天，很好。\nfile.txt 1,000",
+        "中文后的 , . 转全角；文件名的点与千分位逗号原样"
+    );
+    assert_eq!(
+        c.cursor,
+        CursorPos { line: 0, col: 1 },
+        "无选区时光标尽量保持"
+    );
+    // 幂等：再跑一次不动、不追加快照
+    assert!(!c.normalize_cjk_punctuation());
+    assert_eq!(c.undo_stack.len(), depth + 1);
+    assert!(c.undo());
+    assert_eq!(c.doc.to_text(), "今天,很好.\nfile.txt 1,000");
+}
+
+#[test]
 fn trim_modes_strip_unicode_whitespace_on_whole_document() {
     // 全角空格 U+3000 / NBSP / Tab 都属 Unicode White_Space 口径
     let mut c = core_with("\u{3000}a b\u{a0}\r\n\t中 文  \r\n  尾无行尾 ");

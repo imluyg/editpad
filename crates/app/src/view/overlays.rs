@@ -466,6 +466,15 @@ impl Editpad {
                         interactive.then_some(Message::Edit(EditOp::ConvertWidth(
                             editpad_core::toolkit::Width::Full,
                         ))),
+                    ))
+                    // P399：中文排版两件（补空格、半角标点转全角）
+                    .push(item(
+                        item_label(lang, editpad_core::Key::MenuCjkSpacing, false, None),
+                        interactive.then_some(Message::Edit(EditOp::SpaceCjkLatin)),
+                    ))
+                    .push(item(
+                        item_label(lang, editpad_core::Key::MenuCjkPunctuation, false, None),
+                        interactive.then_some(Message::Edit(EditOp::NormalizeCjkPunctuation)),
                     ));
             }
             // ---------- 查看 ----------

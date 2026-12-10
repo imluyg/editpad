@@ -220,6 +220,8 @@ key_table! {
     { MenuColumnEditor => "列编辑器…", "Column Editor…" },
     { MenuToHalfwidth => "转为半角", "Convert to Half-width" },
     { MenuToFullwidth => "转为全角", "Convert to Full-width" },
+    { MenuCjkSpacing => "中英文之间加空格", "Add Spaces Between CJK and Latin" },
+    { MenuCjkPunctuation => "半角标点转全角（中文后）", "Half-width Punctuation to Full-width (after CJK)" },
     { MenuDocStats => "文档统计…", "Document Statistics…" },
     { MenuZoomIn => "放大", "Zoom In" },
     // P313：键盘字号缩放三条（热键注册表说明列 + 命令面板标题）
@@ -779,6 +781,8 @@ key_table! {
     { HkToHalfwidth => "全角转半角（选区或全文；空格与缩进不动）", "Full-width to half-width (selection or whole file; spaces and indentation untouched)" },
     { HkToFullwidth => "半角转全角（选区或全文；空格与缩进不动）", "Half-width to full-width (selection or whole file; spaces and indentation untouched)" },
     { HkDocStats => "文档统计（行数／字符／汉字／单词／段落）", "Document statistics (lines, characters, Han characters, words, paragraphs)" },
+    { HkCjkSpacing => "中英文之间加空格（选区或全文；幂等，标点与换行两侧不动）", "Add spaces between CJK and Latin (selection or whole file; idempotent, punctuation and line breaks untouched)" },
+    { HkCjkPunct => "半角标点转全角（只转左侧紧邻中文的 , . ? ! : ;）", "Convert half-width punctuation to full-width (only , . ? ! : ; whose left neighbour is CJK)" },
     { HkCommandPalette => "命令面板（模糊搜全部命令）", "Command palette (fuzzy-search every command)" },
     { HkQuickSwitchTab => "快速切换标签页（模糊跳转）", "Quick tab switcher (fuzzy jump)" },
     { HkToggleMonitorFile => "切换当前页文件监视（tail 跟随）", "Toggle file monitoring for the current tab (tail follow)" },

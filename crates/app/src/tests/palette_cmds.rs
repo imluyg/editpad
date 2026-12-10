@@ -53,6 +53,9 @@ fn unassigned_actions_are_visible_in_the_palette() {
         "tool_to_halfwidth",
         "tool_to_fullwidth",
         "doc_stats",
+        // P399：中文排版两件（同样无默认键）
+        "tool_cjk_spacing",
+        "tool_cjk_punct",
     ] {
         assert!(ids.contains(&id), "{id} 应出现在命令面板里");
     }

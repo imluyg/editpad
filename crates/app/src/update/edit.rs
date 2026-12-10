@@ -1020,6 +1020,8 @@ impl Editpad {
             // ---------- 大小写转换与行首尾清理（第 58 轮） ----------
             E::ConvertCase(kind) => editor.convert_case(kind),
             E::ConvertWidth(dir) => editor.convert_width(dir),
+            E::SpaceCjkLatin => editor.space_cjk_latin(),
+            E::NormalizeCjkPunctuation => editor.normalize_cjk_punctuation(),
             E::TrimLines(mode) => editor.trim_touched_lines(mode),
             // ---------- 行排序与去重（第 59 轮） ----------
             E::SortLines(order) => editor.sort_lines(order),
