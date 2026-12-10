@@ -58,6 +58,27 @@ pub(crate) struct StatsSnapshot {
     pub(crate) selection: Option<(editpad_core::TextStats, usize)>,
 }
 
+/// P402：一次「全部保存」的在途账目（见 Editpad::save_all）。
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SaveAllBatch {
+    /// 还没轮到的页 id（发起时的标签顺序）
+    pub(crate) queue: Vec<u64>,
+    /// 已经写盘成功的页数
+    pub(crate) saved: usize,
+    /// 写盘失败的页数（原因取最近一条，汇总结尾带上）
+    pub(crate) failed: usize,
+    /// 没写盘的页数：只读锁、磁盘已被外部改动、或轮到时已经不存在
+    pub(crate) refused: usize,
+    /// 发起那一刻就有未保存改动的未命名页数（它们只能另存为，跳过并点名）
+    pub(crate) unnamed: usize,
+    /// 最近一次失败的原因（避免被批量汇总吞掉）
+    pub(crate) last_error: Option<String>,
+    /// 逐页的知情提示（转码/BOM 丢失/不可映射字符）。这些是**逐页**才有的
+    /// 信息，而批量汇总最后只占状态栏一行——不攒起来就会被汇总吞掉，用户
+    /// 永远不知道某个 GBK 文件在这次「全部保存」里被改成了 UTF-8。
+    pub(crate) notes: Vec<String>,
+}
+
 /// 应用状态（P21 骨架）：`tabs` 是标签页真值集合；
 /// busy/status/查找/跳转/确认条等交互态保持全局。
 #[derive(Debug, Clone)]
@@ -101,6 +122,12 @@ pub(crate) struct Editpad {
     /// 抹掉了该页显式选过的编码偏好；那份"已改名"的错觉会一路带到关窗确认条。
     /// 记 id 而不是下标：见定案 R-14。
     pub(crate) pending_save_as: Option<(u64, PathBuf)>,
+
+    /// P402：一次「全部保存」（文件菜单）的在途账目。队列存页 **id**（批量
+    /// 期间关页会让下标漂移），三档计数在结束时汇总成一句话。None = 没有
+    /// 批量在途；批量严格串行——上一页的 Saved 回报落定后才发下一页，靠的是
+    /// 同一个 busy 闸（同一时刻只许一次落盘）。
+    pub(crate) save_all: Option<SaveAllBatch>,
 
     // ---------- 启动模式（issue #8） ----------
     /// 本次启动的计划：普通启动 = Primary；带 `--read-only` / `--new-instance` /
@@ -610,6 +637,8 @@ impl Default for Editpad {
             pending_close_tab: None,
             pending_close_tab_save_as: None,
             pending_save_as: None,
+            // P402：批量保存（全部保存）不在启动态
+            save_all: None,
             // 第 64 轮：会话内「上次关闭」栈，启动为空（不跨重启）
             closed_stack: Vec::new(),
             menu_bar_open: None,

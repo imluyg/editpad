@@ -454,6 +454,7 @@ impl Editpad {
                 None => self.save_as_dialog(),
             },
             Message::SaveAsRequested => self.save_as_dialog(),
+            Message::SaveAllRequested => self.save_all_start(),
             Message::SaveTargetChosen(tab_id, None) => {
                 self.busy = false;
                 // 另存为被取消：若它属于「保存并关闭」，一并放弃关闭
@@ -500,6 +501,10 @@ impl Editpad {
                 task
             }
             Message::Saved(tab_id, version, Ok(notice)) => {
+                // P402：批量保存在途时先记一笔成功（失败那一侧在 Err 臂里记）。
+                if let Some(batch) = self.save_all.as_mut() {
+                    batch.saved += 1;
+                }
                 // P349：先取走「另存为」那份待提交的归属——不管这条回报最后
                 // 落到哪个分支都不许留残值（留着就会被之后一次无关的落盘成功
                 // 认领，把页改名成一个从没写出去的路径）。
@@ -519,7 +524,9 @@ impl Editpad {
                     if self.pending_close_tab_save_as == Some(tab_id) {
                         self.pending_close_tab_save_as = None;
                     }
-                    return Task::none();
+                    // P402：批量保存里这一页被关掉——它已经写盘了（计入成功），
+                    // 队列继续走下一页
+                    return self.save_all_next();
                 };
                 // P349（池 ⑤）：归属到这一步才落地——磁盘上确实有这个文件了。
                 // 比 `record_recent` 与 `settle_saved_page` 都早，所以最近文件
@@ -561,6 +568,11 @@ impl Editpad {
                 if let Some(text) =
                     transcode_notice(self.lang(), &prev_label, target_label, notice.unmappable)
                 {
+                    // P402：批量保存的最后一行是汇总——逐页的转码/BOM 知情提示
+                    // 必须攒进账目，否则这一句会在汇总时被静默吞掉
+                    if let Some(batch) = self.save_all.as_mut() {
+                        batch.notes.push(text.clone());
+                    }
                     self.set_status(text);
                 } else if let Some(text) = backup_note {
                     self.set_status(text);
@@ -620,9 +632,10 @@ impl Editpad {
                     // 保存期间的编辑保持了置脏，但自动保存不能只剩「再敲一次键」
                     // 这个触发点：用户停手后这一笔会永远停在内存里（崩溃即丢）。
                     // 版本比对已在上面做过——此时重排一轮防抖即最终一致。
-                    return self.maybe_schedule_autosave();
+                    let autosave = self.maybe_schedule_autosave();
+                    return Task::batch([autosave, self.save_all_next()]);
                 }
-                Task::none()
+                self.save_all_next()
             }
             Message::Saved(tab_id, _, Err(error)) => {
                 self.busy = false;
@@ -635,13 +648,17 @@ impl Editpad {
                 self.pending_save_as = None;
                 // 保存失败不关窗：留在应用里让用户处理
                 self.pending_close = false;
-                self.set_status_error(
-                    self.t_suffix(editpad_core::Key::StSaveFailed, &error.to_string()),
-                );
+                let reason = error.to_string();
+                self.set_status_error(self.t_suffix(editpad_core::Key::StSaveFailed, &reason));
                 // 保存失败时备份已发生（写前备份），但「已备份」提示对
                 // 失败的保存没有意义，弃置防陈旧
                 self.pending_backup_notice = None;
-                Task::none()
+                // P402：批量保存里这一页失败——记一笔（原因带进汇总），继续下一页
+                if let Some(batch) = self.save_all.as_mut() {
+                    batch.failed += 1;
+                    batch.last_error = Some(reason);
+                }
+                self.save_all_next()
             }
             // ---------- 即时保存（P18，按页路由；P63 结局三分 + P146 代次） ----------
             Message::TabAutosaved(tab_id, version, path, outcome) => {
@@ -1443,6 +1460,110 @@ impl Editpad {
             },
             move |handle| Message::SaveTargetChosen(tab_id, handle.map(|f| f.path().to_path_buf())),
         )
+    }
+
+    /// P402：文件菜单「全部保存」的入口。
+    ///
+    /// 只在**完全没有落盘在途**时启动（同一时刻只许一次写盘是既有不变量，
+    /// `start_save` 的 busy 闸就是它）；发起那一刻把「置脏且已命名」的页按标签
+    /// 顺序排进队列，未命名置脏页只计数（它们只能走另存为）。之后由
+    /// [`Self::save_all_next`] 在每一页收口之后串行推进。
+    fn save_all_start(&mut self) -> Task<Message> {
+        if self.busy || self.active_load.is_some() {
+            self.set_status(self.t(editpad_core::Key::StSaveAllBusy).to_owned());
+            return Task::none();
+        }
+        if self.save_all.is_some() {
+            // 兜底：批量在途却 busy=false（正常情况下不存在）——别叠第二份账
+            return Task::none();
+        }
+        let unnamed = self
+            .tabs
+            .iter()
+            .filter(|t| t.dirty && t.path.is_none())
+            .count();
+        let queue: Vec<u64> = self
+            .tabs
+            .iter()
+            .filter(|t| t.dirty && t.path.is_some())
+            .map(|t| t.id)
+            .collect();
+        if queue.is_empty() {
+            let key = if unnamed > 0 {
+                editpad_core::Key::StSaveAllUnnamedOnly
+            } else {
+                editpad_core::Key::StSaveAllNothing
+            };
+            self.set_status(self.t(key).to_owned());
+            return Task::none();
+        }
+        self.save_all = Some(SaveAllBatch {
+            queue,
+            saved: 0,
+            failed: 0,
+            refused: 0,
+            unnamed,
+            last_error: None,
+            notes: Vec::new(),
+        });
+        self.save_all_next()
+    }
+
+    /// P402：发下一页。被拒（只读／磁盘已变）就记账后继续，直到队列空。
+    ///
+    /// 不用递归：拒绝是同步结果，循环足够；真正发出写盘的那一页立刻返回，
+    /// 由它的 `Saved` 回报把控制权送回来（回报臂的每个出口都调本函数）。
+    /// ⚠️ 别的落盘在途时**不弹出队头**就返回：否则一次忙碌会把整队页记成
+    /// 「被拦下」而一页都不写。
+    fn save_all_next(&mut self) -> Task<Message> {
+        if self.save_all.is_none() || self.busy {
+            return Task::none();
+        }
+        while let Some(&next_id) = self.save_all.as_ref().and_then(|b| b.queue.first()) {
+            if let Some(batch) = self.save_all.as_mut() {
+                batch.queue.remove(0);
+            }
+            let Some(idx) = self.tabs.iter().position(|t| t.id == next_id) else {
+                // 轮到之前就被关掉了：它这一笔已经没处落，跳过
+                continue;
+            };
+            if !self.tabs[idx].dirty {
+                // 轮到之前已经干净（例如撤销回基线）：不必再写一遍
+                continue;
+            }
+            let (task, started) = self.save_page(idx, false);
+            if started {
+                return task;
+            }
+            // 只读锁／P63 外部改动守卫：记一笔，继续下一页
+            if let Some(batch) = self.save_all.as_mut() {
+                batch.refused += 1;
+            }
+        }
+        self.save_all_finish();
+        Task::none()
+    }
+
+    /// P402：把三档账目汇总成一句话收口（有失败时按错误色显示，并带上最近一条
+    /// 失败原因——否则批量汇总会把用户最需要看的那句话盖掉）。
+    fn save_all_finish(&mut self) {
+        let Some(batch) = self.save_all.take() else {
+            return;
+        };
+        let text = editpad_core::fmt_save_all(
+            self.lang(),
+            batch.saved,
+            batch.failed,
+            batch.refused,
+            batch.unnamed,
+            batch.last_error.as_deref(),
+            &batch.notes,
+        );
+        if batch.failed > 0 {
+            self.set_status_error(text);
+        } else {
+            self.set_status(text);
+        }
     }
 
     /// 自家落盘成功之后的页内两步收口（`Saved`／`TabSaved` 共用这一份）：

@@ -54,8 +54,8 @@ pub use lang::{
     fmt_fif_replace_applied, fmt_fif_replace_failed, fmt_fif_replace_preview, fmt_fif_summary,
     fmt_file_hits, fmt_find_counter, fmt_font_picker_more, fmt_hits_capped, fmt_match_counter,
     fmt_match_total, fmt_page_count, fmt_replaced, fmt_replaced_in_tabs, fmt_restore_note,
-    fmt_selection, fmt_suffix, fmt_wrapped, untitled_prefix, Key, Lang, LangOption, LANG_NAME_EN,
-    LANG_NAME_ZH_CN,
+    fmt_save_all, fmt_selection, fmt_suffix, fmt_wrapped, untitled_prefix, Key, Lang, LangOption,
+    LANG_NAME_EN, LANG_NAME_ZH_CN,
 };
 pub use line_diff::{
     changed_lines, changed_lines_in, classify_changed_lines, classify_marks, line_key, DiffBudget,

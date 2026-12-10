@@ -58,6 +58,8 @@ fn unassigned_actions_are_visible_in_the_palette() {
         "tool_cjk_punct",
         // 第 401 轮：按分隔符对齐（同样无默认键）
         "tool_align_columns",
+        // P402：全部保存（同样无默认键；文件菜单与命令面板都能到）
+        "save_all",
     ] {
         assert!(ids.contains(&id), "{id} 应出现在命令面板里");
     }

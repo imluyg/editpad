@@ -203,6 +203,7 @@ key_table! {
     { MenuOpen => "打开…", "Open…" },
     { MenuSave => "保存", "Save" },
     { MenuSaveAs => "另存为…", "Save As…" },
+    { MenuSaveAll => "全部保存", "Save All" },
     { MenuReopenClosed => "恢复上次关闭的标签页", "Reopen Closed Tab" },
     { MenuRecents => "最近文件", "Recent Files" },
     { MenuUndo => "撤销", "Undo" },
@@ -511,6 +512,10 @@ key_table! {
     { StHitsAlreadyMarked => "命中行已在书签里", "The hit lines are already bookmarked" },
     { StHitsCopiedPrefix => "已复制命中行，共", "Hit lines copied, total" },
     { StNoFindHits => "当前没有查找命中（先按 Ctrl+F 搜一次）", "No current find hits (search with Ctrl+F first)" },
+    // P402：全部保存的三句「没开始/没东西可存」回声（汇总那一条走 fmt_save_all）
+    { StSaveAllNothing => "没有需要保存的标签页", "Nothing to save" },
+    { StSaveAllUnnamedOnly => "未保存的页都还没有文件名，请先用「另存为」给它们路径", "Every unsaved tab is untitled; use Save As to give it a path first" },
+    { StSaveAllBusy => "正在保存，请稍候再试", "A save is already in progress; try again in a moment" },
     // 第 401 轮：按分隔符对齐的两种「没动」回声。成功那一侧不出声——正文自己说话，
     // 而且 apply_edit 的 changed 分支会清空普通提示（同其他编辑动作）。
     { StAlignNoDelimiter => "没找到可对齐的分隔符（竖线、等号或冒号，且至少两行）", "No alignable delimiter found (pipe, equals or colon, in at least two lines)" },
@@ -698,6 +703,7 @@ key_table! {
     // ---- 热键动作描述（设置页快捷键页 / 命令面板） ----
     { HkOpen => "打开文件", "Open a file" },
     { HkSave => "保存", "Save" },
+    { HkSaveAll => "全部保存（所有置脏的命名页；未命名页请用另存为）", "Save every dirty named tab (untitled tabs need Save As)" },
     { HkSelectAll => "全选", "Select all" },
     { HkFind => "查找/替换栏", "Find/replace bar" },
     { HkGoto => "跳转到行", "Go to line" },
@@ -833,6 +839,76 @@ pub fn fmt_match_counter(lang: Lang, index: usize, total: usize) -> String {
     match lang {
         Lang::ZhCn => format!("第 {}/{} 处匹配", index, total),
         Lang::En => format!("Match {index} of {total}"),
+    }
+}
+
+/// P402：一次「全部保存」的结果汇总（一句话说完发生过的事）。
+///
+/// 只把**发生过的事**说出来：没保存的未命名页（它们需要另存为）、被拦下的页
+/// （只读／磁盘已变）、失败的页（带最近一条原因）。一页都没动时由调用点另说
+/// 「没有需要保存的标签页」——「已保存 0 个」不是同一句话。
+pub fn fmt_save_all(
+    lang: Lang,
+    saved: usize,
+    failed: usize,
+    refused: usize,
+    unnamed: usize,
+    last_error: Option<&str>,
+    notes: &[String],
+) -> String {
+    match lang {
+        Lang::ZhCn => {
+            let mut s = format!("已保存 {saved} 个标签页");
+            if unnamed > 0 {
+                s.push_str(&format!("；{unnamed} 个未命名页需要另存为"));
+            }
+            if refused > 0 {
+                s.push_str(&format!("；{refused} 个页被拦下（只读或磁盘已变）"));
+            }
+            if failed > 0 {
+                s.push_str(&format!("；{failed} 个失败"));
+                if let Some(e) = last_error {
+                    s.push_str(&format!("：{e}"));
+                }
+            }
+            for note in notes {
+                s.push_str(&format!("；{note}"));
+            }
+            s
+        }
+        Lang::En => {
+            let mut s = if saved == 1 {
+                "Saved 1 tab".to_owned()
+            } else {
+                format!("Saved {saved} tabs")
+            };
+            if unnamed == 1 {
+                s.push_str("; 1 untitled tab needs Save As");
+            } else if unnamed > 1 {
+                s.push_str(&format!("; {unnamed} untitled tabs need Save As"));
+            }
+            if refused == 1 {
+                s.push_str("; 1 tab was skipped (read-only or changed on disk)");
+            } else if refused > 1 {
+                s.push_str(&format!(
+                    "; {refused} tabs were skipped (read-only or changed on disk)"
+                ));
+            }
+            if failed == 1 {
+                s.push_str("; 1 failed");
+            } else if failed > 1 {
+                s.push_str(&format!("; {failed} failed"));
+            }
+            if failed > 0 {
+                if let Some(e) = last_error {
+                    s.push_str(&format!(": {e}"));
+                }
+            }
+            for note in notes {
+                s.push_str(&format!("; {note}"));
+            }
+            s
+        }
     }
 }
 
@@ -1209,6 +1285,40 @@ impl fmt::Display for LangOption {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// P402：全部保存的汇总只说「发生过的事」——成功页数、未命名页、被拦下的页、
+    /// 失败与最近一条原因；没发生的那几档一个字都不出现。
+    #[test]
+    fn fmt_save_all_says_only_what_happened() {
+        assert_eq!(
+            fmt_save_all(Lang::ZhCn, 3, 0, 0, 0, None, &[]),
+            "已保存 3 个标签页"
+        );
+        assert_eq!(fmt_save_all(Lang::En, 1, 0, 0, 0, None, &[]), "Saved 1 tab");
+        assert_eq!(
+            fmt_save_all(Lang::En, 2, 0, 0, 0, None, &[]),
+            "Saved 2 tabs"
+        );
+        let zh = fmt_save_all(Lang::ZhCn, 1, 1, 1, 2, Some("拒绝访问"), &[]);
+        assert!(
+            zh.contains("未命名") && zh.contains("被拦下") && zh.contains("拒绝访问"),
+            "四档都要说出来：{zh:?}"
+        );
+        let en = fmt_save_all(Lang::En, 1, 1, 1, 1, Some("denied"), &[]);
+        assert!(
+            en.contains("1 untitled tab") && en.contains("skipped") && en.contains("denied"),
+            "英文侧单复数与原因都要在：{en:?}"
+        );
+        // 成功那一档永远在句首（哪怕一片都没存成——那是「全部被拦下」的汇总）
+        assert!(fmt_save_all(Lang::ZhCn, 0, 0, 2, 0, None, &[]).starts_with("已保存 0"));
+        // 逐页知情提示也要并进同一句（批量里最容易丢的就是这一档）
+        let note = "已转码保存：GBK → UTF-8".to_owned();
+        let with_note = fmt_save_all(Lang::ZhCn, 1, 0, 0, 0, None, &[note]);
+        assert!(
+            with_note.contains("转码"),
+            "转码提示不许被汇总吞掉：{with_note:?}"
+        );
+    }
 
     /// 语言短码往返 + 宽松归一（大小写/下划线/地区后缀/空白）。
     #[test]

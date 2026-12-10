@@ -353,6 +353,12 @@ impl Editpad {
                         item_label(lang, editpad_core::Key::MenuSaveAs, false, None),
                         interactive.then_some(Message::SaveAsRequested),
                     ))
+                    // P402：全部保存（任一页置脏时才可点；未命名页在汇总里点名）
+                    .push(item(
+                        item_label(lang, editpad_core::Key::MenuSaveAll, false, None),
+                        (interactive && self.tabs.iter().any(|t| t.dirty))
+                            .then_some(Message::SaveAllRequested),
+                    ))
                     .push(sep())
                     .push(item(
                         format!(

@@ -830,6 +830,7 @@ impl Editpad {
             | Message::LinkClicked(..)
             | Message::SaveRequested
             | Message::SaveAsRequested
+            | Message::SaveAllRequested
             | Message::SaveTargetChosen(..)
             | Message::Saved(..)
             | Message::TabAutosaved(..)

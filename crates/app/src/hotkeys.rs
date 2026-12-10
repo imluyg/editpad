@@ -300,6 +300,14 @@ pub(crate) const HOTKEY_ACTIONS: &[HotkeyAction] = &[
         default_combos: &[],
         desc: MenuSaveAs,
     },
+    // P402：全部保存。无默认键——Ctrl+Shift+S 按主流约定留给「另存为」，
+    // 而 Alt 系在热键契约里不可用（AltGr 保护），先让它在文件菜单与命令面板里
+    // 可见，想要键的用户可在设置 → 快捷键里自行赋一个。
+    HotkeyAction {
+        id: "save_all",
+        default_combos: &[],
+        desc: HkSaveAll,
+    },
     HotkeyAction {
         id: "recents",
         default_combos: &[],
@@ -877,6 +885,7 @@ pub(crate) fn dispatch_action(id: &str, mods: keyboard::Modifiers) -> Option<Mes
         // P316：13 条无默认键命令——命令面板选中后执行的就是这里返回的消息，
         // 与菜单项**同一条消息**（三条翻转走包装消息，见 update/settings.rs）
         "save_as" => Some(Message::SaveAsRequested),
+        "save_all" => Some(Message::SaveAllRequested),
         "recents" => Some(Message::RecentsToggled),
         "toggle_word_wrap" => Some(Message::ToggleWordWrap),
         "toggle_whitespace" => Some(Message::ToggleWhitespace),

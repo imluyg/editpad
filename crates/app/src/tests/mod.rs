@@ -202,8 +202,10 @@ pub(crate) use view_tree::ViewTree;
 mod auto_pair;
 // 第 401 轮：按分隔符对齐（编辑菜单 + 命令面板；状态栏回声与只读闸）
 mod align;
+// P402：全部保存（串行推进 / 四档账目 / 忙态与空态回声）
 mod bookmarks_panel;
 mod chrome;
+mod save_all;
 // P319：会话内剪贴板历史（记账／取用／面板预览）
 mod clip_history;
 // P308：正文右键菜单 + P307 连击选择的视图树接线核对
