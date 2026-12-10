@@ -55,7 +55,7 @@ pub fn align_block(src: &str) -> Result<String, AlignSkip> {
             push_raw(&mut out, group);
             return;
         }
-        match detect_in(group) {
+        match detect_in(group).or_else(|| detect_strict_in(group)) {
             Some(delim) => {
                 found_any = true;
                 out.push_str(&align_group(group, delim));
@@ -99,7 +99,13 @@ pub fn detect_delimiter(src: &str) -> Option<char> {
             return Some(*delim);
         }
     }
-    None
+    // 三个结构化分隔符都不成立时，再按「整表等格」的严格判据看逗号/分号/制表符
+    let non_blank: Vec<(&str, &str)> = lines
+        .iter()
+        .copied()
+        .filter(|(content, _)| !content.trim().is_empty())
+        .collect();
+    detect_strict_in(&non_blank)
 }
 
 /// 按 delim 给每一行的列补空格；空行分隔的每一段各自计算列宽。
@@ -118,6 +124,35 @@ pub fn align_columns(src: &str, delim: char) -> String {
         }
     });
     out
+}
+
+/// 指定分隔符的「对齐一块」：返回改写后的文本；没有可用分隔符、或补完与原文
+/// 逐字节相同（已经对齐）时给理由。显式分隔符命令（逗号/分号/制表符）走这一条，
+/// 与自动识别共用同一份切列与排版。
+pub fn align_columns_block(src: &str, delim: char) -> Result<String, AlignSkip> {
+    let lines = split_lines(src);
+    let mut any_row = false;
+    let mut out = String::with_capacity(src.len() + src.len() / 8);
+    for_each_group(&lines, |group| {
+        if is_blank_group(group) {
+            push_raw(&mut out, group);
+            return;
+        }
+        if group
+            .iter()
+            .any(|(content, _)| split_fields(content, delim).is_some())
+        {
+            any_row = true;
+        }
+        out.push_str(&align_group(group, delim));
+    });
+    if !any_row {
+        return Err(AlignSkip::NoDelimiter);
+    }
+    if out == src {
+        return Err(AlignSkip::AlreadyAligned);
+    }
+    Ok(out)
 }
 
 /// 一组（空行之间）内按给定分隔符对齐；组内不参与对齐的行逐字节原样。
@@ -169,7 +204,43 @@ fn detect_in(group: &[(&str, &str)]) -> Option<char> {
     None
 }
 
-/// 连续的「空行」或连续的「非空行」各成一段（空行本身也是一段，原样回吐）。
+/// 严格的整表判据：逗号、分号、制表符只在这一条下才被自动认出来。
+///
+/// 判据是「每一行都能切出**同样多**（≥2）的格子」——散文里的逗号数不可能行行
+/// 相等，而 CSV/TSV 的行数天然等格。制表符另加一条：去掉行首空白后还得有制表符
+/// （否则代码缩进用的制表符会被当成列分隔符）。
+fn detect_strict_in(group: &[(&str, &str)]) -> Option<char> {
+    for delim in ['\t', ',', ';'] {
+        let mut cols: Option<usize> = None;
+        let mut ok = true;
+        for (content, _) in group {
+            if delim == '\t' && !content.trim_start().contains('\t') {
+                ok = false;
+                break;
+            }
+            match split_fields(content, delim) {
+                Some(fields) if fields.len() >= 2 => match cols {
+                    None => cols = Some(fields.len()),
+                    Some(n) if n == fields.len() => {}
+                    Some(_) => {
+                        ok = false;
+                        break;
+                    }
+                },
+                _ => {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if ok && group.len() >= 2 && cols.is_some() {
+            return Some(delim);
+        }
+    }
+    None
+}
+
+/// 连续的「空行」或「非空行」各成一段（空行本身也是一段，原样回吐）。
 fn for_each_group<'a>(lines: &[(&'a str, &'a str)], mut f: impl FnMut(&[(&'a str, &'a str)])) {
     let mut i = 0usize;
     while i < lines.len() {
@@ -199,13 +270,18 @@ fn push_raw(out: &mut String, group: &[(&str, &str)]) {
 /// 把一行的字段拼回去：字段间是「空格+分隔符+空格」（挨着空字段的那一侧不留空格），
 /// 非末列补齐到该列的列宽，末列不加尾随空格。
 fn push_row(out: &mut String, fields: &[&str], widths: &[usize], delim: char) {
+    // 分隔符两侧的空白口径：竖线/等号/冒号两侧各留一格；逗号与分号只留后面
+    //（CSV 里 "a  , b" 那种前置空格读起来像多了一个空列）；制表符一格都不留，
+    // 否则 TSV 的每个格子都被空格包住，别的工具按制表符取值时多出空白。
+    let sp_before = matches!(delim, '|' | '=' | ':');
+    let sp_after = matches!(delim, '|' | '=' | ':' | ',' | ';');
     for (k, field) in fields.iter().enumerate() {
         if k > 0 {
-            if !fields[k - 1].is_empty() {
+            if sp_before && !fields[k - 1].is_empty() {
                 out.push(' ');
             }
             out.push(delim);
-            if !field.is_empty() {
+            if sp_after && !field.is_empty() {
                 out.push(' ');
             }
         }
@@ -470,8 +546,42 @@ mod tests {
     fn ragged_rows_pad_only_up_to_their_last_field() {
         assert_eq!(
             align_columns("a,b\nccc,d,eee\n", ','),
-            "a   , b\nccc , d , eee\n"
+            "a  , b\nccc, d, eee\n"
         );
+    }
+
+    /// 逗号/分号/制表符只在「整表等格」时才被自动认出来——散文不会被排歪。
+    #[test]
+    fn strict_rule_detects_csv_tsv_but_not_prose_or_code_indent() {
+        assert_eq!(detect_delimiter("a,b\nc,d\n"), Some(','));
+        assert_eq!(detect_delimiter("a;b\nc;d\n"), Some(';'));
+        assert_eq!(detect_delimiter("a\tb\nc\td\n"), Some('\t'));
+        // 散文：逗号数行行不等 ⇒ 不认
+        assert_eq!(
+            detect_delimiter("你好,世界\n今天天气不错,我们出发,好吗\n"),
+            None
+        );
+        // 代码缩进用的制表符不是列分隔符
+        assert_eq!(detect_delimiter("\tfn main()\n\tlet x = 1;\n"), None);
+        // 行数不足两行同样不认
+        assert_eq!(detect_delimiter("a,b\n"), None);
+    }
+
+    /// 显式分隔符入口（逗号/分号/制表符）的排版口径与三种结局。
+    #[test]
+    fn explicit_delimiter_alignment_spaces_csv_and_tsv_columns() {
+        assert_eq!(align_columns("a,b\nccc,d\n", ','), "a  , b\nccc, d\n");
+        assert_eq!(align_columns("a\tb\nccc\td\n", '\t'), "a  \tb\nccc\td\n");
+        assert_eq!(
+            align_columns_block("散文\n散文\n", ','),
+            Err(AlignSkip::NoDelimiter)
+        );
+        // 已经对齐：再跑一次逐字节相同 ⇒ AlreadyAligned（不产快照的调用方依据）
+        assert_eq!(
+            align_columns_block("a  , b\nccc, d\n", ','),
+            Err(AlignSkip::AlreadyAligned)
+        );
+        assert!(align_columns_block("a,b\nccc,d\n", ',').is_ok());
     }
 
     /// 空输入 / 只有行界：原样回去，不 panic。

@@ -91,6 +91,28 @@ fn read_only_pages_reject_alignment_without_touching_anything() {
     );
 }
 
+/// 第 404 轮：显式分隔符（逗号）——自动识别刻意不认逗号（散文会被排歪），
+/// CSV 用这条点名命令；三种结局与自动入口同口径。
+#[test]
+fn explicit_comma_alignment_handles_csv_columns() {
+    let mut app = app_with("a,b\nccc,d\n");
+    dispatch(&mut app, Message::Edit(EditOp::AlignColumnsWith(',')));
+    assert_eq!(
+        app.cur_handle.borrow().doc.to_text(),
+        "a  , b\nccc, d\n",
+        "逗号左侧只补位、右侧一格"
+    );
+    // 已对齐 ⇒ 回声 + 零快照
+    let depth = app.cur_handle.borrow().undo_stack.len();
+    dispatch(&mut app, Message::Edit(EditOp::AlignColumnsWith(',')));
+    assert!(app.status.contains("已经"), "实得 {:?}", app.status);
+    assert_eq!(app.cur_handle.borrow().undo_stack.len(), depth);
+    // 没有逗号 ⇒ 没找到分隔符
+    let mut app2 = app_with("散文\n散文\n");
+    dispatch(&mut app2, Message::Edit(EditOp::AlignColumnsWith(',')));
+    assert!(app2.status.contains("分隔符"), "实得 {:?}", app2.status);
+}
+
 #[test]
 fn alignment_is_reachable_from_the_command_palette() {
     let app = Editpad::default();

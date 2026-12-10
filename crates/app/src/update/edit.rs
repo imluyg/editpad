@@ -806,6 +806,15 @@ impl Editpad {
             || self.stats_visible
     }
 
+    /// 第 404 轮：对齐类命令「没动」时状态栏那句话（自动与显式入口共用）。
+    fn align_skip_hint(&self, skip: editpad_core::align::AlignSkip) -> String {
+        use editpad_core::align::AlignSkip as S;
+        match skip {
+            S::NoDelimiter => self.t(editpad_core::Key::StAlignNoDelimiter).to_owned(),
+            S::AlreadyAligned => self.t(editpad_core::Key::StAlignAlready).to_owned(),
+        }
+    }
+
     /// 执行一次按键编辑；返回是否真的改动了文本。
     pub(super) fn apply_edit(&mut self, op: EditOp) -> bool {
         // 加载进行中不接收编辑，避免打到即将被替换的旧文档上
@@ -1027,12 +1036,16 @@ impl Editpad {
             // 「没找到分隔符」和「本来就对齐」。
             E::AlignColumns => match editor.align_columns() {
                 Ok(()) => true,
-                Err(editpad_core::align::AlignSkip::NoDelimiter) => {
-                    hint = Some(self.t(editpad_core::Key::StAlignNoDelimiter).to_owned());
+                Err(skip) => {
+                    hint = Some(self.align_skip_hint(skip));
                     false
                 }
-                Err(editpad_core::align::AlignSkip::AlreadyAligned) => {
-                    hint = Some(self.t(editpad_core::Key::StAlignAlready).to_owned());
+            },
+            // 第 404 轮：显式分隔符（逗号/分号/制表符）——不猜，用户点名
+            E::AlignColumnsWith(delim) => match editor.align_columns_with(delim) {
+                Ok(()) => true,
+                Err(skip) => {
+                    hint = Some(self.align_skip_hint(skip));
                     false
                 }
             },

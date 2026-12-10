@@ -800,6 +800,10 @@ key_table! {
     { HkCjkPunct => "半角标点转全角（只转左侧紧邻中文的 , . ? ! : ;）", "Convert half-width punctuation to full-width (only , . ? ! : ; whose left neighbour is CJK)" },
     { HkAlignColumns => "按分隔符对齐（竖线/等号/冒号自动识别；选区或全文）", "Align columns by delimiter (auto-detects pipe, equals or colon; selection or whole file)" },
     { HkMdTable => "把选中行转成 Markdown 表格（CSV/TSV/竖线分列；已是表格则不动）", "Turn the selected lines into a Markdown table (CSV/TSV/pipe-separated; left alone if already a table)" },
+    // 第 404 轮：显式分隔符对齐三条（自动识别刻意不认逗号/分号/制表符）
+    { HkAlignComma => "按逗号对齐（CSV 列；选区或全文）", "Align by comma (CSV columns; selection or whole file)" },
+    { HkAlignSemicolon => "按分号对齐（分号分隔的列；选区或全文）", "Align by semicolon (semicolon-separated columns; selection or whole file)" },
+    { HkAlignTab => "按制表符对齐（TSV 列；选区或全文）", "Align by tab (TSV columns; selection or whole file)" },
     { HkCommandPalette => "命令面板（模糊搜全部命令）", "Command palette (fuzzy-search every command)" },
     { HkQuickSwitchTab => "快速切换标签页（模糊跳转）", "Quick tab switcher (fuzzy jump)" },
     { HkToggleMonitorFile => "切换当前页文件监视（tail 跟随）", "Toggle file monitoring for the current tab (tail follow)" },

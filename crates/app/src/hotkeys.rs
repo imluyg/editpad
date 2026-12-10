@@ -577,6 +577,24 @@ pub(crate) const HOTKEY_ACTIONS: &[HotkeyAction] = &[
         default_combos: &[],
         desc: HkMdTable,
     },
+    // 第 404 轮：显式分隔符对齐三条。自动识别只认竖线/等号/冒号（逗号在散文里
+    // 太常见），CSV/TSV 走这三条点名的命令——菜单已太长，它们只进命令面板与
+    // 设置页（可赋键）。
+    HotkeyAction {
+        id: "align_comma",
+        default_combos: &[],
+        desc: HkAlignComma,
+    },
+    HotkeyAction {
+        id: "align_semicolon",
+        default_combos: &[],
+        desc: HkAlignSemicolon,
+    },
+    HotkeyAction {
+        id: "align_tab",
+        default_combos: &[],
+        desc: HkAlignTab,
+    },
     // P129：命令面板 / 快速标签切换。Ctrl+Shift+P（主流编辑器同款）已被
     // spaces_to_tabs_leading 占用、26 个 Ctrl+Shift 字母全部用尽，命令
     // 面板取空闲的 Ctrl+E；Ctrl+P 为 同类编辑器/浏览器通用快速切换键位。
@@ -944,6 +962,9 @@ pub(crate) fn dispatch_action(id: &str, mods: keyboard::Modifiers) -> Option<Mes
         "tool_cjk_punct" => edit(EditOp::NormalizeCjkPunctuation),
         "tool_align_columns" => edit(EditOp::AlignColumns),
         "tool_md_table" => edit(EditOp::ToMarkdownTable),
+        "align_comma" => edit(EditOp::AlignColumnsWith(',')),
+        "align_semicolon" => edit(EditOp::AlignColumnsWith(';')),
+        "align_tab" => edit(EditOp::AlignColumnsWith('\t')),
         // P129：命令面板 / 快速标签切换
         "command_palette" => Some(Message::PaletteToggled(crate::state::PaletteMode::Commands)),
         "quick_switch_tab" => Some(Message::PaletteToggled(crate::state::PaletteMode::Tabs)),

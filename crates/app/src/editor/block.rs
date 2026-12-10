@@ -333,6 +333,21 @@ impl EditorCore {
         Ok(())
     }
 
+    /// 第 404 轮：显式分隔符的对齐（逗号/分号/制表符）。与自动入口共用切列与
+    /// 排版，只是不猜分隔符——散文被误排的风险由用户自己点名来消。
+    pub fn align_columns_with(
+        &mut self,
+        delim: char,
+    ) -> Result<(), editpad_core::align::AlignSkip> {
+        let Some((start, end)) = self.transformable_region() else {
+            return Err(editpad_core::align::AlignSkip::NoDelimiter);
+        };
+        let src = self.doc.slice_text(start, end);
+        let out = editpad_core::align::align_columns_block(&src, delim)?;
+        self.replace_region(start, end, &out);
+        Ok(())
+    }
+
     /// 第 403 轮：把选区（无选区＝整份）当分隔符文本，转成 Markdown 表格。
     ///
     /// 判据全在 core 的 md_table 里；这里只负责作用域与落点。已经是表格或
