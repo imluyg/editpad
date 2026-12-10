@@ -281,7 +281,10 @@ fn is_operator_char(c: char) -> bool {
 }
 
 /// 按行界全集切行，返回 (行内容, 行界)；最后一行没有行界时第二项为空串。
-fn split_lines(src: &str) -> Vec<(&str, &str)> {
+///
+/// pub(crate)：转 Markdown 表格（md_table）也按同一份行界口径切行——两份
+/// 各写一个 str::lines 是 R-11 那一族的老坑。
+pub(crate) fn split_lines(src: &str) -> Vec<(&str, &str)> {
     let mut out = Vec::new();
     let mut start = 0usize;
     let mut it = src.char_indices().peekable();

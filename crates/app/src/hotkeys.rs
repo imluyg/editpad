@@ -571,6 +571,12 @@ pub(crate) const HOTKEY_ACTIONS: &[HotkeyAction] = &[
         default_combos: &[],
         desc: HkAlignColumns,
     },
+    // 第 403 轮：转 Markdown 表格（同待遇：显式命令、无默认键）
+    HotkeyAction {
+        id: "tool_md_table",
+        default_combos: &[],
+        desc: HkMdTable,
+    },
     // P129：命令面板 / 快速标签切换。Ctrl+Shift+P（主流编辑器同款）已被
     // spaces_to_tabs_leading 占用、26 个 Ctrl+Shift 字母全部用尽，命令
     // 面板取空闲的 Ctrl+E；Ctrl+P 为 同类编辑器/浏览器通用快速切换键位。
@@ -937,6 +943,7 @@ pub(crate) fn dispatch_action(id: &str, mods: keyboard::Modifiers) -> Option<Mes
         "tool_cjk_spacing" => edit(EditOp::SpaceCjkLatin),
         "tool_cjk_punct" => edit(EditOp::NormalizeCjkPunctuation),
         "tool_align_columns" => edit(EditOp::AlignColumns),
+        "tool_md_table" => edit(EditOp::ToMarkdownTable),
         // P129：命令面板 / 快速标签切换
         "command_palette" => Some(Message::PaletteToggled(crate::state::PaletteMode::Commands)),
         "quick_switch_tab" => Some(Message::PaletteToggled(crate::state::PaletteMode::Tabs)),

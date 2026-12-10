@@ -486,6 +486,11 @@ impl Editpad {
                     .push(item(
                         item_label(lang, editpad_core::Key::MenuAlignColumns, false, None),
                         interactive.then_some(Message::Edit(EditOp::AlignColumns)),
+                    ))
+                    // 第 403 轮：把 CSV/TSV/竖线文本转成 Markdown 表格
+                    .push(item(
+                        item_label(lang, editpad_core::Key::MenuMdTable, false, None),
+                        interactive.then_some(Message::Edit(EditOp::ToMarkdownTable)),
                     ));
             }
             // ---------- 查看 ----------

@@ -1036,6 +1036,18 @@ impl Editpad {
                     false
                 }
             },
+            // 第 403 轮：转 Markdown 表格。与对齐同口径：成功静默，两种「没动」各一句
+            E::ToMarkdownTable => match editor.convert_to_markdown_table() {
+                Ok(()) => true,
+                Err(editpad_core::md_table::TableSkip::NoDelimiter) => {
+                    hint = Some(self.t(editpad_core::Key::StMdTableNoDelimiter).to_owned());
+                    false
+                }
+                Err(editpad_core::md_table::TableSkip::AlreadyTable) => {
+                    hint = Some(self.t(editpad_core::Key::StMdTableAlready).to_owned());
+                    false
+                }
+            },
             E::TrimLines(mode) => editor.trim_touched_lines(mode),
             // ---------- 行排序与去重（第 59 轮） ----------
             E::SortLines(order) => editor.sort_lines(order),

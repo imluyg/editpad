@@ -333,6 +333,20 @@ impl EditorCore {
         Ok(())
     }
 
+    /// 第 403 轮：把选区（无选区＝整份）当分隔符文本，转成 Markdown 表格。
+    ///
+    /// 判据全在 core 的 md_table 里；这里只负责作用域与落点。已经是表格或
+    /// 找不到分隔符时不动、不产快照，由调用方按 TableSkip 给状态栏回声。
+    pub fn convert_to_markdown_table(&mut self) -> Result<(), editpad_core::md_table::TableSkip> {
+        let Some((start, end)) = self.transformable_region() else {
+            return Err(editpad_core::md_table::TableSkip::NoDelimiter);
+        };
+        let src = self.doc.slice_text(start, end);
+        let out = editpad_core::md_table::to_markdown_table(&src)?;
+        self.replace_region(start, end, &out);
+        Ok(())
+    }
+
     /// 选区或整份的纯文本改写（P399 的中文排版两件共用）。
     ///
     /// 两个变换都会改变长度（补空格、标点变宽字形），所以有选区时把终点按
