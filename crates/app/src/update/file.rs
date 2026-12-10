@@ -1086,6 +1086,17 @@ impl Editpad {
         tab: usize,
         created_placeholder: bool,
     ) -> u64 {
+        // 页路径在这一道漏斗里一次锚成绝对路径：本仓下游都按「页路径可自解释」
+        // 使用它——「在文件中查找」的默认目录取 `parent()`（裸文件名 `notes.txt`
+        // 的 parent 是**空串**，`walk_files` 对空目录 read_dir 失败 ⇒ 扫描 0 个
+        // 文件、界面报「无匹配」）、最近文件、外部改动比对，以及批量替换前那道
+        // 「已打开页」身份键。相对路径的页与 FIF 扫出的绝对路径对不上身份键，
+        // 批量替换便会把这页正在编辑的文件也写盘（它本该被挡掉）。
+        // 启动期 CLI 的 `editpad notes.txt` 是帮助里写明的用法；此前只有第二实例
+        // 转发那一条腿按发送方 CWD 锚定，主实例自己这条腿漏着。
+        // `std::path::absolute` 只做词法锚定（不碰文件系统、不解析符号链接），
+        // 待打开的路径此刻本来就可能还不存在。
+        let path = std::path::absolute(&path).unwrap_or(path);
         self.job_seq += 1;
         let id = self.job_seq;
         // P145：随任务记下目标页稳定 id（0 = 页不存在，归页必走丢弃分支）

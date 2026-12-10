@@ -3888,6 +3888,46 @@ fn forwarded_relative_paths_are_anchored_to_the_sender_working_directory() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 主实例自己那条腿：`editpad notes.txt`（帮助里写明的用法）打开后，页路径
+/// 必须已经锚成绝对路径。
+///
+/// 改前实测两段后果：①`tab.path` 原样存着 `notes.txt`，而「在文件中查找」的
+/// 默认目录取 `path.parent()` —— 裸文件名的 parent 是**空串**，`walk_files`
+/// 对空目录 `read_dir` 失败 ⇒ 扫描 0 个文件、界面报「无匹配」；②身份键：相对
+/// 路径的页与 FIF 扫出的绝对路径对不上，批量替换会把这页正在编辑的文件也
+/// 写盘（它本该被「已打开页」挡掉）。根因是锚定只做在第二实例转发那条腿上
+/// （见上一条用例），主实例自己的装载漏斗没有。
+#[test]
+fn opening_a_relative_path_anchors_the_page_path_to_the_working_directory() {
+    let cwd = std::env::current_dir().expect("测试进程必须有工作目录");
+    let rel = PathBuf::from("m7-relative-anchor.txt");
+    let mut app = Editpad::default();
+    dispatch(&mut app, Message::FileDropped(rel.clone()));
+    let seq = app.job_seq;
+    dispatch(
+        &mut app,
+        Message::Loaded(
+            seq,
+            Ok((
+                editpad_core::Document::from_str("x"),
+                String::new(),
+                "UTF-8".to_owned(),
+            )),
+        ),
+    );
+    let path = app.tab().path.clone().expect("夹具：页已加载并带路径");
+    assert!(path.is_absolute(), "页路径必须锚成绝对路径，实得 {path:?}");
+    assert_eq!(path, cwd.join(&rel), "锚点必须是进程工作目录");
+
+    // 后果那一半：FIF 的默认目录不再是被 `parent()` 截出来的空串
+    dispatch(&mut app, Message::FindInFilesToggled);
+    assert_eq!(
+        app.fif_dir.as_deref(),
+        Some(cwd.as_path()),
+        "FIF 默认目录必须是这一页所在的真实目录"
+    );
+}
+
 /// P345 夹具：走到「〔保存并关闭〕已落盘成功，但期间用户又编辑了一笔 ⇒
 /// 页没关掉、仍置脏」这一步，返回 `(app, 文件路径, 落盘时刻的版本)`。
 ///
