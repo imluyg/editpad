@@ -105,6 +105,54 @@ fn read_only_pages_reject_the_conversion() {
     assert!(app.status.contains("只读"), "实得 {:?}", app.status);
 }
 
+/// 第 404 轮：对齐意图（居中/右对齐）经消息层落到分隔行。
+#[test]
+fn alignment_intent_reaches_the_separator_row() {
+    let mut app = app_with("a,b\ncc,d\n");
+    dispatch(
+        &mut app,
+        Message::Edit(EditOp::ToMarkdownTableAligned(
+            editpad_core::md_table::MdAlign::Center,
+        )),
+    );
+    assert!(
+        app.cur_handle
+            .borrow()
+            .doc
+            .to_text()
+            .contains("| :---: | :---: |"),
+        "实得 {:?}",
+        app.cur_handle.borrow().doc.to_text()
+    );
+}
+
+/// 第 404 轮：反向导出（表格 → CSV）经消息层落地，且一步可撤销。
+#[test]
+fn table_exports_back_to_csv_and_undoes() {
+    let mut app = app_with("| a | b |\n| --- | --- |\n| 1 | 2 |\n");
+    dispatch(&mut app, Message::Edit(EditOp::TableToDelimited(',')));
+    assert_eq!(
+        app.cur_handle.borrow().doc.to_text(),
+        "a,b\n1,2\n",
+        "分隔行丢掉、竖线换成逗号"
+    );
+    dispatch(&mut app, Message::Edit(EditOp::Undo));
+    assert_eq!(
+        app.cur_handle.borrow().doc.to_text(),
+        "| a | b |\n| --- | --- |\n| 1 | 2 |\n"
+    );
+    // 不是表格 ⇒ 回声 + 零快照
+    let mut app2 = app_with("散文\n散文\n");
+    let depth = app2.cur_handle.borrow().undo_stack.len();
+    dispatch(&mut app2, Message::Edit(EditOp::TableToDelimited(',')));
+    assert!(
+        app2.status.contains("不是 Markdown 表格"),
+        "实得 {:?}",
+        app2.status
+    );
+    assert_eq!(app2.cur_handle.borrow().undo_stack.len(), depth);
+}
+
 #[test]
 fn the_command_is_reachable_from_the_palette() {
     let app = Editpad::default();

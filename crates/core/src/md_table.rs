@@ -29,8 +29,25 @@ pub enum TableSkip {
     AlreadyTable,
 }
 
-/// 把 src 当作分隔符文本，转成 GFM 表格。返回的文本末尾按输入是否带行尾决定。
+/// 整表的列对齐意图（GFM 的三种分隔行写法）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MdAlign {
+    /// 默认：整列为三个短横。
+    #[default]
+    Left,
+    /// 两侧冒号（居中）。
+    Center,
+    /// 尾部冒号（右对齐）。
+    Right,
+}
+
+/// 把 src 当作分隔符文本，转成 GFM 表格（默认左对齐）。
 pub fn to_markdown_table(src: &str) -> Result<String, TableSkip> {
+    to_markdown_table_with(src, MdAlign::Left)
+}
+
+/// 同 to_markdown_table，但分隔行写成指定的对齐意图（居中/右对齐）。
+pub fn to_markdown_table_with(src: &str, align: MdAlign) -> Result<String, TableSkip> {
     let lines = crate::align::split_lines(src);
     let rows: Vec<&str> = lines
         .iter()
@@ -88,9 +105,10 @@ pub fn to_markdown_table(src: &str) -> Result<String, TableSkip> {
         if index == 0 {
             for width in widths.iter().take(cols) {
                 out.push_str("| ");
-                let dash = (*width).max(3);
-                for _ in 0..dash {
-                    out.push('-');
+                let cell = separator_cell(align, *width);
+                out.push_str(&cell);
+                for _ in display_width(&cell)..*width {
+                    out.push(' ');
                 }
                 out.push(' ');
             }
@@ -103,6 +121,88 @@ pub fn to_markdown_table(src: &str) -> Result<String, TableSkip> {
     } else {
         // 去掉最后一条行尾：输入的末尾没有换行，产出的末尾也不该有
         Ok(out.strip_suffix(eol).map(str::to_owned).unwrap_or(out))
+    }
+}
+
+/// 反向导出失败的原因。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExportSkip {
+    /// 选中的文本不是 GFM 表格（首行没有竖线，或第二行不是分隔行）。
+    NotTable,
+}
+
+/// 把一段 GFM 表格导出成分隔符文本（CSV/TSV）。
+///
+/// 行界沿用首个非空行那一种；末尾有没有行尾按输入原样保持。逗号/分号档按 CSV
+/// 规则给「含分隔符、引号或换行」的格子加引号（内部引号两个一组）；制表符档不加
+/// 引号（TSV 没有公认的引号规则），只把格内换行折成空格。
+pub fn table_to_delimited(src: &str, delim: char) -> Result<String, ExportSkip> {
+    let lines = crate::align::split_lines(src);
+    let rows: Vec<&str> = lines
+        .iter()
+        .map(|(content, _)| content.trim())
+        .filter(|content| !content.is_empty())
+        .collect();
+    if rows.len() < 2 || !rows[0].contains('|') || !is_separator_row(rows[1]) {
+        return Err(ExportSkip::NotTable);
+    }
+    let body: Vec<Vec<String>> = rows
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| *index != 1)
+        .map(|(_, row)| split_pipe_row(row))
+        .collect();
+    let cols = body.iter().map(Vec::len).max().unwrap_or(0);
+    let eol = lines
+        .iter()
+        .find(|(content, _)| !content.trim().is_empty())
+        .map(|(_, eol)| *eol)
+        .unwrap_or("\n");
+    let ends_with_eol = src.chars().next_back().is_some_and(is_line_break);
+
+    let mut out = String::new();
+    for row in &body {
+        for col in 0..cols {
+            if col > 0 {
+                out.push(delim);
+            }
+            let cell = row.get(col).map(String::as_str).unwrap_or("");
+            out.push_str(&quote_cell(cell, delim));
+        }
+        out.push_str(eol);
+    }
+    if ends_with_eol {
+        Ok(out)
+    } else {
+        Ok(out.strip_suffix(eol).map(str::to_owned).unwrap_or(out))
+    }
+}
+
+/// 一个格子导出时的引号口径（见 table_to_delimited）。
+fn quote_cell(cell: &str, delim: char) -> String {
+    match delim {
+        ',' | ';' => {
+            let needs_quotes = cell.contains(delim)
+                || cell.contains('"')
+                || cell.contains('\n')
+                || cell.contains('\r');
+            if needs_quotes {
+                format!("\"{}\"", cell.replace('"', "\"\""))
+            } else {
+                cell.to_owned()
+            }
+        }
+        _ => cell.replace(['\n', '\r'], " "),
+    }
+}
+
+/// 分隔行里一格：冒号必须贴在整格两端（GFM 口径），所以按意图现拼，
+/// 不能「先给个固定写法再往后加短横」——加在右冒号后面就不成立了。
+fn separator_cell(align: MdAlign, width: usize) -> String {
+    match align {
+        MdAlign::Left => "-".repeat(width.max(3)),
+        MdAlign::Right => format!("{}:", "-".repeat(width.saturating_sub(1).max(3))),
+        MdAlign::Center => format!(":{}:", "-".repeat(width.saturating_sub(2).max(3))),
     }
 }
 
@@ -297,5 +397,56 @@ mod tests {
             to_markdown_table("散文一行\n散文两行\n"),
             Err(TableSkip::NoDelimiter)
         );
+    }
+
+    /// 第 404 轮：对齐意图写进分隔行（居中两侧冒号、右对齐尾部冒号），列宽不够
+    /// 时按分隔写法本身的宽度补短横。
+    #[test]
+    fn alignment_intent_shapes_the_separator_row() {
+        let centered = to_markdown_table_with("a,b\ncc,d\n", MdAlign::Center).unwrap();
+        assert!(centered.contains("| :---: | :---: |"), "实得 {centered:?}");
+        let right = to_markdown_table_with("a,b\ncc,d\n", MdAlign::Right).unwrap();
+        assert!(right.contains("| ---: | ---: |"), "实得 {right:?}");
+        // 数据列比写法宽时，短横跟着变长（不能把 :---: 截断）
+        let wide = to_markdown_table_with("verylongheader,b\nx,d\n", MdAlign::Center).unwrap();
+        let sep = wide.lines().nth(1).unwrap();
+        assert!(sep.contains(":------------:"), "实得 {sep:?}");
+    }
+
+    /// 第 404 轮：表格 → CSV/TSV 的反向导出（含 CSV 引号与转义竖线还原）。
+    #[test]
+    fn table_exports_to_csv_and_tsv() {
+        let table = "| a | b |\n| --- | --- |\n| 1 | 2 |\n";
+        assert_eq!(
+            table_to_delimited(table, ',').unwrap(),
+            "a,b\n1,2\n",
+            "表头与数据两行，分隔行丢掉"
+        );
+        assert_eq!(table_to_delimited(table, '\t').unwrap(), "a\tb\n1\t2\n");
+        // 格内含逗号/引号 ⇒ CSV 引号；格内的转义竖线还原成普通竖线
+        let tricky = "| a,b | c\"d |\n| --- | --- |\n| e\\|f | g |\n";
+        assert_eq!(
+            table_to_delimited(tricky, ',').unwrap(),
+            "\"a,b\",\"c\"\"d\"\ne|f,g\n"
+        );
+        // 不是表格 ⇒ 拒绝
+        assert_eq!(
+            table_to_delimited("散文\n散文\n", ','),
+            Err(ExportSkip::NotTable)
+        );
+        // 第二行不是分隔行也不是表格
+        assert_eq!(
+            table_to_delimited("| a | b |\n| 1 | 2 |\n", ','),
+            Err(ExportSkip::NotTable)
+        );
+    }
+
+    /// 反向导出的行界与末尾行尾同正向：沿用输入、末尾按输入原样。
+    #[test]
+    fn export_keeps_crlf_and_trailing_newline_behaviour() {
+        let crlf = table_to_delimited("| a | b |\r\n| --- | --- |\r\n| 1 | 2 |\r\n", ',').unwrap();
+        assert_eq!(crlf, "a,b\r\n1,2\r\n");
+        let no_tail = table_to_delimited("| a | b |\n| --- | --- |\n| 1 | 2 |", ',').unwrap();
+        assert_eq!(no_tail, "a,b\n1,2");
     }
 }

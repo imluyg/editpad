@@ -300,12 +300,12 @@ pub(crate) const HOTKEY_ACTIONS: &[HotkeyAction] = &[
         default_combos: &[],
         desc: MenuSaveAs,
     },
-    // P402：全部保存。无默认键——Ctrl+Shift+S 按主流约定留给「另存为」，
-    // 而 Alt 系在热键契约里不可用（AltGr 保护），先让它在文件菜单与命令面板里
-    // 可见，想要键的用户可在设置 → 快捷键里自行赋一个。
+    // P402/第 404 轮：全部保存。默认键取**裸 F10**——Ctrl+Shift 字母全被占满、
+    // Alt 系在热键契约里不可用（AltGr 保护）、F1/F4 各有约定（帮助／面板内赋键），
+    // F10 是 F 家族里唯一空着且没有强约定的位置（本仓 F2/F3/F5~F12 都是命令键）。
     HotkeyAction {
         id: "save_all",
-        default_combos: &[],
+        default_combos: &["F10"],
         desc: HkSaveAll,
     },
     HotkeyAction {
@@ -584,6 +584,27 @@ pub(crate) const HOTKEY_ACTIONS: &[HotkeyAction] = &[
         id: "align_comma",
         default_combos: &[],
         desc: HkAlignComma,
+    },
+    // 第 404 轮：表格的对齐意图与反向导出（同样只进面板；菜单已过长）
+    HotkeyAction {
+        id: "tool_md_table_center",
+        default_combos: &[],
+        desc: HkMdTableCenter,
+    },
+    HotkeyAction {
+        id: "tool_md_table_right",
+        default_combos: &[],
+        desc: HkMdTableRight,
+    },
+    HotkeyAction {
+        id: "tool_table_to_csv",
+        default_combos: &[],
+        desc: HkTableToCsv,
+    },
+    HotkeyAction {
+        id: "tool_table_to_tsv",
+        default_combos: &[],
+        desc: HkTableToTsv,
     },
     HotkeyAction {
         id: "align_semicolon",
@@ -965,6 +986,14 @@ pub(crate) fn dispatch_action(id: &str, mods: keyboard::Modifiers) -> Option<Mes
         "align_comma" => edit(EditOp::AlignColumnsWith(',')),
         "align_semicolon" => edit(EditOp::AlignColumnsWith(';')),
         "align_tab" => edit(EditOp::AlignColumnsWith('\t')),
+        "tool_md_table_center" => edit(EditOp::ToMarkdownTableAligned(
+            editpad_core::md_table::MdAlign::Center,
+        )),
+        "tool_md_table_right" => edit(EditOp::ToMarkdownTableAligned(
+            editpad_core::md_table::MdAlign::Right,
+        )),
+        "tool_table_to_csv" => edit(EditOp::TableToDelimited(',')),
+        "tool_table_to_tsv" => edit(EditOp::TableToDelimited('\t')),
         // P129：命令面板 / 快速标签切换
         "command_palette" => Some(Message::PaletteToggled(crate::state::PaletteMode::Commands)),
         "quick_switch_tab" => Some(Message::PaletteToggled(crate::state::PaletteMode::Tabs)),

@@ -362,6 +362,34 @@ impl EditorCore {
         Ok(())
     }
 
+    /// 第 404 轮：转表格时指定列对齐意图（居中/右对齐）。
+    pub fn convert_to_markdown_table_aligned(
+        &mut self,
+        align: editpad_core::md_table::MdAlign,
+    ) -> Result<(), editpad_core::md_table::TableSkip> {
+        let Some((start, end)) = self.transformable_region() else {
+            return Err(editpad_core::md_table::TableSkip::NoDelimiter);
+        };
+        let src = self.doc.slice_text(start, end);
+        let out = editpad_core::md_table::to_markdown_table_with(&src, align)?;
+        self.replace_region(start, end, &out);
+        Ok(())
+    }
+
+    /// 第 404 轮：把选中的 Markdown 表格导出成分隔符文本（CSV/TSV）。
+    pub fn table_to_delimited(
+        &mut self,
+        delim: char,
+    ) -> Result<(), editpad_core::md_table::ExportSkip> {
+        let Some((start, end)) = self.transformable_region() else {
+            return Err(editpad_core::md_table::ExportSkip::NotTable);
+        };
+        let src = self.doc.slice_text(start, end);
+        let out = editpad_core::md_table::table_to_delimited(&src, delim)?;
+        self.replace_region(start, end, &out);
+        Ok(())
+    }
+
     /// 选区或整份的纯文本改写（P399 的中文排版两件共用）。
     ///
     /// 两个变换都会改变长度（补空格、标点变宽字形），所以有选区时把终点按

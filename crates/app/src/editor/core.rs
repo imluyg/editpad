@@ -202,6 +202,10 @@ pub enum EditOp {
     /// 第 403 轮：把选区（无选区＝整份）当分隔符文本转成 GFM 表格——第一行当表头，
     /// 补一行分隔行，各列按显示宽度补齐。已是表格或找不到分隔符时不动、不产快照。
     ToMarkdownTable,
+    /// 第 404 轮：转表格时把对齐意图写进分隔行（居中/右对齐）。
+    ToMarkdownTableAligned(editpad_core::md_table::MdAlign),
+    /// 第 404 轮：反向导出——把选中的 Markdown 表格转成分隔符文本（CSV/TSV）。
+    TableToDelimited(char),
     /// 去行首/行尾空白：有选区只清触及行，无选区清全文档
     TrimLines(TrimMode),
     // ---------- 行排序与去重（第 59 轮，仿主流编辑器行操作菜单） ----------

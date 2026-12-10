@@ -36,11 +36,21 @@ fn save_all_walks_every_dirty_named_page_one_at_a_time() {
     dispatch(&mut app, Message::SaveAllRequested);
     assert!(app.busy, "第一页应立刻开始落盘");
     assert!(app.save_all.is_some(), "队列应登记在途");
+    assert!(
+        app.status.contains("正在保存第 1/3"),
+        "开页就要报进度（长批量不报进度等于没反应），实得 {:?}",
+        app.status
+    );
 
     complete_save(&mut app, 0);
     assert!(!app.tabs[0].dirty, "第一页落定后清脏");
     assert!(app.busy, "第二页应紧接着开始（串行，不并发写盘）");
     assert_eq!(app.save_all.as_ref().map(|b| b.queue.len()), Some(1));
+    assert!(
+        app.status.contains("正在保存第 2/3"),
+        "进度要跟着走，实得 {:?}",
+        app.status
+    );
 
     complete_save(&mut app, 1);
     assert!(app.busy, "第三页应接着开始");
@@ -100,6 +110,20 @@ fn save_all_skips_a_queued_page_that_was_closed_before_its_turn() {
         app.status.contains("已保存 2"),
         "被关掉的那页既不写也不 panic，实得 {:?}",
         app.status
+    );
+}
+
+/// 第 404 轮：全部保存拿到默认键 F10（裸功能键；本仓 F 家族都是命令键）。
+#[test]
+fn save_all_has_a_default_key_of_f10() {
+    use iced::keyboard::{self, key::Named};
+    let msg = handle_key_defaults(
+        keyboard::Key::Named(Named::F10),
+        keyboard::Modifiers::empty(),
+    );
+    assert!(
+        matches!(msg, Some(Message::SaveAllRequested)),
+        "F10 应触发全部保存，实得 {msg:?}"
     );
 }
 

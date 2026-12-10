@@ -524,6 +524,7 @@ key_table! {
     // 第 403 轮：转 Markdown 表格的两种「没动」回声
     { StMdTableNoDelimiter => "没找到可分列的分隔符（制表符、竖线、逗号或分号，且至少两行）", "No column delimiter found (tab, pipe, comma or semicolon, in at least two lines)" },
     { StMdTableAlready => "已经是 Markdown 表格，没有改动", "Already a Markdown table; nothing changed" },
+    { StMdTableNotTable => "选中的不是 Markdown 表格（第二行该是竖线加短横的分隔行）", "The selection is not a Markdown table (its second line should be the pipe-and-dash delimiter row)" },
     { StFullscreenOn => "已进入全屏（F11 退出；全屏期间不记忆窗口几何）", "Entered full screen (F11 to exit; window geometry is not remembered while full screen)" },
     { StFullscreenOff => "已退出全屏", "Exited full screen" },
     { StAlwaysOnTopOn => "窗口已置顶（F9 取消）", "Window pinned on top (F9 to cancel)" },
@@ -804,6 +805,11 @@ key_table! {
     { HkAlignComma => "按逗号对齐（CSV 列；选区或全文）", "Align by comma (CSV columns; selection or whole file)" },
     { HkAlignSemicolon => "按分号对齐（分号分隔的列；选区或全文）", "Align by semicolon (semicolon-separated columns; selection or whole file)" },
     { HkAlignTab => "按制表符对齐（TSV 列；选区或全文）", "Align by tab (TSV columns; selection or whole file)" },
+    // 第 404 轮：表格的对齐意图与反向导出
+    { HkMdTableCenter => "把选中行转成 Markdown 表格（列居中）", "Turn the selected lines into a Markdown table (centred columns)" },
+    { HkMdTableRight => "把选中行转成 Markdown 表格（列右对齐）", "Turn the selected lines into a Markdown table (right-aligned columns)" },
+    { HkTableToCsv => "把 Markdown 表格转为 CSV", "Convert a Markdown table to CSV" },
+    { HkTableToTsv => "把 Markdown 表格转为 TSV", "Convert a Markdown table to TSV" },
     { HkCommandPalette => "命令面板（模糊搜全部命令）", "Command palette (fuzzy-search every command)" },
     { HkQuickSwitchTab => "快速切换标签页（模糊跳转）", "Quick tab switcher (fuzzy jump)" },
     { HkToggleMonitorFile => "切换当前页文件监视（tail 跟随）", "Toggle file monitoring for the current tab (tail follow)" },
@@ -848,6 +854,16 @@ pub fn fmt_match_counter(lang: Lang, index: usize, total: usize) -> String {
     match lang {
         Lang::ZhCn => format!("第 {}/{} 处匹配", index, total),
         Lang::En => format!("Match {index} of {total}"),
+    }
+}
+
+/// P402：全部保存进行中的那一行（第 index 页，共 total 页）。
+///
+/// 批量是串行的，长批量里状态栏如果只在结束时出声，用户会以为没反应。
+pub fn fmt_save_all_progress(lang: Lang, index: usize, total: usize) -> String {
+    match lang {
+        Lang::ZhCn => format!("正在保存第 {index}/{total} 个标签页…"),
+        Lang::En => format!("Saving tab {index} of {total}…"),
     }
 }
 

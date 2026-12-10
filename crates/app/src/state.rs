@@ -63,6 +63,10 @@ pub(crate) struct StatsSnapshot {
 pub(crate) struct SaveAllBatch {
     /// 还没轮到的页 id（发起时的标签顺序）
     pub(crate) queue: Vec<u64>,
+    /// 发起时的页数（进度那一行用）
+    pub(crate) total: usize,
+    /// 已经轮到的页数（含被拒/被跳过；进度那一行用）
+    pub(crate) done: usize,
     /// 已经写盘成功的页数
     pub(crate) saved: usize,
     /// 写盘失败的页数（原因取最近一条，汇总结尾带上）

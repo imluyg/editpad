@@ -576,7 +576,8 @@ impl Editpad {
                     self.set_status(text);
                 } else if let Some(text) = backup_note {
                     self.set_status(text);
-                } else {
+                } else if self.save_all.is_none() {
+                    // 批量在途：状态栏归进度那一行，别被逐页的「无事发生」清空
                     self.status.clear();
                 }
                 if self.pending_close {
@@ -1497,8 +1498,11 @@ impl Editpad {
             self.set_status(self.t(key).to_owned());
             return Task::none();
         }
+        let total = queue.len();
         self.save_all = Some(SaveAllBatch {
             queue,
+            total,
+            done: 0,
             saved: 0,
             failed: 0,
             refused: 0,
@@ -1520,9 +1524,17 @@ impl Editpad {
             return Task::none();
         }
         while let Some(&next_id) = self.save_all.as_ref().and_then(|b| b.queue.first()) {
-            if let Some(batch) = self.save_all.as_mut() {
-                batch.queue.remove(0);
-            }
+            let (index, total) = match self.save_all.as_mut() {
+                Some(batch) => {
+                    batch.queue.remove(0);
+                    batch.done += 1;
+                    (batch.done, batch.total)
+                }
+                None => break,
+            };
+            // 串行批量里「开始下一页」就是进度：长批量不报进度等于没反应
+            let progress = editpad_core::fmt_save_all_progress(self.lang(), index, total);
+            self.set_status(progress);
             let Some(idx) = self.tabs.iter().position(|t| t.id == next_id) else {
                 // 轮到之前就被关掉了：它这一笔已经没处落，跳过
                 continue;

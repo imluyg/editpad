@@ -806,6 +806,15 @@ impl Editpad {
             || self.stats_visible
     }
 
+    /// 第 404 轮：转表格（含对齐意图）「没动」时状态栏那句话。
+    fn md_table_skip_hint(&self, skip: editpad_core::md_table::TableSkip) -> String {
+        use editpad_core::md_table::TableSkip as S;
+        match skip {
+            S::NoDelimiter => self.t(editpad_core::Key::StMdTableNoDelimiter).to_owned(),
+            S::AlreadyTable => self.t(editpad_core::Key::StMdTableAlready).to_owned(),
+        }
+    }
+
     /// 第 404 轮：对齐类命令「没动」时状态栏那句话（自动与显式入口共用）。
     fn align_skip_hint(&self, skip: editpad_core::align::AlignSkip) -> String {
         use editpad_core::align::AlignSkip as S;
@@ -1052,12 +1061,26 @@ impl Editpad {
             // 第 403 轮：转 Markdown 表格。与对齐同口径：成功静默，两种「没动」各一句
             E::ToMarkdownTable => match editor.convert_to_markdown_table() {
                 Ok(()) => true,
-                Err(editpad_core::md_table::TableSkip::NoDelimiter) => {
-                    hint = Some(self.t(editpad_core::Key::StMdTableNoDelimiter).to_owned());
+                Err(skip) => {
+                    hint = Some(self.md_table_skip_hint(skip));
                     false
                 }
-                Err(editpad_core::md_table::TableSkip::AlreadyTable) => {
-                    hint = Some(self.t(editpad_core::Key::StMdTableAlready).to_owned());
+            },
+            // 第 404 轮：转表格的对齐意图两条（共用 TableSkip 的三档回声）
+            E::ToMarkdownTableAligned(align) => {
+                match editor.convert_to_markdown_table_aligned(align) {
+                    Ok(()) => true,
+                    Err(skip) => {
+                        hint = Some(self.md_table_skip_hint(skip));
+                        false
+                    }
+                }
+            }
+            // 第 404 轮：表格 → CSV/TSV 的反向导出
+            E::TableToDelimited(delim) => match editor.table_to_delimited(delim) {
+                Ok(()) => true,
+                Err(editpad_core::md_table::ExportSkip::NotTable) => {
+                    hint = Some(self.t(editpad_core::Key::StMdTableNotTable).to_owned());
                     false
                 }
             },

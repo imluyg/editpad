@@ -66,6 +66,11 @@ fn unassigned_actions_are_visible_in_the_palette() {
         "align_comma",
         "align_semicolon",
         "align_tab",
+        // 第 404 轮：表格的对齐意图与反向导出（同待遇：无默认键、只进面板）
+        "tool_md_table_center",
+        "tool_md_table_right",
+        "tool_table_to_csv",
+        "tool_table_to_tsv",
     ] {
         assert!(ids.contains(&id), "{id} 应出现在命令面板里");
     }
@@ -85,7 +90,7 @@ fn unassigned_actions_are_visible_in_the_palette() {
 /// P320：面板的键位列要跟着用户的重映射走。
 ///
 /// 改前这一列来自 `default_combo_of`（只读注册表默认值），于是把 `Ctrl+S`
-/// 改成 `F10` 之后面板仍写 `Ctrl+S`——而面板正是「忘了这招按什么」时看的地方。
+/// 改成 `F1` 之后面板仍写 `Ctrl+S`——而面板正是「忘了这招按什么」时看的地方。
 #[test]
 fn palette_key_column_shows_the_effective_combo_not_the_default() {
     let combo_of = |app: &Editpad, id: &'static str| {
@@ -106,10 +111,10 @@ fn palette_key_column_shows_the_effective_combo_not_the_default() {
         combo_of(&app, "redo")
     );
     dispatch(&mut app, Message::HotkeyCaptureStarted("save"));
-    dispatch(&mut app, Message::HotkeyCaptureKey("F10".into()));
+    dispatch(&mut app, Message::HotkeyCaptureKey("F1".into()));
     assert_eq!(
         combo_of(&app, "save"),
-        "F10",
+        "F1",
         "重映射后面板必须说生效的那个键"
     );
     // 反向一格：非法组合提交失败 ⇒ 列上留住的仍是上一条生效值
@@ -117,7 +122,7 @@ fn palette_key_column_shows_the_effective_combo_not_the_default() {
     dispatch(&mut app, Message::HotkeyCaptureKey("alt+f4".into()));
     assert_eq!(
         combo_of(&app, "save"),
-        "F10",
+        "F1",
         "非法组合不该把键位列改回默认串"
     );
 }
@@ -155,14 +160,14 @@ fn f4_in_the_palette_starts_capturing_a_key_for_the_selected_command() {
         !app.status.is_empty(),
         "状态栏要说一句在等按键（复用设置页那条提示，别默默等）"
     );
-    // 赋上 F10（注册表未占用的裸功能键）⇒ 三处一起变：映射、面板列、注册表默认键不变
-    dispatch(&mut app, Message::HotkeyCaptureKey("F10".into()));
+    // 赋上 F1（注册表未占用的裸功能键）⇒ 三处一起变：映射、面板列、注册表默认键不变
+    dispatch(&mut app, Message::HotkeyCaptureKey("F1".into()));
     assert_eq!(
         app.settings
             .hotkeys
             .get("bookmark_panel")
             .map(String::as_str),
-        Some("F10")
+        Some("F1")
     );
     assert!(app.hotkey_capture.is_none(), "提交后退出捕获态");
     dispatch(&mut app, Message::PaletteInputChanged("书签列表".into()));
@@ -171,7 +176,7 @@ fn f4_in_the_palette_starts_capturing_a_key_for_the_selected_command() {
         .iter()
         .find(|e| e.command_id == Some("bookmark_panel"))
         .expect("面板里那条命令还在");
-    assert_eq!(row.detail, "F10", "赋完键面板那一列要立刻跟上来");
+    assert_eq!(row.detail, "F1", "赋完键面板那一列要立刻跟上来");
 }
 
 /// P321：底部那行手势提示只在命令模式出现。
