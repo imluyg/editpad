@@ -524,25 +524,24 @@ fn column_editor_dialog_takes_keyboard_focus_from_the_document() {
 
     // 出路⑤进 busy（`Backdrop::ALL` 那份名单，P366）——放最后：这条会把 busy
     // 立起来，而对话框的打开守卫见 busy 早退，后面再也重开不了。
-    // ⚠️ 同样**不断焦点**：探针现量＝把 `state.rs` 的 `Backdrop::ColumnEditor`
-    // 退回裸赋值，本用例照旧全绿。成因是 `enter_busy` 对 `ALL` 八个变体无条件各调
-    // 一次 close，而 `Backdrop::Palette` 那条臂**自带无条件的 `focus_editor()`**
-    // （`state.rs:672-676`）⇒ 这一路上焦点早就被它按回正文了，与本出口无关。
-    // "进 busy 收起对话框"这件事由 P366 那条 `Backdrop::ALL` 表驱动用例看守
-    // （`every_backdrop_in_the_production_list_yields_to_busy`），这里不重复主张；
-    // Palette 那条缺幂等判据本身已另记一笔。
     app.set_active_tab(0);
     reopen(&mut app);
     dispatch(&mut app, Message::OpenRequested);
     assert!(app.busy, "夹具自证：OpenRequested 真的走 enter_busy");
     assert!(!app.column_editor_visible, "进 busy 应收起对话框");
+    // 焦点这一格现在是**独立红点**：`Backdrop::Palette` 那条臂已补上幂等闸
+    // （A9：不在场就不 `focus_editor()`），于是这条路上唯一还焦点的是对话框
+    // 自己的出口——把 `close_column_editor()` 里那句 `focus_editor()` 摘掉就红在这里。
+    assert!(
+        app.cur_handle.borrow().focused,
+        "进 busy 收起对话框时，焦点必须由对话框自己的出口还回正文"
+    );
 
     // 幂等判据＝本出口在"对话框不在场"时对焦点**一字都不动**。这道闸不是摆设：
-    // `enter_busy`（`update/mod.rs:224-229`）对 `Backdrop::ALL` 八个变体无条件各调
+    // `enter_busy`（`update/mod.rs:249-254`）对 `Backdrop::ALL` 八个变体无条件各调
     // 一次 `close`，少了判据就等于每次进 busy 都替别的浮层决定焦点归谁。
-    // ⚠️ 同名单里 `Backdrop::Palette` 那一条**正是**没有这道闸（它无条件
-    // `focus_editor()`），实测能把还开着的查找栏的焦点按回正文——已另记一笔，
-    // 不在本笔范围（本笔只收列编辑器这一族）。
+    // 同名单里 `Backdrop::Palette` 那一条原先正是缺这道闸（A9），现已补上；
+    // 它那一格由 `busy_does_not_steal_the_find_bars_focus` 单独看守。
     dispatch(&mut app, Message::FileChosen(None));
     dispatch(&mut app, Message::FindToggled);
     assert!(!app.cur_handle.borrow().focused, "用例前提：查找栏接管焦点");
@@ -550,5 +549,40 @@ fn column_editor_dialog_takes_keyboard_focus_from_the_document() {
     assert!(
         !app.cur_handle.borrow().focused,
         "列编辑器不在场 ⇒ 这个出口不许动焦点"
+    );
+}
+
+/// A9：进 busy 的 `Backdrop::ALL` 回路不许替**不在场**的浮层决定焦点。
+///
+/// 缺陷形状：`Backdrop::Palette` 的 close 臂无条件 `focus_editor()`，于是
+/// `enter_busy` 每次遍历八个变体都把焦点按回正文——查找栏不在那份名单里、
+/// 也不算"整窗背板"，它正拿着的焦点就这么被夺走；正文以为自己持有焦点，
+/// 同一个 IME 组字被两处消费（P151 那个"两个预编辑串"症状）。
+///
+/// 判据分两格：面板不在场 ⇒ 焦点一字不动；面板在场 ⇒ 收起它要还焦点。
+#[test]
+fn busy_does_not_steal_the_find_bars_focus() {
+    let mut app = Editpad::default();
+    dispatch(&mut app, Message::FindToggled);
+    assert!(app.find_visible, "夹具：查找栏开着");
+    assert!(
+        !app.cur_handle.borrow().focused,
+        "用例前提：查找栏从正文手里接过了焦点"
+    );
+    app.enter_busy();
+    assert!(
+        !app.cur_handle.borrow().focused,
+        "命令面板不在场 ⇒ 进 busy 不许把焦点按回正文"
+    );
+
+    // 正面对照：面板真在场时，收起它是这次进 busy 里唯一该还焦点的动作
+    let mut app = Editpad::default();
+    dispatch(&mut app, Message::PaletteToggled(PaletteMode::Commands));
+    assert!(app.palette_visible, "夹具：命令面板开着");
+    assert!(!app.cur_handle.borrow().focused);
+    app.enter_busy();
+    assert!(
+        app.cur_handle.borrow().focused,
+        "命令面板真在场 ⇒ 收起它要把焦点还给正文"
     );
 }

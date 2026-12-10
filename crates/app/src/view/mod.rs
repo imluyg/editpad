@@ -1104,6 +1104,21 @@ pub(crate) fn goto_input_widget_id() -> iced::advanced::widget::Id {
     iced::advanced::widget::Id::new(GOTO_INPUT_ID)
 }
 
+/// 设置弹窗搜索框的稳定 Id（P151 那把钥匙：弹窗一开就把焦点交给它）。
+///
+/// 缺陷形状与查找栏同一条：弹窗开着而焦点仍在正文时，打进去的字经
+/// `listen_with` 的 `Status::Ignored` → 热键表 → `EditOp::InsertText`，
+/// 用户以为在搜设置项，实际在改文档。而设置弹窗是整窗模态——焦点被点走
+/// （上游 `text_input` 在框外点击时清 `is_focused`）之后**一个写动作都不该**
+/// 落到正文，所以 `apply_edit` 另有一道「弹窗在场拒收改内容动作」的写入闸
+/// （判决与只读锁同一份 `edit_op_mutates`，见那里的注释）。
+pub(crate) const SETTINGS_SEARCH_ID: &str = "editpad-settings-search";
+
+/// 设置搜索框的组件 Id（`.id(..)` 与聚焦操作同源，与 [`find_input_widget_id`] 同理）。
+pub(crate) fn settings_search_widget_id() -> iced::advanced::widget::Id {
+    iced::advanced::widget::Id::new(SETTINGS_SEARCH_ID)
+}
+
 /// 列编辑器对话框四个输入框的稳定 Id（P151 那把钥匙剩下的第五个框）。
 ///
 /// 为什么四个都要、而不是只给"开栏那一个"：`text_input` **只有拿到 Id 才能被

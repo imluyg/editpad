@@ -678,6 +678,7 @@ impl Editpad {
                 self.t(editpad_core::Key::SettingsSearchPlaceholder),
                 &self.settings_search
             )
+            .id(crate::view::settings_search_widget_id())
             .size(uipx)
             .font(uifont)
             .on_input(Message::SettingsSearchChanged)

@@ -14,10 +14,17 @@ impl Editpad {
     /// 用户回到正文按下的下一个空闲组合键不执行本行动作，而是被当成"要绑定的键"当场
     /// 改写那条动作的键位并落盘——他既看不见弹窗，也看不出键位已经变了。
     pub(crate) fn close_settings_dialog(&mut self) {
-        self.settings_visible = false;
+        // 幂等闸（与 `close_column_editor` 同款）：`enter_busy` 对 `Backdrop::ALL`
+        // 八个变体**无条件**各调一次 close，弹窗本来不在场时下面那句
+        // `focus_editor()` 会夺走查找栏（它不在那份名单里）正拿着的焦点。
+        let was_open = std::mem::replace(&mut self.settings_visible, false);
         if self.hotkey_capture.take().is_some() {
             // 状态栏那句"按下要绑定的组合键"是本态自己写的，作废它就在这里收
             self.status.clear();
+        }
+        if was_open {
+            // P151：弹窗把焦点交给了搜索框，关掉就要还回正文（否则 IME 在正文里失效）
+            self.focus_editor();
         }
     }
 
@@ -258,20 +265,24 @@ impl Editpad {
             // ---------- 设置弹窗（P27） ----------
             Message::SettingsToggled => {
                 // busy（加载/保存中）禁开，与工具栏其余按钮同一守卫语义
-                if !self.busy {
-                    if self.settings_visible {
-                        // P367：关弹窗走唯一出口（连带作废录键态），别在这里各写一遍
-                        self.close_settings_dialog();
-                        // P47：关弹窗顺带清搜索词，下次打开回到分类浏览
-                        self.settings_search.clear();
-                    } else {
-                        self.settings_visible = true;
-                        // 第 64 轮用户点单：每次进入设置默认落在第一分类，
-                        // 不记忆上次浏览位置（P51 撤销）
-                        self.settings_page = SettingsPage::default();
-                    }
+                if self.busy {
+                    return Task::none();
                 }
-                Task::none()
+                if self.settings_visible {
+                    // P367：关弹窗走唯一出口（连带作废录键态），别在这里各写一遍
+                    self.close_settings_dialog();
+                    // P47：关弹窗顺带清搜索词，下次打开回到分类浏览
+                    self.settings_search.clear();
+                    return Task::none();
+                }
+                self.settings_visible = true;
+                // 第 64 轮用户点单：每次进入设置默认落在第一分类，
+                // 不记忆上次浏览位置（P51 撤销）
+                self.settings_page = SettingsPage::default();
+                // P151 那把钥匙：弹窗一开就把键盘焦点交给搜索框。缺这一句时
+                // 焦点仍在正文，打进去的字经 `listen_with` 的 `Status::Ignored`
+                // → 热键表 → `EditOp::InsertText`＝用户以为在搜设置项，实际在改文档。
+                self.focus_text_field(crate::view::settings_search_widget_id())
             }
             // P47：侧栏分类导航——点分类即离开搜索态（同款语义）。
             // 第 64 轮用户点单：分类位置不再持久化（P51 撤销），每次打开

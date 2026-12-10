@@ -770,6 +770,18 @@ impl Editpad {
         if self.active_load.is_some() {
             return false;
         }
+        // 设置弹窗是整窗模态：正文没有可编辑的理由（背板挡住一切鼠标落点），
+        // 任何改内容的动作一律拒收。判据与只读锁同一份 `edit_op_mutates`。
+        //
+        // 这一闸兜的是**键到不了正文**那条不变量：弹窗开着时焦点在搜索框
+        // （开栏即接管），但上游 `text_input` 在任何一次落在框外的点击时都会
+        // 清掉 `is_focused`（`text_input.rs:725`）——点一下分类按钮，之后的
+        // 字符键就经 `Status::Ignored` → 热键表 → `EditOp::InsertText`；
+        // Ctrl+V/Ctrl+Z 这类则根本不经过按键路由。收在 `apply_edit` 这一处，
+        // 三条路一个判据。
+        if self.settings_visible && edit_op_mutates(&op) {
+            return false;
+        }
         // P126：只读锁定总闸——改内容动作拒收（判定 fail-safe：未列入
         // 「纯导航/纯标注」白名单的变体一律视为可变拒绝），被拒动作
         // 不清列块、不留任何状态痕迹

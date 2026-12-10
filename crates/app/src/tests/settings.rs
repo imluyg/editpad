@@ -1550,3 +1550,103 @@ fn settings_persist_failure_is_reported_while_success_stays_quiet() {
 
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A1 同族（设置弹窗）：弹窗一开就把键盘焦点交给搜索框；弹窗开着时，
+/// 文本框没接住的编辑键一个都不许落到正文。
+///
+/// 改前两处都缺：打开臂返回 `Task::none()`、搜索框连 `.id(..)` 都没有 ⇒
+/// 焦点留在正文，在弹窗里打字＝改文档。而且这条比查找栏那一族更隐蔽：
+/// 设置弹窗是**整窗模态**，用户从没把正文当输入目标，却把字实打实写进了文件。
+///
+/// 为什么还要第二道闸：上游 `text_input` 在任何一次落在框外的点击时都会
+/// 清掉 `is_focused`（`iced_widget-0.14.2/src/text_input.rs:725`）——点一下
+/// 分类按钮，焦点就离开搜索框，之后的字符键经 `Status::Ignored` 到达应用层；
+/// Ctrl+V / Ctrl+Z 更是不经过按键路由。收在 `apply_edit` 一处。
+#[test]
+fn settings_dialog_takes_focus_and_keeps_stray_edits_out_of_the_document() {
+    use iced::keyboard::key::{Code, Physical};
+
+    fn pressed_letter(c: &str) -> iced::Event {
+        let key = keyboard::Key::Character(c.into());
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key: key.clone(),
+            modified_key: key,
+            physical_key: Physical::Code(Code::KeyA),
+            location: iced::keyboard::Location::Standard,
+            modifiers: keyboard::Modifiers::empty(),
+            text: Some(c.into()),
+            repeat: false,
+        })
+    }
+
+    let mut app = Editpad::default();
+    dispatch(&mut app, Message::Edit(EditOp::InsertText("base".into())));
+    let before = app.cur_handle.borrow().doc.to_text();
+    assert!(app.cur_handle.borrow().focused, "用例前提：焦点原本在正文");
+
+    dispatch(&mut app, Message::SettingsToggled);
+    assert!(app.settings_visible, "用例前提：弹窗开着");
+    assert!(
+        !app.cur_handle.borrow().focused,
+        "弹窗一开就该接管焦点（改前焦点仍留在正文）"
+    );
+
+    // 真控件树读数：搜索框拿到焦点后字符键归它，并产出该框的 on_input
+    let (msgs, status) = {
+        let mut ui = ViewTree::layout_default(&app);
+        ui.focus_widget(crate::view::settings_search_widget_id());
+        ui.send_status(pressed_letter("a"), iced::Point::new(640.0, 200.0))
+    };
+    assert!(
+        status == iced::event::Status::Captured,
+        "聚焦后字符键没被搜索框捕获（状态 {status:?}）⇒ Id 与控件树没接上"
+    );
+    let typed = msgs
+        .into_iter()
+        .find(|m| matches!(m, Message::SettingsSearchChanged(v) if v == "a"))
+        .expect("字符键该产出 SettingsSearchChanged(\"a\")");
+    dispatch(&mut app, typed);
+    assert_eq!(app.settings_search, "a");
+
+    // 焦点被点走之后：按键经热键表产出的编辑动作必须被写入闸拒收。
+    // 判据不是"键没排任务"（`dispatch`/`update` 在无头里不执行 Task，那条会是
+    // 空断言），而是**那条动作真被派发时的结果**——直接走它经过的 `Message::Edit`。
+    for (label, op) in [
+        ("字符插入", EditOp::InsertText("x".into())),
+        ("换行", EditOp::Enter),
+        ("制表", EditOp::TabKey(false)),
+        ("退格", EditOp::Backspace),
+    ] {
+        dispatch(&mut app, Message::Edit(op));
+        assert_eq!(
+            app.cur_handle.borrow().doc.to_text(),
+            before,
+            "{label}：弹窗开着时写入闸必须拒收（改前这一下会改正文）"
+        );
+    }
+    assert_eq!(
+        app.cur_handle.borrow().doc.to_text(),
+        before,
+        "弹窗开着时正文必须一个字节都不动"
+    );
+
+    // 关闭弹窗：焦点还给正文；同一按法恢复成真编辑（对照，证明上面不是恒 0）
+    dispatch(&mut app, Message::SettingsToggled);
+    assert!(!app.settings_visible, "用例前提：弹窗已关");
+    assert!(
+        app.cur_handle.borrow().focused,
+        "关弹窗后焦点必须还给正文（否则中文输入法在正文里失效）"
+    );
+    let task = app.update(Message::KeyPressed(
+        keyboard::Key::Character("x".into()),
+        keyboard::Modifiers::empty(),
+    ));
+    assert_eq!(task.units(), 1, "对照：弹窗关着时字符键照常走编辑链");
+    // 同一条写入动作在弹窗关上之后真的落进正文（反面对照：上面那圈不是恒拒）
+    dispatch(&mut app, Message::Edit(EditOp::InsertText("x".into())));
+    assert_ne!(
+        app.cur_handle.borrow().doc.to_text(),
+        before,
+        "对照：弹窗关着时同一条写入动作必须真的改正文"
+    );
+}

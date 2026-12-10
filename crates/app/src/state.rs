@@ -761,9 +761,14 @@ impl Backdrop {
             Backdrop::EolMenu => app.close_eol_menu(),
             Backdrop::Menubar => app.menu_bar_open = None,
             Backdrop::Palette => {
-                app.palette_visible = false;
-                // P151：面板关掉要把输入焦点还给正文，否则中文输入法失效
-                app.focus_editor();
+                // P151：面板关掉要把输入焦点还给正文，否则中文输入法失效。
+                // 幂等闸（与 `close_column_editor` 同款）：`enter_busy` 对
+                // `Backdrop::ALL` 八个变体**无条件**各调一次 close，面板本来不在场
+                // 时下面这句会把查找栏（它**不在**这份名单里）正拿着的焦点按回正文
+                // ⇒ 正文以为自己持有焦点，同一个 IME 组字被两处消费。
+                if std::mem::replace(&mut app.palette_visible, false) {
+                    app.focus_editor();
+                }
             }
             Backdrop::ColumnEditor => app.close_column_editor(),
             Backdrop::Settings => app.close_settings_dialog(),
