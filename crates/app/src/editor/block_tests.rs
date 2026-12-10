@@ -1,5 +1,7 @@
 use super::tests::*;
 use super::*;
+// P398：全角/半角互转的转换方向
+use editpad_core::toolkit::Width;
 
 // ---------- 第 57 轮：行操作套件 ----------
 
@@ -337,6 +339,50 @@ fn convert_case_expanding_mapping_keeps_selection_over_result_and_undo_exact() {
     assert!(t.convert_case(CaseKind::Lower));
     assert_eq!(t.doc.to_text(), "i\u{307}x");
     assert_eq!(t.doc.line_count(), 1);
+}
+
+#[test]
+fn convert_width_selection_scoped_one_to_one_and_undoable() {
+    let mut c = core_with("\u{ff21}\u{ff22}\u{ff23} ｄｅｆ\r\n中文。");
+    // 选区 = 行 0 的前三个全角字母
+    c.anchor = Some(CursorPos { line: 0, col: 0 });
+    c.cursor = CursorPos { line: 0, col: 3 };
+    assert!(c.convert_width(Width::Half));
+    assert_eq!(
+        c.doc.to_text(),
+        "ABC ｄｅｆ\r\n中文。",
+        "只转选区；空格、其余行、全角句号都不动"
+    );
+    // 1:1 映射 ⇒ 选区与光标原样保留
+    assert_eq!(c.anchor, Some(CursorPos { line: 0, col: 0 }));
+    assert_eq!(c.cursor, CursorPos { line: 0, col: 3 });
+    assert!(c.undo());
+    assert_eq!(c.doc.to_text(), "\u{ff21}\u{ff22}\u{ff23} ｄｅｆ\r\n中文。");
+}
+
+#[test]
+fn convert_width_whole_document_is_idempotent_and_keeps_cursor() {
+    // 无选区 = 整份；1/全角逗号/全角空格/制表符各一处
+    let mut c = core_with("a1,中。\n\u{3000}tab\tb");
+    c.cursor = CursorPos { line: 1, col: 1 };
+    let depth = c.undo_stack.len();
+    assert!(c.convert_width(Width::Full));
+    assert_eq!(
+        c.doc.to_text(),
+        "ａ１，中。\n\u{3000}ｔａｂ\tｂ",
+        "汉字与全角句号（U+3002）不参与映射；全角空格与制表符原样"
+    );
+    assert_eq!(
+        c.cursor,
+        CursorPos { line: 1, col: 1 },
+        "1:1 映射 ⇒ 光标行列不动"
+    );
+    // 幂等：再转一次不动、不追加快照
+    assert!(!c.convert_width(Width::Full));
+    assert_eq!(c.undo_stack.len(), depth + 1, "幂等调用不产生撤销快照");
+    // 反向：全角回半角，全角空格归一成半角空格（单向归一，见 core 的文档）
+    assert!(c.convert_width(Width::Half));
+    assert_eq!(c.doc.to_text(), "a1,中。\n tab\tb");
 }
 
 #[test]

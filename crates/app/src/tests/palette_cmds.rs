@@ -49,6 +49,10 @@ fn unassigned_actions_are_visible_in_the_palette() {
         "replace_all_in_tabs",
         // B10 二期首批（P327）：拆行多选。26 个 Ctrl+Shift 字母已占尽 ⇒ 先无键入表
         "split_selection_by_lines",
+        // P398：全角/半角互转与文档统计（F 家族与 Ctrl+Shift 字母都已排满 ⇒ 无默认键）
+        "tool_to_halfwidth",
+        "tool_to_fullwidth",
+        "doc_stats",
     ] {
         assert!(ids.contains(&id), "{id} 应出现在命令面板里");
     }

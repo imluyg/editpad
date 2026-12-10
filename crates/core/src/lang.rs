@@ -218,6 +218,9 @@ key_table! {
     { MenuInsertDateTime => "插入日期时间", "Insert Date and Time" },
     { MenuToggleComment => "切换行注释", "Toggle Line Comment" },
     { MenuColumnEditor => "列编辑器…", "Column Editor…" },
+    { MenuToHalfwidth => "转为半角", "Convert to Half-width" },
+    { MenuToFullwidth => "转为全角", "Convert to Full-width" },
+    { MenuDocStats => "文档统计…", "Document Statistics…" },
     { MenuZoomIn => "放大", "Zoom In" },
     // P313：键盘字号缩放三条（热键注册表说明列 + 命令面板标题）
     { HkZoomIn => "放大字号", "Increase font size" },
@@ -670,6 +673,21 @@ key_table! {
     { CeTargetBlockSuffix => " 行", " line(s)" },
     { CeNoBlockWarn => "⚠ 当前无列块选区，确认前请先框选", "⚠ No column block selected — make a selection first" },
 
+    // ---- 文档统计卡片（P398） ----
+    { StatsTitle => "文档统计", "Document Statistics" },
+    { StatsNonBlankLines => "非空行", "Non-blank lines" },
+    { StatsChars => "字符数", "Characters" },
+    { StatsCharsNoSpace => "字符数（不计空白）", "Characters (no whitespace)" },
+    { StatsHan => "汉字", "Han characters" },
+    { StatsWords => "单词", "Words" },
+    { StatsParagraphs => "段落（空行分隔）", "Paragraphs (blank-line separated)" },
+    { StatsSelection => "选区", "Selection" },
+    { StatsNoSelection => "（未选中任何文本）", "(nothing selected)" },
+    { StatsSelectionLines => "选中行数", "Selected lines" },
+    { StatsNote => "统计的是打开这张卡片那一刻的内容；空格与行界按编辑器口径处理。",
+      "Counts reflect the moment this card opened; spaces and line breaks follow the editor's model." },
+    { ButtonClose => "关闭", "Close" },
+
     // ---- 热键动作描述（设置页快捷键页 / 命令面板） ----
     { HkOpen => "打开文件", "Open a file" },
     { HkSave => "保存", "Save" },
@@ -758,6 +776,9 @@ key_table! {
     { HkToolUrlDecode => "URL 解码（选区）", "URL decode (selection)" },
     { HkToolMd5 => "计算 MD5 替换选区", "Replace the selection with its MD5" },
     { HkToolSha256 => "计算 SHA-256 替换选区", "Replace the selection with its SHA-256" },
+    { HkToHalfwidth => "全角转半角（选区或全文；空格与缩进不动）", "Full-width to half-width (selection or whole file; spaces and indentation untouched)" },
+    { HkToFullwidth => "半角转全角（选区或全文；空格与缩进不动）", "Half-width to full-width (selection or whole file; spaces and indentation untouched)" },
+    { HkDocStats => "文档统计（行数／字符／汉字／单词／段落）", "Document statistics (lines, characters, Han characters, words, paragraphs)" },
     { HkCommandPalette => "命令面板（模糊搜全部命令）", "Command palette (fuzzy-search every command)" },
     { HkQuickSwitchTab => "快速切换标签页（模糊跳转）", "Quick tab switcher (fuzzy jump)" },
     { HkToggleMonitorFile => "切换当前页文件监视（tail 跟随）", "Toggle file monitoring for the current tab (tail follow)" },

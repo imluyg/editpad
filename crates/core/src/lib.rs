@@ -21,6 +21,7 @@ pub mod saver;
 pub mod search;
 pub mod settings;
 pub mod snapshot;
+pub mod stats;
 pub(crate) mod syntaxes;
 #[cfg(test)]
 pub(crate) mod test_scratch;
@@ -89,3 +90,4 @@ pub use snapshot::{
     write_heartbeat_session, write_session, HeartbeatPage, SessionManifest, SessionPage,
     SessionTab, HEARTBEAT_MAX_PAGE_BYTES, SNAPSHOT_QUOTA_BYTES,
 };
+pub use stats::{is_han, TextStats};

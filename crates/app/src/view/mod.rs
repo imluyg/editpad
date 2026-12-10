@@ -1032,6 +1032,10 @@ impl Editpad {
         if self.column_editor_visible {
             layered = layered.push(self.column_editor_overlay());
         }
+        // P398：文档统计卡片（只读居中模态；互斥同上）
+        if self.stats_visible {
+            layered = layered.push(self.stats_overlay());
+        }
         // P67：状态栏编码/行尾弹出菜单（互斥，update 层保证）
         if self.encoding_menu {
             layered = layered.push(self.encoding_menu_overlay());

@@ -203,6 +203,30 @@ impl Editpad {
                 }
             }
             Message::EditorNavChanged => Task::none(),
+            // ---------- P398：文档统计卡片 ----------
+            // 只读模态：打开那一刻把整份文档算一遍（O(n)），之后渲染只读快照。
+            // 菜单与命令面板共用这一条消息（开/关同一条，同列编辑器口径）。
+            Message::StatsToggled => {
+                if self.stats_visible {
+                    self.close_stats();
+                    return Task::none();
+                }
+                // 装载在途时正文马上要被换掉 ⇒ 不算；busy 同列编辑器的打开守卫。
+                if self.busy || self.active_load.is_some() {
+                    return Task::none();
+                }
+                // 浮层互斥：与设置弹窗／命令面板／列编辑器不同框（同列编辑器口径）
+                self.close_settings_dialog();
+                self.palette_visible = false;
+                self.close_column_editor();
+                // 从菜单点进来的那一支：卡片盖在菜单上，关掉卡片后不该再露出
+                // 一份"刚才点过"的菜单（它已经兑现过了）。
+                self.menu_bar_open = None;
+                self.stats_snapshot = Some(self.compute_stats_snapshot());
+                self.stats_tab = Some(self.tab().id);
+                self.stats_visible = true;
+                Task::none()
+            }
             // 视图重建即可刷新状态栏
 
             // P153：正文被左键按下 → 查找框转半透明（用户点单：点正文编辑时
@@ -764,17 +788,22 @@ impl Editpad {
         Ok(editor::sequence_lines(rows, start, step, d.base, width, d.hex_upper).join("\n"))
     }
 
-    /// 带文本框的整窗模态浮层在场吗——这类浮层开着时正文不接受任何改内容动作。
+    /// 整窗模态浮层在场吗——这类浮层开着时正文不接受任何改内容动作。
     ///
-    /// 只列**会接管键盘的模态**：设置弹窗、列编辑器对话框、命令面板。三者开着时
-    /// 焦点归文本框，而文本框在框外点击时会静默失焦（上游 `text_input.rs:725`；
-    /// 面板那张结果列表还是 `scrollable`，点一下滚动区就够），之后的键会经热键表
-    /// 变成 `EditOp`。菜单类浮层不在此列（它们不是键盘输入目标，点击即执行/收起）。
+    /// 只列**会接管键盘或整窗背板的模态**：设置弹窗、列编辑器对话框、命令面板、
+    /// 文档统计卡片。前两者开着时焦点归文本框，而文本框在框外点击时会静默失焦
+    /// （上游 `text_input.rs:725`；面板那张结果列表还是 `scrollable`，点一下滚动区
+    /// 就够），之后的键会经热键表变成 `EditOp`；统计卡片没有输入框，但整窗背板
+    /// 挡着正文，`Ctrl+V`/`Ctrl+Z` 这类不经按键路由的动作同样不该落到背后的文档上。
+    /// 菜单类浮层不在此列（它们不是键盘输入目标，点击即执行/收起）。
     ///
-    /// 新增一个「打开即把焦点交给文本框」的模态时，必须把它登记到这里——
-    /// `apply_edit` 的写入闸只问这一处。
+    /// 新增一个「打开即把焦点交给文本框」或「带整窗背板」的模态时，必须把它
+    /// 登记到这里——`apply_edit` 的写入闸只问这一处。
     pub(crate) fn modal_text_input_open(&self) -> bool {
-        self.settings_visible || self.column_editor_visible || self.palette_visible
+        self.settings_visible
+            || self.column_editor_visible
+            || self.palette_visible
+            || self.stats_visible
     }
 
     /// 执行一次按键编辑；返回是否真的改动了文本。
@@ -990,6 +1019,7 @@ impl Editpad {
             E::MoveLinesDown => editor.move_current_lines(false),
             // ---------- 大小写转换与行首尾清理（第 58 轮） ----------
             E::ConvertCase(kind) => editor.convert_case(kind),
+            E::ConvertWidth(dir) => editor.convert_width(dir),
             E::TrimLines(mode) => editor.trim_touched_lines(mode),
             // ---------- 行排序与去重（第 59 轮） ----------
             E::SortLines(order) => editor.sort_lines(order),

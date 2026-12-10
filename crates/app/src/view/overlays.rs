@@ -452,6 +452,20 @@ impl Editpad {
                     .push(item(
                         item_label(lang, editpad_core::Key::MenuColumnEditor, false, Some("F6")),
                         interactive.then_some(Message::ColumnEditorToggled),
+                    ))
+                    // P398：全角/半角互转（中文标点与代码符号的常见卫生动作）
+                    .push(sep())
+                    .push(item(
+                        item_label(lang, editpad_core::Key::MenuToHalfwidth, false, None),
+                        interactive.then_some(Message::Edit(EditOp::ConvertWidth(
+                            editpad_core::toolkit::Width::Half,
+                        ))),
+                    ))
+                    .push(item(
+                        item_label(lang, editpad_core::Key::MenuToFullwidth, false, None),
+                        interactive.then_some(Message::Edit(EditOp::ConvertWidth(
+                            editpad_core::toolkit::Width::Full,
+                        ))),
                     ));
             }
             // ---------- 查看 ----------
@@ -552,6 +566,12 @@ impl Editpad {
                             item_label(lang, editpad_core::Key::MenuPreview, false, None)
                         },
                         (interactive && is_markdown).then_some(Message::PreviewToggled),
+                    ))
+                    // P398：文档统计（只读卡片；行数/字符/汉字/单词/段落）
+                    .push(sep())
+                    .push(item(
+                        item_label(lang, editpad_core::Key::MenuDocStats, false, None),
+                        interactive.then_some(Message::StatsToggled),
                     ));
             }
             // ---------- 设置 ----------
@@ -1106,6 +1126,115 @@ impl Editpad {
         .on_press(Message::ColumnEditorToggled)
         .into()
     }
+    /// P398：文档统计卡片——居中只读模态（与列编辑器同款整窗背板 + 卡片）。
+    ///
+    /// 读数在打开那一刻算好（[`crate::state::StatsSnapshot`]），这里只渲染；
+    /// 卡片开着时正文改不了，所以不存在"每帧重算 O(n)"的问题。
+    pub(super) fn stats_overlay(&self) -> Element<'_, Message> {
+        let uipx = editor::ui_font_px();
+        let uifont = self.ui_font();
+        let stat_row = |label: &str, value: usize| -> Element<'_, Message> {
+            row![
+                text(label.to_owned()).size(uipx).font(uifont).width(190),
+                text(value.to_string()).size(uipx).font(uifont),
+            ]
+            .align_y(Alignment::Center)
+            .into()
+        };
+        let mut body = column![].spacing(4).width(Fill);
+        body = body.push(
+            row![
+                text(self.t(editpad_core::Key::StatsTitle))
+                    .size(uipx)
+                    .font(uifont)
+                    .width(Fill),
+                button(text("×").size(uipx).font(uifont))
+                    .padding([1, 6])
+                    .style(chrome_button_style)
+                    .on_press(Message::StatsToggled),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        );
+        if let Some(snapshot) = self.stats_snapshot {
+            let d = snapshot.doc;
+            body = body
+                .push(stat_row(self.t(editpad_core::Key::StatusLines), d.lines))
+                .push(stat_row(
+                    self.t(editpad_core::Key::StatsNonBlankLines),
+                    d.non_blank_lines,
+                ))
+                .push(stat_row(self.t(editpad_core::Key::StatsChars), d.chars))
+                .push(stat_row(
+                    self.t(editpad_core::Key::StatsCharsNoSpace),
+                    d.chars_no_space,
+                ))
+                .push(stat_row(self.t(editpad_core::Key::StatsHan), d.han))
+                .push(stat_row(self.t(editpad_core::Key::StatsWords), d.words))
+                .push(stat_row(
+                    self.t(editpad_core::Key::StatsParagraphs),
+                    d.paragraphs,
+                ))
+                .push(rule::horizontal(1))
+                .push(
+                    text(self.t(editpad_core::Key::StatsSelection))
+                        .size(uipx)
+                        .font(uifont),
+                );
+            match snapshot.selection {
+                Some((sel, rows)) => {
+                    body = body
+                        .push(stat_row(
+                            self.t(editpad_core::Key::StatsSelectionLines),
+                            rows,
+                        ))
+                        .push(stat_row(self.t(editpad_core::Key::StatsChars), sel.chars))
+                        .push(stat_row(self.t(editpad_core::Key::StatsHan), sel.han))
+                        .push(stat_row(self.t(editpad_core::Key::StatsWords), sel.words));
+                }
+                None => {
+                    body = body.push(
+                        text(self.t(editpad_core::Key::StatsNoSelection))
+                            .size(uipx)
+                            .font(uifont),
+                    );
+                }
+            }
+            body = body.push(
+                text(self.t(editpad_core::Key::StatsNote))
+                    .size(uipx * 0.85)
+                    .font(uifont),
+            );
+        }
+        body = body.push(
+            row![button(
+                text(self.t(editpad_core::Key::ButtonClose))
+                    .size(uipx)
+                    .font(uifont)
+            )
+            .padding([3, 14])
+            .style(chrome_button_style)
+            .on_press(Message::StatsToggled),]
+            .spacing(8),
+        );
+        let card = opaque(
+            container(body)
+                .padding(14)
+                .width(440)
+                .style(popup_card_style),
+        );
+        mouse_area(
+            container(card)
+                .width(Fill)
+                .height(Fill)
+                .align_x(iced::alignment::Horizontal::Center)
+                .align_y(iced::alignment::Vertical::Center)
+                .padding(16),
+        )
+        .on_press(Message::StatsToggled)
+        .into()
+    }
+
     /// P67：状态栏弹出菜单的通用浮层骨架——背板点击关闭 + 右下角贴
     /// 状态栏上缘的定宽卡片（锚点按窗口尺寸现算，无需指针跟踪）。
     fn status_menu_overlay<'a>(

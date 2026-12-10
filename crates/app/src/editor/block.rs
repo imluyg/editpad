@@ -280,6 +280,34 @@ impl EditorCore {
         true
     }
 
+    /// P398：全角/半角互转（有选区只转选区，无选区转整份）。返回是否改动。
+    ///
+    /// - 映射逐字 1:1（ASCII 可见字符 ↔ 全角对应区；U+3000 → 空格也是 1:1），
+    ///   所以行数、列号、书签都不会漂移——选区与光标保留在原偏移即可；
+    /// - 空白（空格 / 制表符 / 行界）不动：转全角不改缩进；
+    /// - 幂等保护：没有可转换字符时不动、不产快照。
+    pub fn convert_width(&mut self, dir: editpad_core::toolkit::Width) -> bool {
+        let (start, end) = match self.selection_offsets() {
+            Some((s, e)) if s < e => (s, e),
+            _ => (0, self.doc.text_len()),
+        };
+        if start >= end {
+            return false;
+        }
+        let src = self.doc.slice_text(start, end);
+        let out = editpad_core::toolkit::convert_width(&src, dir);
+        if out == src {
+            return false;
+        }
+        self.snapshot();
+        self.doc.remove_range(start, end);
+        self.doc.insert(start, &out);
+        self.invalidate_highlight_from(start);
+        // 1:1 映射 ⇒ 行号/列高水位都不必重算；选区与光标偏移原样有效。
+        self.ensure_visible();
+        true
+    }
+
     /// 去除行首/行尾空白：有选区只清触及行，无选区清全文档。返回是否改动。
     ///
     /// - 空白口径 = `char::is_whitespace`（Unicode White_Space：半角/全角

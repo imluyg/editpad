@@ -272,6 +272,8 @@ enum Message {
     PaletteExecute,
     /// P129：鼠标点击面板某行 = 选中并立即执行
     PalettePick(usize),
+    /// P398：打开/关闭文档统计卡片（只读模态；打开那一刻现算一份读数）
+    StatsToggled,
     /// P130：切换当前页文件监视（F8；tail 跟随日志场景）
     ToggleMonitorFile,
     /// P130：监视巡检拍（自我续期链，2s 一拍）

@@ -303,9 +303,79 @@ fn hex_lower(bytes: &[u8]) -> String {
     out
 }
 
+// ---------- 全角/半角互转（P398） ----------
+
+/// 转换方向。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Width {
+    /// 全角 → 半角
+    Half,
+    /// 半角 → 全角
+    Full,
+}
+
+/// ASCII 可见字符与全角对应字符之间的编码差（U+FF01 减 '!'）。
+const FULLWIDTH_OFFSET: u32 = 0xFEE0;
+
+/// 全角/半角互转。
+///
+/// 只动两段：ASCII 可见字符 0x21..=0x7E 与全角对应区 U+FF01..=U+FF5E。
+/// 刻意**不动空格**（含制表符与换行）：把缩进换成全角空格会让代码/日志的列模型
+/// 与粘贴缩进全部错位，而"转全角"没有一处需要它。反向有唯一例外——
+/// 全角空格 U+3000 转半角时归一成普通空格（中文文档里最常见的隐形空白问题）；
+/// 反过来不补，所以含 U+3000 的文本往返一次会变成半角空格，这是刻意的单向归一。
+pub fn convert_width(src: &str, dir: Width) -> String {
+    let mut out = String::with_capacity(src.len());
+    match dir {
+        Width::Full => {
+            for c in src.chars() {
+                let u = c as u32;
+                if (0x21..=0x7E).contains(&u) {
+                    out.push(char::from_u32(u + FULLWIDTH_OFFSET).unwrap_or(c));
+                } else {
+                    out.push(c);
+                }
+            }
+        }
+        Width::Half => {
+            for c in src.chars() {
+                let u = c as u32;
+                if (0xFF01..=0xFF5E).contains(&u) {
+                    out.push(char::from_u32(u - FULLWIDTH_OFFSET).unwrap_or(c));
+                } else if c == '\u{3000}' {
+                    out.push(' ');
+                } else {
+                    out.push(c);
+                }
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn width_conversion_touches_only_the_ascii_fullwidth_block() {
+        // 字母/数字/标点互转
+        assert_eq!(convert_width("ＡＢＣ１２３！？", Width::Half), "ABC123!?");
+        assert_eq!(convert_width("ABC123!?", Width::Full), "ＡＢＣ１２３！？");
+        // 汉字、全角句号（U+3002 不在 FF01..FF5E）、假名原样不动
+        assert_eq!(convert_width("中文。かな", Width::Half), "中文。かな");
+        assert_eq!(convert_width("中文。かな", Width::Full), "中文。かな");
+        // 空格、制表符、换行一律不动——缩进与列模型不能被这个动作改写
+        let mixed = "  a\tb\r\nc";
+        assert_eq!(convert_width(mixed, Width::Full), "  ａ\tｂ\r\nｃ");
+        assert_eq!(convert_width("  ａ\tb", Width::Half), "  a\tb");
+        // 全角空格单向归一成半角空格；反向不补
+        assert_eq!(convert_width("中\u{3000}文", Width::Half), "中 文");
+        assert_eq!(convert_width("中 文", Width::Full), "中 文");
+        // 幂等：转完再转一次仍然是同一答案
+        let once = convert_width("a中Ｂ", Width::Half);
+        assert_eq!(convert_width(&once, Width::Half), once);
+    }
 
     #[test]
     fn base64_matches_rfc4648_vectors() {

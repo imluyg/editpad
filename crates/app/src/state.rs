@@ -46,6 +46,18 @@ impl Default for ColumnEditorDraft {
     }
 }
 
+/// P398：文档统计卡片的一次快照——**打开那一刻**算好，之后不再按帧重算。
+///
+/// 为什么快照：整份文档统计是 O(n)（50 MB 日志一次约几十毫秒），按帧算就是
+/// 每帧一次；而卡片是模态的，打开期间正文改不了，静态读数不会过期。
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct StatsSnapshot {
+    /// 整份文档的读数
+    pub(crate) doc: editpad_core::TextStats,
+    /// 选区读数 + 触及行数（无选区 = None）
+    pub(crate) selection: Option<(editpad_core::TextStats, usize)>,
+}
+
 /// 应用状态（P21 骨架）：`tabs` 是标签页真值集合；
 /// busy/status/查找/跳转/确认条等交互态保持全局。
 #[derive(Debug, Clone)]
@@ -310,6 +322,13 @@ pub(crate) struct Editpad {
     /// P319：会话内剪贴板历史（最近期在前，同内容只保栈顶一份）。
     /// 只在内存、不跨重启、不落盘——里面可能是密码，所以既不写盘也不进快照。
     pub(crate) clip_history: Vec<String>,
+    // ---------- P398：文档统计卡片（只读居中模态） ----------
+    /// 卡片可见性
+    pub(crate) stats_visible: bool,
+    /// 打开那一刻的读数（与可见性同生命周期；收起即清）
+    pub(crate) stats_snapshot: Option<StatsSnapshot>,
+    /// 这份读数属于哪一页（页 id；切页与移除页都据此作废）
+    pub(crate) stats_tab: Option<u64>,
     // ---------- B9 列编辑器对话框（Phase 2） ----------
     /// 对话框可见性（居中模态，与设置弹窗/命令面板互斥——打开时关对方）
     pub(crate) column_editor_visible: bool,
@@ -568,6 +587,9 @@ impl Default for Editpad {
             palette_idx: 0,
             // P319：会话内剪贴板历史，启动为空（不跨重启、不落盘）
             clip_history: Vec::new(),
+            stats_visible: false,
+            stats_snapshot: None,
+            stats_tab: None,
             column_editor_visible: false,
             column_editor: ColumnEditorDraft::default(),
             column_editor_tab: None,
@@ -705,6 +727,8 @@ pub(crate) enum Backdrop {
     ColumnEditor,
     /// P27/P40：设置弹窗
     Settings,
+    /// P398：文档统计卡片（只读模态）
+    Stats,
 }
 
 impl Backdrop {
@@ -718,6 +742,7 @@ impl Backdrop {
         Backdrop::Palette,
         Backdrop::ColumnEditor,
         Backdrop::Settings,
+        Backdrop::Stats,
     ];
 
     /// 名单里这一类的中文名（只给用例的失败信息用；生产路径不需要名字）。
@@ -732,6 +757,7 @@ impl Backdrop {
             Backdrop::Palette => "命令面板",
             Backdrop::ColumnEditor => "列编辑器对话框",
             Backdrop::Settings => "设置弹窗",
+            Backdrop::Stats => "文档统计卡片",
         }
     }
 
@@ -749,6 +775,7 @@ impl Backdrop {
             Backdrop::Palette => app.palette_visible,
             Backdrop::ColumnEditor => app.column_editor_visible,
             Backdrop::Settings => app.settings_visible,
+            Backdrop::Stats => app.stats_visible,
         }
     }
 
@@ -772,6 +799,7 @@ impl Backdrop {
             }
             Backdrop::ColumnEditor => app.close_column_editor(),
             Backdrop::Settings => app.close_settings_dialog(),
+            Backdrop::Stats => app.close_stats(),
         }
     }
 
@@ -788,6 +816,7 @@ impl Backdrop {
             Backdrop::Menubar => Message::MenuToggled(0),
             Backdrop::Palette => Message::PaletteToggled(PaletteMode::Commands),
             Backdrop::Settings => Message::SettingsToggled,
+            Backdrop::Stats => Message::StatsToggled,
             Backdrop::ColumnEditor => {
                 // B9 的打开守卫要求「当前页有列块」：夹具照生产口径造一块
                 app.cur_handle.borrow_mut().block_sel = Some(BlockSel {

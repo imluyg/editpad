@@ -88,6 +88,10 @@ impl Editpad {
         if self.eol_menu_tab.is_some_and(|id| !alive.contains(&id)) {
             self.close_eol_menu();
         }
+        // ⑥ 文档统计卡片：读数是所属页的正文 ⇒ 那一页被移除就收起
+        if self.stats_tab.is_some_and(|id| !alive.contains(&id)) {
+            self.close_stats();
+        }
     }
 
     /// 真的移除了页 ⇒ 标签条上那三份**按裸下标找页**的瞬态一律作废：悬停染色、

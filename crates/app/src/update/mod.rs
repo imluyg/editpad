@@ -339,6 +339,8 @@ impl Editpad {
         // 这两个裸 bool 因为「没有 id 可对」而被整族漏掉——现在它们带上了所属页。
         self.close_encoding_menu();
         self.close_eol_menu();
+        // P398：统计卡片读的是旧页的正文，换页即作废（与列编辑器同一条腿）
+        self.close_stats();
         self.cancel_find_scan();
         // 命中表是**每文档**的窗口级数据（P213 的作废理由），切页后空表
         // 不等于"新文档没命中"。查找栏还开着且有查询 ⇒ 在新页上补扫一次；
@@ -644,6 +646,38 @@ impl Editpad {
         self.focus_editor();
     }
 
+    /// P398：关闭文档统计卡片的唯一出口。
+    ///
+    /// 卡片没有输入框、不接管键盘焦点，所以只清三份账（可见性、快照、所属页）。
+    /// 与 [`Self::close_column_editor`] 一样是幂等的：`enter_busy` 对
+    /// `Backdrop::ALL` 无条件各调一次，本来不在场就得什么都不做。
+    pub(crate) fn close_stats(&mut self) {
+        self.stats_snapshot = None;
+        self.stats_tab = None;
+        self.stats_visible = false;
+    }
+
+    /// P398：按当前活动页现算一份统计读数——只在卡片打开那一刻调用。
+    ///
+    /// 整份文档统计是 O(n)，绝不放进每帧的 `view()`：卡片打开期间是模态的，
+    /// 正文改不了，这份读数到关卡片为止都成立。
+    pub(crate) fn compute_stats_snapshot(&self) -> StatsSnapshot {
+        let ed = self.cur_handle.borrow();
+        let doc_stats = editpad_core::TextStats::of_document(&ed.doc);
+        let selection = ed.selection_offsets().filter(|(s, e)| s < e).map(|(s, e)| {
+            let stats = editpad_core::TextStats::of_document_range(&ed.doc, s, e);
+            // 选中行数按"触及行"计：末字符落在哪一行就算到哪一行
+            //（e 是开区间，减一才是选区最后一个字符）。
+            let first = ed.doc.char_to_line(s);
+            let last = ed.doc.char_to_line(e.saturating_sub(1));
+            (stats, last.saturating_sub(first) + 1)
+        });
+        StatsSnapshot {
+            doc: doc_stats,
+            selection,
+        }
+    }
+
     /// 正文右键菜单的**唯一**关闭出口（与 [`Self::close_column_editor`] 同款）：
     /// 收起浮层的同时作废「它属于哪一页」那份记账。改前五处各自手写
     /// `editor_context_menu = false`，记账这种东西一手写就会漏一手写。
@@ -708,6 +742,7 @@ impl Editpad {
             | Message::HlPaved(..)
             | Message::CaretTick
             | Message::PreviewToggled
+            | Message::StatsToggled
             | Message::CursorMoved(..)
             | Message::EditorBodyPressed
             // P308：正文右键菜单（开关 + 菜单项转交，转交后仍回本函数分发）
@@ -1025,6 +1060,9 @@ impl Editpad {
         // 录键态，必须连带作废「等一个组合键」
         had |= self.settings_visible || self.hotkey_capture.is_some();
         self.close_settings_dialog();
+        // P398：文档统计卡片同吃 Esc（与其它模态同一条收起出口）
+        had |= self.stats_visible;
+        self.close_stats();
         // Esc 同时视作放弃关窗确认
         had |= std::mem::take(&mut self.confirm_visible);
         had |= std::mem::take(&mut self.pending_close);

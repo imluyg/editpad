@@ -289,6 +289,20 @@ impl Document {
         self.rope.chunks()
     }
 
+    /// 按**字符区间**零拷贝迭代底层存储块（P398：选区统计）。
+    ///
+    /// 与 [`Self::chunks`] 同源，只是先按字符下标换成字节下标再切一片——
+    /// 选区跨 50 MB 时不必先物化一份 String。越界与倒序在这里夹紧（ropey 的
+    /// slice 越界会 panic），调用方不必各写一份钳制。
+    pub fn chunks_in_chars(&self, start: usize, end: usize) -> impl Iterator<Item = &str> + '_ {
+        let len = self.rope.len_chars();
+        let start = start.min(len);
+        let end = end.min(len).max(start);
+        let sb = self.rope.char_to_byte(start);
+        let eb = self.rope.char_to_byte(end);
+        self.rope.byte_slice(sb..eb).chunks()
+    }
+
     /// 取第 `line` 行（0 起）的文本——将来虚拟化渲染按行取数的雏形：
     /// 只碰可见行，成本与全文大小无关。
     ///

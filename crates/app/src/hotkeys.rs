@@ -527,6 +527,24 @@ pub(crate) const HOTKEY_ACTIONS: &[HotkeyAction] = &[
         default_combos: &["F7"],
         desc: HkToolSha256,
     },
+    // P398：全角/半角互转（无默认键：F 家族与 Ctrl+Shift 字母都已排满；
+    // 从命令面板/编辑菜单进来，想要键的用户在设置 → 快捷键里自行赋一个）
+    HotkeyAction {
+        id: "tool_to_halfwidth",
+        default_combos: &[],
+        desc: HkToHalfwidth,
+    },
+    HotkeyAction {
+        id: "tool_to_fullwidth",
+        default_combos: &[],
+        desc: HkToFullwidth,
+    },
+    // P398：文档统计（只读卡片，无默认键）
+    HotkeyAction {
+        id: "doc_stats",
+        default_combos: &[],
+        desc: HkDocStats,
+    },
     // P129：命令面板 / 快速标签切换。Ctrl+Shift+P（主流编辑器同款）已被
     // spaces_to_tabs_leading 占用、26 个 Ctrl+Shift 字母全部用尽，命令
     // 面板取空闲的 Ctrl+E；Ctrl+P 为 同类编辑器/浏览器通用快速切换键位。
@@ -886,6 +904,9 @@ pub(crate) fn dispatch_action(id: &str, mods: keyboard::Modifiers) -> Option<Mes
         "tool_url_decode" => edit(EditOp::ApplyTool(ToolKind::ToolUrlDecode)),
         "tool_md5" => edit(EditOp::ApplyTool(ToolKind::ToolMd5)),
         "tool_sha256" => edit(EditOp::ApplyTool(ToolKind::ToolSha256)),
+        "tool_to_halfwidth" => edit(EditOp::ConvertWidth(editpad_core::toolkit::Width::Half)),
+        "tool_to_fullwidth" => edit(EditOp::ConvertWidth(editpad_core::toolkit::Width::Full)),
+        "doc_stats" => Some(Message::StatsToggled),
         // P129：命令面板 / 快速标签切换
         "command_palette" => Some(Message::PaletteToggled(crate::state::PaletteMode::Commands)),
         "quick_switch_tab" => Some(Message::PaletteToggled(crate::state::PaletteMode::Tabs)),
