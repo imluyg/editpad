@@ -1204,6 +1204,30 @@ impl Editpad {
         })
     }
 
+    /// 打开管线落到「这一页本来就开着、也不重载」时，把这一击带的一次性
+    /// 跳转意图就地兑现（`Ctrl+点击` 跳行 / FIF 选中命中）。
+    ///
+    /// 按**路径身份键**认领（与 `tab_already_open` 同一把尺）：意图里存的可能
+    /// 是另一种写法。不匹配的意图原样留着——它属于另一次还没落地的打开。
+    fn consume_pending_goto_for(&mut self, idx: usize) {
+        let Some(tab_path) = self.tabs.get(idx).and_then(|t| t.path.clone()) else {
+            return;
+        };
+        let key = editpad_core::normalized_path_key(&tab_path);
+        if let Some((_, line)) = self
+            .pending_link_goto
+            .take_if(|(p, _)| editpad_core::normalized_path_key(p) == key)
+        {
+            self.cur_handle.borrow_mut().jump_to_line(line as usize);
+        }
+        if let Some((_, line, col, len)) = self
+            .pending_fif_goto
+            .take_if(|(p, ..)| editpad_core::normalized_path_key(p) == key)
+        {
+            self.cur_handle.borrow_mut().select_span(line, col, len);
+        }
+    }
+
     pub(super) fn request_open(&mut self, path: PathBuf) -> Task<Message> {
         // 同一路径已在某页（含在途装载）：切过去，绝不再叠一份。
         // 这条判断排在 busy 之前——切页不是 IO，装载中重复打开也该落到在途页。
@@ -1224,6 +1248,11 @@ impl Editpad {
             if stale {
                 return self.start_loading(path, idx);
             }
+            // 已打开且不重载：这一击带的一次性跳转意图就地兑现。
+            // 改前只挂意图、等 `Loaded` 来消费，可这条短路根本不装载 ⇒
+            // `Ctrl+点击` 一个已开页文件时既不跳行，行号还挂在场上，等下一次
+            // 同路径装载才兑现（P215 那一族：短路/拒绝出口要兑现或作废意图）。
+            self.consume_pending_goto_for(idx);
             self.set_status(self.t(editpad_core::Key::StAlreadyOpen).to_owned());
             return Task::none();
         }

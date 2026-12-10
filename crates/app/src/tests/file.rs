@@ -3152,6 +3152,86 @@ fn link_clicked_url_reports_and_keeps_tabs() {
     );
 }
 
+/// 链接目标**已经开着**时，Ctrl+点击也该当场跳到那一行。
+///
+/// 改前：`LinkClicked` 先挂 `pending_link_goto` 再 `request_open`，而
+/// `request_open` 认出「已打开且磁盘未变」只切页、不装载 ⇒ `Loaded` 那条
+/// 一次性消费永远不会来：这次点击没有跳转，行号还挂在场上，等下一次同路径
+/// 装载才兑现（P215 那一族：短路出口没有兑现/作废一次性意图）。
+#[test]
+fn link_clicked_into_an_open_page_jumps_immediately() {
+    let dir = scratch_dir("p133-link-open");
+    fs_create_dir_all(&dir);
+    let a = dir.join("a.txt");
+    let b = dir.join("b.txt");
+    std::fs::write(&a, "source\n").unwrap();
+    std::fs::write(&b, "a\nb\nc\nd\n").unwrap();
+
+    let mut app = Editpad::default();
+    dispatch(&mut app, Message::FileDropped(a.clone()));
+    let seq = app.job_seq;
+    dispatch(
+        &mut app,
+        Message::Loaded(
+            seq,
+            Ok((
+                editpad_core::Document::from_str("source\n"),
+                String::new(),
+                "UTF-8".to_owned(),
+            )),
+        ),
+    );
+    let tab_a = app.tab().id;
+    dispatch(&mut app, Message::FileDropped(b.clone()));
+    let seq = app.job_seq;
+    dispatch(
+        &mut app,
+        Message::Loaded(
+            seq,
+            Ok((
+                editpad_core::Document::from_str("a\nb\nc\nd\n"),
+                String::new(),
+                "UTF-8".to_owned(),
+            )),
+        ),
+    );
+    let tab_b = app.tab().id;
+    assert_ne!(tab_a, tab_b, "夹具：两页都在");
+    // 回到 a 页，从那里点向 b
+    dispatch(&mut app, Message::SwitchTab(0));
+    assert_eq!(app.tab().id, tab_a, "夹具：当前在 a 页");
+
+    // 链接目标用另一种**大小写**写法（Windows 上同一文件的常见写法）：
+    // 认领必须走路径身份键，与 `tab_already_open` 同一把尺——逐字比较认不出来。
+    #[cfg(windows)]
+    let spelled = PathBuf::from(b.to_string_lossy().to_uppercase());
+    #[cfg(not(windows))]
+    let spelled = b.clone();
+    #[cfg(windows)]
+    assert_ne!(spelled, b, "夹具：写法确实不同");
+    assert!(spelled.exists(), "夹具：大小写变体指向真实存在的文件");
+    dispatch(
+        &mut app,
+        Message::LinkClicked(crate::editor::LinkTarget::File {
+            path: spelled,
+            line: Some(3),
+        }),
+    );
+    assert_eq!(app.tab().id, tab_b, "应切到已打开的目标页");
+    assert_eq!(
+        app.cur_handle.borrow().cursor.line,
+        2,
+        "应跳到第 3 行（1 起）；改前这一击什么都不做"
+    );
+    assert!(
+        app.pending_link_goto.is_none(),
+        "已开页必须当场兑现，不许把意图留在场上，实际 {:?}",
+        app.pending_link_goto
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn link_clicked_file_opens_then_jumps_to_line() {
     let path = scratch_dir("p133-link").join("target.txt");
