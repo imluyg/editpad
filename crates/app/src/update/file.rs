@@ -157,6 +157,11 @@ impl Editpad {
                 // issue #8：只读窗口在每次装载时重新施加默认值——先取出，
                 // 避免下面 `tab` 的可变借用期间还要读 `self.launch`。
                 let launch_read_only = self.launch.read_only;
+                // 这次结算会不会把页锁上（磁盘只读属性 / `--read-only` 窗口）。
+                // 只读页不接受**应用替用户**改内容，故 `.LOG` 自动时间戳要据此跳过；
+                // 同一份判据下面还要用来置 `read_only`，只读一次元数据。
+                let disk_read_only = crate::file_is_read_only(&job.path);
+                let will_be_read_only = launch_read_only || disk_read_only;
                 match (result, target) {
                     (Ok((doc, sample, encoding)), Some(target)) => {
                         // P22：语言解析下沉 core——扩展名别名层 + 无扩展名
@@ -192,7 +197,11 @@ impl Editpad {
                                 // 首行恰为 .LOG 的文件在文末追加当前日期时间。
                                 // 文本照常置脏（默认不自动写盘，落盘仍由用户
                                 // 决定）；会话恢复路径不追加（防快照滚雪球）。
-                                if ed.first_line_is_log_marker() {
+                                // 只读页（磁盘属性或 `--read-only` 窗口）也不追加：
+                                // 那是应用主动改内容，与只读锁的承诺冲突，且改完
+                                // 必然置脏、Ctrl+S 又被同一把锁拒收——用户会看到
+                                // 一份自己没动过、却标着未保存又存不下去的文档。
+                                if !will_be_read_only && ed.first_line_is_log_marker() {
                                     let last = ed.doc.line_count() - 1;
                                     let tlen = ed.doc.text_len();
                                     let ends_nl = tlen > 0
@@ -263,7 +272,7 @@ impl Editpad {
                         // 明确表过的态，装载不该替他解开。
                         // issue #8 的例外：`--read-only` 窗口每次装载都重新上锁
                         // （见 R-26）；这里先按磁盘属性判，再让窗口默认值覆盖。
-                        if crate::file_is_read_only(&job.path) {
+                        if disk_read_only {
                             tab.editor.borrow_mut().read_only = true;
                             if target == self.active_tab && !is_restore {
                                 read_only_notice = Some(editpad_core::Key::StReadOnlyFromDisk);

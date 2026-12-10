@@ -2682,6 +2682,81 @@ fn non_log_file_open_is_untouched() {
     );
 }
 
+/// 只读页打开 `.LOG` 不许替用户记一笔：自动时间戳是**应用主动改内容**，
+/// 而只读锁承诺「改内容动作一律拒收」。改前它会追加并置脏 ⇒ 用户看到一份
+/// 自己没动过、却标着未保存、按 Ctrl+S 又被同一把锁拒收的文档。
+///
+/// 两格分别守 `will_be_read_only` 的两个来源：窗口级 `--read-only` 与磁盘
+/// 只读属性（任一被摘掉，对应那格就红）。
+#[test]
+fn read_only_log_file_open_does_not_append_a_timestamp() {
+    // ① 窗口级只读
+    let mut app = Editpad::default();
+    app.launch.read_only = true;
+    dispatch(
+        &mut app,
+        Message::FileDropped(PathBuf::from("C:/log/view.LOG")),
+    );
+    let seq = app.job_seq;
+    dispatch(
+        &mut app,
+        Message::Loaded(
+            seq,
+            Ok((
+                editpad_core::Document::from_str(".LOG\nentry"),
+                String::new(),
+                "UTF-8".to_owned(),
+            )),
+        ),
+    );
+    assert_eq!(
+        app.cur_handle.borrow().doc.to_text(),
+        ".LOG\nentry",
+        "只读窗口不许追加时间戳"
+    );
+    assert!(!app.tab().dirty, "没改内容就不该置脏");
+    assert!(app.cur_handle.borrow().read_only, "夹具自证：页确实锁着");
+
+    // ② 磁盘只读属性
+    let dir = scratch_dir("log-readonly-disk");
+    fs_create_dir_all(&dir);
+    let path = dir.join("disk.LOG");
+    std::fs::write(&path, ".LOG\nentry").unwrap();
+    let mut perms = std::fs::metadata(&path).unwrap().permissions();
+    perms.set_readonly(true);
+    std::fs::set_permissions(&path, perms).unwrap();
+
+    let mut app = Editpad::default();
+    dispatch(&mut app, Message::FileDropped(path.clone()));
+    let seq = app.job_seq;
+    dispatch(
+        &mut app,
+        Message::Loaded(
+            seq,
+            Ok((
+                editpad_core::Document::from_str(".LOG\nentry"),
+                String::new(),
+                "UTF-8".to_owned(),
+            )),
+        ),
+    );
+    assert_eq!(
+        app.cur_handle.borrow().doc.to_text(),
+        ".LOG\nentry",
+        "磁盘只读文件不许追加时间戳"
+    );
+    assert!(
+        app.cur_handle.borrow().read_only,
+        "夹具自证：磁盘只读属性应接进页的只读闸"
+    );
+
+    // 收尾：只读文件照样能删（本工具链在 Windows 上走 POSIX 删除语义；
+    // Unix 侧只要目录可写也一样），不必先摘属性——`set_readonly(false)`
+    // 在 Unix 上会把文件放开成人人可写，clippy 也为此报警。
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // ---------- P130：文件监视（tail 跟随） ----------
 
 /// P377（池 ⑩ 的加载链那一半）：加载失败的文案按**界面语言**取文。
