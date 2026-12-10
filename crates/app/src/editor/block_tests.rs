@@ -427,6 +427,62 @@ fn cjk_punctuation_whole_document_is_idempotent_and_spares_code_like_text() {
     assert_eq!(c.doc.to_text(), "今天,很好.\nfile.txt 1,000");
 }
 
+// ---------- 第 401 轮：按分隔符对齐 ----------
+
+#[test]
+fn align_columns_is_selection_scoped_and_undoable() {
+    let mut c = core_with("a=1\nlonger=2\nnot touched\n");
+    // 选区 = 前两行（第 2 行第 8 列为止）
+    c.anchor = Some(CursorPos { line: 0, col: 0 });
+    c.cursor = CursorPos { line: 1, col: 8 };
+    assert!(c.align_columns().is_ok());
+    assert_eq!(
+        c.doc.to_text(),
+        "a      = 1\nlonger = 2\nnot touched\n",
+        "只对齐选区内那两行，第三行一字不动"
+    );
+    // 有选区 ⇒ 结果整体重新选中：起点不动、终点按新文本长度重算
+    assert_eq!(c.anchor, Some(CursorPos { line: 0, col: 0 }));
+    assert_eq!(c.cursor, CursorPos { line: 1, col: 10 });
+    assert!(c.undo());
+    assert_eq!(c.doc.to_text(), "a=1\nlonger=2\nnot touched\n");
+}
+
+#[test]
+fn align_columns_whole_document_keeps_the_caret_line() {
+    let mut c = core_with("|a|bb|\n|---|---|\n|ccc|d|\n");
+    c.cursor = CursorPos { line: 2, col: 1 };
+    assert!(c.align_columns().is_ok());
+    assert_eq!(
+        c.doc.to_text(),
+        "| a   | bb  |\n| --- | --- |\n| ccc | d   |\n"
+    );
+    assert_eq!(c.cursor.line, 2, "无选区时光标留在原来那一行");
+    assert!(c.undo());
+    assert_eq!(c.doc.to_text(), "|a|bb|\n|---|---|\n|ccc|d|\n");
+}
+
+#[test]
+fn align_columns_silently_skips_and_never_snapshots() {
+    // 没有分隔符：不动、不产快照
+    let mut c = core_with("散文一行\n散文两行");
+    let depth = c.undo_stack.len();
+    assert_eq!(
+        c.align_columns(),
+        Err(editpad_core::align::AlignSkip::NoDelimiter)
+    );
+    assert_eq!(c.doc.to_text(), "散文一行\n散文两行");
+    assert_eq!(c.undo_stack.len(), depth, "没动就不该有快照");
+    // 已经对齐：同样不动、不产快照（否则每次点都堆一层没用的撤销）
+    let mut c2 = core_with("a  = 1\nbb = 2\n");
+    let depth2 = c2.undo_stack.len();
+    assert_eq!(
+        c2.align_columns(),
+        Err(editpad_core::align::AlignSkip::AlreadyAligned)
+    );
+    assert_eq!(c2.undo_stack.len(), depth2);
+}
+
 #[test]
 fn trim_modes_strip_unicode_whitespace_on_whole_document() {
     // 全角空格 U+3000 / NBSP / Tab 都属 Unicode White_Space 口径

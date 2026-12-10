@@ -318,28 +318,58 @@ impl EditorCore {
         self.transform_region(editpad_core::cjk::normalize_cjk_punctuation)
     }
 
+    /// 第 401 轮：按分隔符对齐（见 core 的 align 模块）。
+    ///
+    /// 有选区只作用选区、无选区作用整份。对齐只增删行内的空格：行数不变，
+    /// 行界逐字节保留。没找到分隔符或结果与原文相同时**不动、不产快照**，
+    /// 由调用方按 AlignSkip 给状态栏回声。
+    pub fn align_columns(&mut self) -> Result<(), editpad_core::align::AlignSkip> {
+        let Some((start, end)) = self.transformable_region() else {
+            return Err(editpad_core::align::AlignSkip::NoDelimiter);
+        };
+        let src = self.doc.slice_text(start, end);
+        let out = editpad_core::align::align_block(&src)?;
+        self.replace_region(start, end, &out);
+        Ok(())
+    }
+
     /// 选区或整份的纯文本改写（P399 的中文排版两件共用）。
     ///
     /// 两个变换都会改变长度（补空格、标点变宽字形），所以有选区时把终点按
     /// 新文本重算（与 convert_case 一致）；内容没变则 no-op、不产快照。
     fn transform_region(&mut self, f: fn(&str) -> String) -> bool {
-        let (start, end) = match self.selection_offsets() {
-            Some((s, e)) if s < e => (s, e),
-            _ => (0, self.doc.text_len()),
-        };
-        if start >= end {
+        let Some((start, end)) = self.transformable_region() else {
             return false;
-        }
+        };
         let src = self.doc.slice_text(start, end);
         let out = f(&src);
         if out == src {
             return false;
         }
+        self.replace_region(start, end, &out);
+        true
+    }
+
+    /// 纯文本改写的作用区间：有选区＝选区，无选区＝整份（空文档＝None）。
+    fn transformable_region(&self) -> Option<(usize, usize)> {
+        match self.selection_offsets() {
+            Some((s, e)) if s < e => Some((s, e)),
+            _ if self.doc.text_len() > 0 => Some((0, self.doc.text_len())),
+            _ => None,
+        }
+    }
+
+    /// 把 [start, end) 换成 out 的唯一落点（transform 家族共用）：快照、重铺高亮、
+    /// 列高水位失效、选区/光标归位、可见区收敛。
+    ///
+    /// 有选区时把范围整体重新选中（终点按新文本长度重算，与 convert_case 一致）；
+    /// 无选区时保留光标行、列按该行显示长度钳住。
+    fn replace_region(&mut self, start: usize, end: usize, out: &str) {
         let had_selection = self.has_selection();
         let keep = self.cursor;
         self.snapshot();
         self.doc.remove_range(start, end);
-        self.doc.insert(start, &out);
+        self.doc.insert(start, out);
         self.invalidate_highlight_from(start);
         // 长度可能变（补空格是加长、标点同宽）：列高水位交惰性收敛（P45 口径）
         self.max_cols_stale = true;
@@ -359,7 +389,6 @@ impl EditorCore {
             };
         }
         self.ensure_visible();
-        true
     }
 
     /// 去除行首/行尾空白：有选区只清触及行，无选区清全文档。返回是否改动。

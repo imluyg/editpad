@@ -200,6 +200,8 @@ pub(crate) use view_tree::ViewTree;
 // P449（路线图 B11）：打字自动补齐括号——默认关／光标落在中间／只越过自己补的那一个／
 // 整对删不碰手打的／打字不碎组／跳转历史不受牵连／非按键生产者原样
 mod auto_pair;
+// 第 401 轮：按分隔符对齐（编辑菜单 + 命令面板；状态栏回声与只读闸）
+mod align;
 mod bookmarks_panel;
 mod chrome;
 // P319：会话内剪贴板历史（记账／取用／面板预览）

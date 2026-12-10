@@ -222,6 +222,7 @@ key_table! {
     { MenuToFullwidth => "转为全角", "Convert to Full-width" },
     { MenuCjkSpacing => "中英文之间加空格", "Add Spaces Between CJK and Latin" },
     { MenuCjkPunctuation => "半角标点转全角（中文后）", "Half-width Punctuation to Full-width (after CJK)" },
+    { MenuAlignColumns => "按分隔符对齐", "Align by Delimiter" },
     { MenuDocStats => "文档统计…", "Document Statistics…" },
     { MenuZoomIn => "放大", "Zoom In" },
     // P313：键盘字号缩放三条（热键注册表说明列 + 命令面板标题）
@@ -510,6 +511,10 @@ key_table! {
     { StHitsAlreadyMarked => "命中行已在书签里", "The hit lines are already bookmarked" },
     { StHitsCopiedPrefix => "已复制命中行，共", "Hit lines copied, total" },
     { StNoFindHits => "当前没有查找命中（先按 Ctrl+F 搜一次）", "No current find hits (search with Ctrl+F first)" },
+    // 第 401 轮：按分隔符对齐的两种「没动」回声。成功那一侧不出声——正文自己说话，
+    // 而且 apply_edit 的 changed 分支会清空普通提示（同其他编辑动作）。
+    { StAlignNoDelimiter => "没找到可对齐的分隔符（竖线、等号或冒号，且至少两行）", "No alignable delimiter found (pipe, equals or colon, in at least two lines)" },
+    { StAlignAlready => "已经是对齐的形状，没有改动", "Already aligned; nothing changed" },
     { StFullscreenOn => "已进入全屏（F11 退出；全屏期间不记忆窗口几何）", "Entered full screen (F11 to exit; window geometry is not remembered while full screen)" },
     { StFullscreenOff => "已退出全屏", "Exited full screen" },
     { StAlwaysOnTopOn => "窗口已置顶（F9 取消）", "Window pinned on top (F9 to cancel)" },
@@ -783,6 +788,7 @@ key_table! {
     { HkDocStats => "文档统计（行数／字符／汉字／单词／段落）", "Document statistics (lines, characters, Han characters, words, paragraphs)" },
     { HkCjkSpacing => "中英文之间加空格（选区或全文；幂等，标点与换行两侧不动）", "Add spaces between CJK and Latin (selection or whole file; idempotent, punctuation and line breaks untouched)" },
     { HkCjkPunct => "半角标点转全角（只转左侧紧邻中文的 , . ? ! : ;）", "Convert half-width punctuation to full-width (only , . ? ! : ; whose left neighbour is CJK)" },
+    { HkAlignColumns => "按分隔符对齐（竖线/等号/冒号自动识别；选区或全文）", "Align columns by delimiter (auto-detects pipe, equals or colon; selection or whole file)" },
     { HkCommandPalette => "命令面板（模糊搜全部命令）", "Command palette (fuzzy-search every command)" },
     { HkQuickSwitchTab => "快速切换标签页（模糊跳转）", "Quick tab switcher (fuzzy jump)" },
     { HkToggleMonitorFile => "切换当前页文件监视（tail 跟随）", "Toggle file monitoring for the current tab (tail follow)" },

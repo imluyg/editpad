@@ -2721,6 +2721,9 @@ fn edit_op_mutates_classification_is_failsafe() {
         &EditOp::MarkHitLinesAsBookmarks
     ));
     assert!(!crate::update::edit_op_mutates(&EditOp::CopyHitLines));
+    // 第 401 轮：对齐会重排正文里的空白 ⇒ 属"可变"那一侧（只读页要拒收）。
+    // fail-safe 默认也会拦，这一格是**显式登记**：哪天白名单反着写，它当场红。
+    assert!(crate::update::edit_op_mutates(&EditOp::AlignColumns));
 }
 
 #[test]

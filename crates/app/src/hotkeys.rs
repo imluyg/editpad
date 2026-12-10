@@ -556,6 +556,13 @@ pub(crate) const HOTKEY_ACTIONS: &[HotkeyAction] = &[
         default_combos: &[],
         desc: HkCjkPunct,
     },
+    // 第 401 轮：按分隔符对齐（竖线/等号/冒号自动识别）。同样无默认键——
+    // 它是「选中一块表格再整理」的显式动作，不该占一个日常键位。
+    HotkeyAction {
+        id: "tool_align_columns",
+        default_combos: &[],
+        desc: HkAlignColumns,
+    },
     // P129：命令面板 / 快速标签切换。Ctrl+Shift+P（主流编辑器同款）已被
     // spaces_to_tabs_leading 占用、26 个 Ctrl+Shift 字母全部用尽，命令
     // 面板取空闲的 Ctrl+E；Ctrl+P 为 同类编辑器/浏览器通用快速切换键位。
@@ -920,6 +927,7 @@ pub(crate) fn dispatch_action(id: &str, mods: keyboard::Modifiers) -> Option<Mes
         "doc_stats" => Some(Message::StatsToggled),
         "tool_cjk_spacing" => edit(EditOp::SpaceCjkLatin),
         "tool_cjk_punct" => edit(EditOp::NormalizeCjkPunctuation),
+        "tool_align_columns" => edit(EditOp::AlignColumns),
         // P129：命令面板 / 快速标签切换
         "command_palette" => Some(Message::PaletteToggled(crate::state::PaletteMode::Commands)),
         "quick_switch_tab" => Some(Message::PaletteToggled(crate::state::PaletteMode::Tabs)),

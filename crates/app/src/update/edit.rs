@@ -1022,6 +1022,20 @@ impl Editpad {
             E::ConvertWidth(dir) => editor.convert_width(dir),
             E::SpaceCjkLatin => editor.space_cjk_latin(),
             E::NormalizeCjkPunctuation => editor.normalize_cjk_punctuation(),
+            // 第 401 轮：按分隔符对齐。成功那一侧静默（正文自己说话，且 changed
+            // 分支会清普通提示）；两种「没动」各给一句回声，否则用户分不清
+            // 「没找到分隔符」和「本来就对齐」。
+            E::AlignColumns => match editor.align_columns() {
+                Ok(()) => true,
+                Err(editpad_core::align::AlignSkip::NoDelimiter) => {
+                    hint = Some(self.t(editpad_core::Key::StAlignNoDelimiter).to_owned());
+                    false
+                }
+                Err(editpad_core::align::AlignSkip::AlreadyAligned) => {
+                    hint = Some(self.t(editpad_core::Key::StAlignAlready).to_owned());
+                    false
+                }
+            },
             E::TrimLines(mode) => editor.trim_touched_lines(mode),
             // ---------- 行排序与去重（第 59 轮） ----------
             E::SortLines(order) => editor.sort_lines(order),

@@ -475,6 +475,11 @@ impl Editpad {
                     .push(item(
                         item_label(lang, editpad_core::Key::MenuCjkPunctuation, false, None),
                         interactive.then_some(Message::Edit(EditOp::NormalizeCjkPunctuation)),
+                    ))
+                    // 第 401 轮：按分隔符对齐（表格 / 键值对的列对齐）
+                    .push(item(
+                        item_label(lang, editpad_core::Key::MenuAlignColumns, false, None),
+                        interactive.then_some(Message::Edit(EditOp::AlignColumns)),
                     ));
             }
             // ---------- 查看 ----------

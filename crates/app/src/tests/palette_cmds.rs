@@ -56,6 +56,8 @@ fn unassigned_actions_are_visible_in_the_palette() {
         // P399：中文排版两件（同样无默认键）
         "tool_cjk_spacing",
         "tool_cjk_punct",
+        // 第 401 轮：按分隔符对齐（同样无默认键）
+        "tool_align_columns",
     ] {
         assert!(ids.contains(&id), "{id} 应出现在命令面板里");
     }

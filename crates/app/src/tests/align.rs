@@ -1,0 +1,104 @@
+//! 第 401 轮：按分隔符对齐的应用层接线。
+//!
+//! 判据本身在 core（最左优先、运算符两侧不切、CJK 双宽、空行分组）与
+//! editor（选区作用域、撤销）两层逐格钉过；这里钉的是**走产品入口**的那几格：
+//! 编辑消息真的落到正文、跳过时状态栏说得出理由且不留快照、只读页拒收。
+
+use super::*;
+
+fn app_with(text: &str) -> Editpad {
+    let mut app = Editpad::default();
+    dispatch(&mut app, Message::Edit(EditOp::InsertText(text.to_owned())));
+    app
+}
+
+#[test]
+fn align_columns_rewrites_the_page_and_undo_restores_it() {
+    let mut app = app_with("a=1\nlonger=22\n");
+    dispatch(&mut app, Message::Edit(EditOp::AlignColumns));
+    assert_eq!(
+        app.cur_handle.borrow().doc.to_text(),
+        "a      = 1\nlonger = 22\n",
+        "等号要落到同一列"
+    );
+    assert!(app.tab().dirty, "改动正文就要置脏");
+    dispatch(&mut app, Message::Edit(EditOp::Undo));
+    assert_eq!(
+        app.cur_handle.borrow().doc.to_text(),
+        "a=1\nlonger=22\n",
+        "一步撤销逐字节回来"
+    );
+}
+
+/// 同一份文档里并排的表格与键值对：一次命令两组各自识别分隔符，都整理好。
+/// （改前只认整篇一个分隔符，等号那组被静默跳过——真机自测抓到的第一版行为。）
+#[test]
+fn one_message_aligns_each_blank_line_group_with_its_own_delimiter() {
+    let mut app = app_with("|a|bb|\n|---|---|\n|ccc|d|\n\na=1\nlonger=22\n");
+    dispatch(&mut app, Message::Edit(EditOp::AlignColumns));
+    assert_eq!(
+        app.cur_handle.borrow().doc.to_text(),
+        "| a   | bb  |\n| --- | --- |\n| ccc | d   |\n\na      = 1\nlonger = 22\n",
+        "表格按竖线、键值对按等号，各成一组"
+    );
+}
+
+#[test]
+fn skipping_alignment_says_why_and_leaves_no_snapshot() {
+    // 没有分隔符：一句回声 + 零快照
+    let mut app = app_with("散文\n没有分隔符\n");
+    let depth = app.cur_handle.borrow().undo_stack.len();
+    dispatch(&mut app, Message::Edit(EditOp::AlignColumns));
+    assert!(
+        app.status.contains("分隔符"),
+        "要说清「没找到分隔符」，实得 {:?}",
+        app.status
+    );
+    assert_eq!(
+        app.cur_handle.borrow().undo_stack.len(),
+        depth,
+        "没动正文就不该产快照"
+    );
+    // 已经对齐：另一句话 + 同样零快照
+    let mut app2 = app_with("a  = 1\nbb = 2\n");
+    let depth2 = app2.cur_handle.borrow().undo_stack.len();
+    dispatch(&mut app2, Message::Edit(EditOp::AlignColumns));
+    assert!(
+        app2.status.contains("已经"),
+        "要说清「已经是这个形状」，实得 {:?}",
+        app2.status
+    );
+    assert_eq!(app2.cur_handle.borrow().undo_stack.len(), depth2);
+}
+
+#[test]
+fn read_only_pages_reject_alignment_without_touching_anything() {
+    let mut app = app_with("a=1\nbb=2\n");
+    dispatch(&mut app, Message::ToggleReadOnly);
+    assert!(app.cur_handle.borrow().read_only, "前提：页已上锁");
+    let depth = app.cur_handle.borrow().undo_stack.len();
+    dispatch(&mut app, Message::Edit(EditOp::AlignColumns));
+    assert_eq!(
+        app.cur_handle.borrow().doc.to_text(),
+        "a=1\nbb=2\n",
+        "只读总闸先拒收，正文一字不动"
+    );
+    assert_eq!(app.cur_handle.borrow().undo_stack.len(), depth);
+    assert!(
+        app.status.contains("只读"),
+        "被只读拦下要出声，实得 {:?}",
+        app.status
+    );
+}
+
+#[test]
+fn alignment_is_reachable_from_the_command_palette() {
+    let app = Editpad::default();
+    let entries = app.palette_all_entries();
+    let row = entries
+        .iter()
+        .find(|e| e.command_id == Some("tool_align_columns"))
+        .expect("命令面板里要能找到「按分隔符对齐」");
+    assert_eq!(row.detail, "—", "无默认键 ⇒ 键位列给占位符");
+    assert!(!row.title.trim().is_empty());
+}
