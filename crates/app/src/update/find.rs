@@ -498,11 +498,14 @@ impl Editpad {
                 };
                 let (path, line, col, len) =
                     (fh.path.clone(), h.pos.line, h.pos.col, h.pos.len_chars);
-                if let Some(idx) = self
-                    .tabs
-                    .iter()
-                    .position(|t| t.path.as_deref() == Some(path.as_path()))
-                {
+                // 「这一页已经开着吗」必须与打开管线同一把尺
+                // （`tab_already_open`：大小写/分隔符/`.`·`..` 归一）。
+                // 改前这里逐字比路径串：以 `C:\doc\Notes.TXT` 打开的页，FIF 从
+                // 磁盘读回 `C:\doc\notes.txt`（磁盘上的真实大小写）时就认不出
+                // 是同一页 ⇒ 落到 `request_open`，而那边用 `normalized_path_key`
+                // 认出已打开、只切页不装载 ⇒ 点了命中既不跳转，还留下一份永不
+                // 兑现的 `pending_fif_goto`（脏页上磁盘也没变，于是什么都不发生）。
+                if let Some(idx) = self.tab_already_open(&path) {
                     if idx != self.active_tab {
                         self.set_active_tab(idx);
                     }

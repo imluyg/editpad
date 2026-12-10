@@ -1675,6 +1675,72 @@ fn fif_replace_all_caps_the_failed_path_list() {
     );
     assert!(applied.failed_paths[0].ends_with("0.txt"));
 }
+
+/// FIF 点命中时「这一页已经开着吗」必须与打开管线同一把尺（`tab_already_open`）。
+///
+/// 改前逐字比路径串：以 `C:\doc\Notes.TXT` 打开的页，FIF 从磁盘读回
+/// `C:\doc\notes.txt`（磁盘上的真实大小写）时认不出是同一页 ⇒ 落到
+/// `request_open`；那边用 `normalized_path_key` 认出已打开、只切页不装载
+/// ⇒ 点了命中既不跳转，还留下一份永不兑现的 `pending_fif_goto`。
+#[cfg(windows)]
+#[test]
+fn fif_goto_recognises_an_open_page_through_a_case_variant_path() {
+    let mut app = Editpad::default();
+    dispatch(
+        &mut app,
+        Message::FileDropped(PathBuf::from(r"C:\doc\Notes.TXT")),
+    );
+    let seq = app.job_seq;
+    dispatch(
+        &mut app,
+        Message::Loaded(
+            seq,
+            Ok((
+                editpad_core::Document::from_str("alpha\nbeta\ngamma"),
+                String::new(),
+                "UTF-8".to_owned(),
+            )),
+        ),
+    );
+    // 再改一笔＝脏页：`request_open` 认回已打开页时连静默重载都不会发生，
+    // 于是「什么都没发生」这半边最干净。
+    dispatch(&mut app, Message::Edit(EditOp::InsertText("x".into())));
+    assert!(app.tab().dirty, "夹具：页是脏的");
+    let covered_id = app.tab().id;
+    assert_eq!(
+        app.tab().path.as_deref(),
+        Some(Path::new(r"C:\doc\Notes.TXT")),
+        "夹具：页路径保留打开时的大小写写法"
+    );
+
+    app.fif_dir = Some(PathBuf::from(r"C:\doc"));
+    app.fif_results = vec![crate::find_scan::FileHits {
+        // 与页路径**只差大小写**＝同一文件在 Windows 上的两种写法
+        path: PathBuf::from(r"C:\doc\notes.txt"),
+        hits: vec![crate::find_scan::FileHit {
+            pos: editpad_core::MatchPos {
+                line: 1,
+                col: 0,
+                len_chars: 4,
+            },
+            excerpt: "beta".to_owned(),
+        }],
+    }];
+
+    dispatch(&mut app, Message::FifGoto(0, 0));
+    assert_eq!(app.tab().id, covered_id, "同一文件不许被当成未开页新开一份");
+    assert!(
+        app.pending_fif_goto.is_none(),
+        "已开页的跳转该当场兑现，不许留下待兑现意图，实际 {:?}",
+        app.pending_fif_goto
+    );
+    assert_eq!(
+        app.cur_handle.borrow().selection_display_len(),
+        Some(4),
+        "命中必须被选中（只切页不选中＝点了没反应）"
+    );
+}
+
 /// 状态机：「全部替换」必须先有预览；落盘期间 busy 挡住开页/编辑；
 /// 结算后预览被消费、摘要留在面板上，迟到/重复的回报不生效。
 #[test]
