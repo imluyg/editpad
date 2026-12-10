@@ -123,7 +123,7 @@ fn stats_card_is_laid_out_centered_and_disappears_when_closed() {
     let mut app = app_with("hello");
     dispatch(&mut app, Message::StatsToggled);
     let card = ViewTree::layout_default(&app)
-        .find(|b| (420.0..=460.0).contains(&b.width) && b.height > 80.0)
+        .find(|b| (500.0..=540.0).contains(&b.width) && b.height > 80.0)
         .expect("统计卡片应铺出来");
     assert!(
         (card.center_x() - 640.0).abs() < 2.0,
@@ -138,7 +138,7 @@ fn stats_card_is_laid_out_centered_and_disappears_when_closed() {
     dispatch(&mut app, Message::StatsToggled);
     assert!(
         ViewTree::layout_default(&app)
-            .find(|b| (420.0..=460.0).contains(&b.width) && b.height > 80.0)
+            .find(|b| (500.0..=540.0).contains(&b.width) && b.height > 80.0)
             .is_none(),
         "关掉之后卡片不许留在视图树上"
     );

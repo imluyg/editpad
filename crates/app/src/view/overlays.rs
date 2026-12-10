@@ -1142,11 +1142,17 @@ impl Editpad {
     pub(super) fn stats_overlay(&self) -> Element<'_, Message> {
         let uipx = editor::ui_font_px();
         let uifont = self.ui_font();
+        // 标签列宽按**英文最长的那条**留够（Characters (no whitespace) 实测约
+        // 195px）：190 时它会把数值挤到同一行黏在一起（真机实测踩到）。
+        // 数值列定宽右对齐，各行的小数点/末位才能对齐。
         let stat_row = |label: &str, value: usize| -> Element<'_, Message> {
             row![
-                text(label.to_owned()).size(uipx).font(uifont).width(190),
-                text(value.to_string()).size(uipx).font(uifont),
+                text(label.to_owned()).size(uipx).font(uifont).width(260),
+                container(text(value.to_string()).size(uipx).font(uifont))
+                    .width(90)
+                    .align_x(iced::alignment::Horizontal::Right),
             ]
+            .spacing(8)
             .align_y(Alignment::Center)
             .into()
         };
@@ -1229,7 +1235,7 @@ impl Editpad {
         let card = opaque(
             container(body)
                 .padding(14)
-                .width(440)
+                .width(520)
                 .style(popup_card_style),
         );
         mouse_area(
