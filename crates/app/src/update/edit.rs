@@ -764,22 +764,39 @@ impl Editpad {
         Ok(editor::sequence_lines(rows, start, step, d.base, width, d.hex_upper).join("\n"))
     }
 
+    /// 带文本框的整窗模态浮层在场吗——这类浮层开着时正文不接受任何改内容动作。
+    ///
+    /// 只列**会接管键盘的模态**：设置弹窗、列编辑器对话框、命令面板。三者开着时
+    /// 焦点归文本框，而文本框在框外点击时会静默失焦（上游 `text_input.rs:725`；
+    /// 面板那张结果列表还是 `scrollable`，点一下滚动区就够），之后的键会经热键表
+    /// 变成 `EditOp`。菜单类浮层不在此列（它们不是键盘输入目标，点击即执行/收起）。
+    ///
+    /// 新增一个「打开即把焦点交给文本框」的模态时，必须把它登记到这里——
+    /// `apply_edit` 的写入闸只问这一处。
+    pub(crate) fn modal_text_input_open(&self) -> bool {
+        self.settings_visible || self.column_editor_visible || self.palette_visible
+    }
+
     /// 执行一次按键编辑；返回是否真的改动了文本。
     pub(super) fn apply_edit(&mut self, op: EditOp) -> bool {
         // 加载进行中不接收编辑，避免打到即将被替换的旧文档上
         if self.active_load.is_some() {
             return false;
         }
-        // 设置弹窗是整窗模态：正文没有可编辑的理由（背板挡住一切鼠标落点），
-        // 任何改内容的动作一律拒收。判据与只读锁同一份 `edit_op_mutates`。
+        // 带文本框的整窗模态（设置弹窗／列编辑器对话框）在场时，正文没有可编辑
+        // 的理由（背板挡住一切鼠标落点），任何改内容的动作一律拒收。判据与只读锁
+        // 同一份 `edit_op_mutates`。
         //
-        // 这一闸兜的是**键到不了正文**那条不变量：弹窗开着时焦点在搜索框
+        // 这一闸兜的是**键到不了正文**那条不变量：模态开着时焦点在文本框
         // （开栏即接管），但上游 `text_input` 在任何一次落在框外的点击时都会
-        // 清掉 `is_focused`（`text_input.rs:725`）——点一下分类按钮，之后的
-        // 字符键就经 `Status::Ignored` → 热键表 → `EditOp::InsertText`；
-        // Ctrl+V/Ctrl+Z 这类则根本不经过按键路由。收在 `apply_edit` 这一处，
-        // 三条路一个判据。
-        if self.settings_visible && edit_op_mutates(&op) {
+        // 清掉 `is_focused`（`text_input.rs:725`）——点一下分类按钮或列编辑器的
+        // 模式/进制按钮，之后的字符键就经 `Status::Ignored` → 热键表 →
+        // `EditOp::InsertText`（列块态打字＝**逐行替换**）；Ctrl+V/Ctrl+Z 这类则
+        // 根本不经过按键路由。收在 `apply_edit` 这一处，三条路一个判据。
+        //
+        // ⚠️ 列编辑器的「确定」先关对话框再派发 `Edit`（见 `column_editor_confirm`），
+        // 所以不会撞上这道闸。
+        if self.modal_text_input_open() && edit_op_mutates(&op) {
             return false;
         }
         // P126：只读锁定总闸——改内容动作拒收（判定 fail-safe：未列入

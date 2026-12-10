@@ -552,6 +552,94 @@ fn column_editor_dialog_takes_keyboard_focus_from_the_document() {
     );
 }
 
+/// 命令面板开着时，滚动区点击让输入框失焦后漏到应用层的编辑动作同样拒收。
+///
+/// 与设置弹窗/列编辑器同族：面板那张结果列表是 `scrollable`，点一下滚动区
+/// 就让 `text_input` 静默失焦，之后的字符键会落进面板背后那份正文。
+#[test]
+fn palette_modal_blocks_leaked_edit_ops() {
+    let mut app = Editpad::default();
+    dispatch(&mut app, Message::Edit(EditOp::InsertText("aa".to_owned())));
+    let before = app.cur_handle.borrow().doc.to_text();
+    dispatch(&mut app, Message::PaletteToggled(PaletteMode::Commands));
+    assert!(app.palette_visible, "用例前提：面板开着");
+    assert!(
+        !app.cur_handle.borrow().focused,
+        "用例前提：焦点在面板输入框"
+    );
+
+    for (label, op) in [
+        ("字符插入", EditOp::InsertText("x".to_owned())),
+        ("换行", EditOp::Enter),
+        ("退格", EditOp::Backspace),
+    ] {
+        dispatch(&mut app, Message::Edit(op));
+        assert_eq!(
+            app.cur_handle.borrow().doc.to_text(),
+            before,
+            "{label}：面板开着时写入闸必须拒收"
+        );
+    }
+
+    // 正面对照：面板收起后同一条动作真的落进正文
+    dispatch(&mut app, Message::PaletteToggled(PaletteMode::Commands));
+    assert!(!app.palette_visible, "用例前提：面板已关");
+    dispatch(&mut app, Message::Edit(EditOp::InsertText("x".to_owned())));
+    assert_ne!(
+        app.cur_handle.borrow().doc.to_text(),
+        before,
+        "对照：面板关着时同一条动作必须真的改正文"
+    );
+}
+
+/// 列编辑器对话框开着时，文本框失焦后漏到应用层的编辑动作一律拒收。
+///
+/// 与设置弹窗那条同族（A1）：对话框开栏即接管焦点，但**点一下对话框里的
+/// 模式/进制按钮**就会让上游 `text_input` 静默失焦（`text_input.rs:725`），
+/// 之后的字符键经 `Status::Ignored` → 热键表 → `EditOp::InsertText`。
+/// 列块态打字＝`insert_into_block` **逐行替换**，用户以为在调参数，实际改了正文。
+/// P404 当时只吞掉了 Tab；本轮把这族收进 `apply_edit` 的写入闸。
+#[test]
+fn column_editor_modal_blocks_leaked_edit_ops() {
+    let mut app = Editpad::default();
+    dispatch(
+        &mut app,
+        Message::Edit(EditOp::InsertText("aa\nbb".to_owned())),
+    );
+    let before = app.cur_handle.borrow().doc.to_text();
+    app.cur_handle.borrow_mut().block_sel = Some(crate::editor::BlockSel {
+        anchor: CursorPos { line: 0, col: 1 },
+        head: CursorPos { line: 1, col: 2 },
+    });
+    dispatch(&mut app, Message::ColumnEditorToggled);
+    assert!(app.column_editor_visible, "用例前提：对话框开着");
+    assert!(!app.cur_handle.borrow().focused, "用例前提：焦点在框上");
+
+    for (label, op) in [
+        ("字符插入", EditOp::InsertText("x".to_owned())),
+        ("换行", EditOp::Enter),
+        ("制表", EditOp::TabKey(false)),
+        ("退格", EditOp::Backspace),
+    ] {
+        dispatch(&mut app, Message::Edit(op));
+        assert_eq!(
+            app.cur_handle.borrow().doc.to_text(),
+            before,
+            "{label}：对话框开着时写入闸必须拒收（改前这一下会逐行替换列块）"
+        );
+    }
+
+    // 正面对照：关掉对话框，同一条动作真的落进正文
+    dispatch(&mut app, Message::ColumnEditorToggled);
+    assert!(!app.column_editor_visible, "用例前提：对话框已关");
+    dispatch(&mut app, Message::Edit(EditOp::InsertText("x".to_owned())));
+    assert_ne!(
+        app.cur_handle.borrow().doc.to_text(),
+        before,
+        "对照：对话框关着时同一条动作必须真的改正文"
+    );
+}
+
 /// A9：进 busy 的 `Backdrop::ALL` 回路不许替**不在场**的浮层决定焦点。
 ///
 /// 缺陷形状：`Backdrop::Palette` 的 close 臂无条件 `focus_editor()`，于是
