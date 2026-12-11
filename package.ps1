@@ -1,4 +1,4 @@
-# P72 release packaging: build -> verify -> stage -> zip -> SHA256.
+﻿# P72 release packaging: build -> verify -> stage -> zip -> SHA256.
 #
 # Usage (run from repo root, inside the harness PowerShell session):
 #   & .\package.ps1             # full flow (includes release build)
