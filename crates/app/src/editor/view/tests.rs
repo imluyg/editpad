@@ -3581,6 +3581,138 @@ fn o1_every_visible_line_keeps_its_selection_band() {
     assert!(rows >= 8, "可视行数过少（{rows}），护栏形同虚设");
 }
 
+/// P456：横向滚动时正文／选区带不许画进行号栏。
+///
+/// 用户现场：横向滚过之后行号数字与正文叠在一起（正文滑到行号栏下面，
+/// 而文本层与 quad 层的掩码都是**整个控件**，于是正文压着行号画）。
+/// 判据＝行号栏（x < gutter_w）里没有正文墨迹（R < 60 的近黑像素）、
+/// 也没有选区蓝；并带"不横滚时行号栏同样干净"的基线自证。
+#[test]
+fn body_ink_never_bleeds_into_the_gutter_under_horizontal_scroll() {
+    let render = |scroll_left: f32, select: bool| -> (tiny_skia::Pixmap, f32) {
+        let core = EditorHandle::default();
+        {
+            let mut c = core.borrow_mut();
+            let doc: String = (0..40)
+                .map(|i| format!("row-{i:03} abcdefghijklmnopqrstuvwxyz\n"))
+                .collect();
+            c.reset_document(editpad_core::Document::from_str(&doc));
+            c.set_viewport_width(600.0);
+            c.set_viewport_height(300.0);
+            if select {
+                c.select_all();
+            }
+            c.scroll_left = scroll_left;
+            // 光标竖线正好压在正文左缘（深色 2px），与"正文有没有画进行号栏"无关
+            c.blink_on = false;
+        }
+        // 行号栏宽度要以**画完这一帧之后**的度量为准：首帧之前字形度量还没测，
+        // gutter_width() 会给出偏宽的兜底值（49 vs 实际 46）
+        let probe = core.clone();
+        let mut view = EditorView {
+            core,
+            font: BODY_FONT,
+            zoom_accum: 0.0,
+        };
+        let mut renderer = iced::Renderer::new(BODY_FONT, Pixels(16.0));
+        let mut tree = Tree::empty();
+        let limits = layout::Limits::new(Size::new(600.0, 300.0), Size::new(600.0, 300.0));
+        let node = view.layout(&mut tree, &renderer, &limits);
+        let lyt = Layout::new(&node);
+        let (w, h) = (700u32, 500u32);
+        let viewport_rect = Rectangle::with_size(Size::new(w as f32, h as f32));
+        let viewport = iced_graphics::Viewport::with_physical_size(Size::new(w, h), 1.0);
+        let mut pixels = tiny_skia::Pixmap::new(w, h).expect("pixmap");
+        pixels.fill(tiny_skia::Color::from_rgba8(255, 255, 255, 255));
+        let mut mask = tiny_skia::Mask::new(w, h).expect("mask");
+        view.draw(
+            &tree,
+            &mut renderer,
+            &Theme::Light,
+            &iced::advanced::renderer::Style::default(),
+            lyt,
+            mouse::Cursor::Unavailable,
+            &viewport_rect,
+        );
+        renderer.draw(
+            &mut pixels.as_mut(),
+            &mut mask,
+            &viewport,
+            &[viewport_rect],
+            Color::WHITE,
+        );
+        drop(view);
+        let gw = probe.borrow().gutter_width();
+        (pixels, gw)
+    };
+    // 行号栏内两类墨迹：正文近黑（R<60）与选区蓝（通道张量差 ≥25，BGRA 无关）
+    let gutter_dark = |px: &tiny_skia::Pixmap, gw: f32| -> u32 {
+        let mut n = 0u32;
+        for y in 0..300u32 {
+            for x in 0..(gw as u32).saturating_sub(2) {
+                if let Some(p) = px.pixel(x, y) {
+                    if p.red() < 60 {
+                        n += 1;
+                    }
+                }
+            }
+        }
+        n
+    };
+    let gutter_blue = |px: &tiny_skia::Pixmap, gw: f32| -> u32 {
+        let mut n = 0u32;
+        for y in 0..300u32 {
+            for x in 0..(gw as u32).saturating_sub(2) {
+                if let Some(p) = px.pixel(x, y) {
+                    if ((p.red() as i32) - (p.blue() as i32)).abs() >= 25 {
+                        n += 1;
+                    }
+                }
+            }
+        }
+        n
+    };
+    let (base, gw) = render(0.0, false);
+    assert!(gw > 20.0, "夹具自证：行号栏该有宽度（实得 {gw}）");
+    assert_eq!(
+        gutter_dark(&base, gw),
+        0,
+        "基线（不横滚）行号栏里就有正文墨迹：夹具或行号绘制坏了"
+    );
+    let (moved, _) = render(66.0, false);
+    assert_eq!(
+        gutter_dark(&moved, gw),
+        0,
+        "横向滚动后正文画进了行号栏（{} px 近黑墨迹）",
+        gutter_dark(&moved, gw)
+    );
+    let (moved_sel, _) = render(66.0, true);
+    assert_eq!(
+        gutter_blue(&moved_sel, gw),
+        0,
+        "全选 + 横滚后选区带盖到了行号栏（{} px 彩色）",
+        gutter_blue(&moved_sel, gw)
+    );
+    // 自证：正文确实被横滚了（行号栏右侧的近黑墨迹在 0 与 66 两档不同）
+    let body_dark = |px: &tiny_skia::Pixmap| -> u32 {
+        let mut n = 0u32;
+        for y in 0..300u32 {
+            for x in 80..420u32 {
+                if let Some(p) = px.pixel(x, y) {
+                    if p.red() < 60 {
+                        n += 1;
+                    }
+                }
+            }
+        }
+        n
+    };
+    assert!(
+        body_dark(&moved) != body_dark(&base),
+        "横滚没有生效（正文墨迹两档相同）：这一格测不到东西"
+    );
+}
+
 /// P455：**小数滚动位置**下的半可见首行也必须带选区带／命中底色。
 ///
 /// 用户现场：Ctrl+A 后快速滑动，最上面那半行只有字、没有蓝带。根因＝选区/命中/

@@ -293,6 +293,8 @@ impl EditorView {
         let lh = f.lh;
         let text_x0 = f.text_x0;
         let gutter_w = f.gutter_w;
+        let body_clip = f.body_clip;
+        let gutter_layer = f.gutter_layer;
         let body_font = self.font;
         let gutter_font = core.gutter_font().unwrap_or(body_font);
         let palette_text = f.palette_text;
@@ -338,6 +340,8 @@ impl EditorView {
                 // （左缘 + Default 对齐，P66附 口径；数字仍右对齐于
                 // 行号栏右缘 − GUTTER_MIN）
                 if seg == 0 {
+                    // P456：行号在自己的子层里画（掩码＝行号栏），正文档不到
+                    renderer.start_layer(gutter_layer);
                     self.draw_gutter_number(
                         renderer,
                         core,
@@ -349,6 +353,7 @@ impl EditorView {
                         line,
                         y,
                     );
+                    renderer.end_layer();
                 }
                 // P115 续：组字行（含空行）由重排全量绘制——首个被迭代
                 // 到的段负责整行（新段逐段裁视口外，P118：不要求段 0
@@ -467,7 +472,7 @@ impl EditorView {
                             0.0,
                             palette_text,
                             &runs,
-                            bounds,
+                            body_clip,
                         );
                         // 组字 + 被挤出的后文放进「组字插入区」子层：
                         // fill_text 的 clip 参数受 iced 文本缓存「首次
@@ -475,10 +480,12 @@ impl EditorView {
                         // 后，此处的窄 clip 不生效）——改用层掩码硬裁，
                         // 右缘 = 折行边界（P115：后文被推到边界处截断，
                         // 不再画进滚动条槽位/控件右缘）
+                        // P456：组字插入区也不许越过行号栏右缘（与 body_clip 求交）
+                        let zone_left = (text_x0 + rel).max(body_clip.x);
                         let zone = Rectangle {
-                            x: text_x0 + rel,
+                            x: zone_left,
                             y: bounds.y,
-                            width: (display_right_edge - text_x0 - rel).max(0.0),
+                            width: (display_right_edge - zone_left).max(0.0),
                             height: bounds.height,
                         };
                         renderer.start_layer(zone);
@@ -497,7 +504,7 @@ impl EditorView {
                                 },
                                 Point::new(text_x0 + rel, y),
                                 colors.preedit_text,
-                                bounds,
+                                body_clip,
                             );
                         }
                         paint_text_slice(
@@ -514,7 +521,7 @@ impl EditorView {
                             rel + vis,
                             palette_text,
                             &runs,
-                            bounds,
+                            body_clip,
                         );
                         renderer.end_layer();
                         continue;
@@ -534,7 +541,7 @@ impl EditorView {
                     0.0,
                     palette_text,
                     &runs,
-                    bounds,
+                    body_clip,
                 );
             }
         }
@@ -564,6 +571,8 @@ impl EditorView {
         let body_font = self.font;
         let gutter_font = core.gutter_font().unwrap_or(body_font);
         let palette_text = f.palette_text;
+        let body_clip = f.body_clip;
+        let gutter_layer = f.gutter_layer;
         let preedit_clip = f.preedit_clip;
         let preedit_w = f.preedit_w;
         let (first, last) = core.visible_range();
@@ -578,6 +587,8 @@ impl EditorView {
 
             // 行号数字：口径与 P66附/P150/P154 那串历史一起搬进
             // `draw_gutter_number`（开态分支用的是同一份代码，第 169 轮去重）。
+            // P456：行号在自己的子层里画（掩码＝行号栏），正文档不到
+            renderer.start_layer(gutter_layer);
             self.draw_gutter_number(
                 renderer,
                 core,
@@ -589,6 +600,7 @@ impl EditorView {
                 line,
                 y,
             );
+            renderer.end_layer();
 
             let text = core.line_text_ref(line);
             let lens = core.line_display_len(line);
@@ -646,7 +658,7 @@ impl EditorView {
                     0.0,
                     palette_text,
                     &runs,
-                    bounds,
+                    body_clip,
                 );
                 renderer.fill_text(
                     core_text::Text {
@@ -662,7 +674,7 @@ impl EditorView {
                     },
                     Point::new(text_x0 + rel, y),
                     colors.preedit_text,
-                    preedit_clip,
+                    body_clip,
                 );
                 paint_text_slice(
                     renderer,
@@ -678,7 +690,7 @@ impl EditorView {
                     rel + w,
                     palette_text,
                     &runs,
-                    preedit_clip,
+                    body_clip,
                 );
                 continue;
             }
@@ -712,7 +724,7 @@ impl EditorView {
                 dx,
                 palette_text,
                 &runs,
-                bounds,
+                body_clip,
             );
         }
     }
@@ -1994,6 +2006,10 @@ struct DrawFrame<'a> {
     scroll_left: f32,
     /// 组字串的裁剪盒（与 `display_right_edge` 同门控）。
     preedit_clip: Rectangle,
+    /// P456：正文可画区（控件去掉行号栏）——文本切片与正文 quad 的裁剪盒。
+    body_clip: Rectangle,
+    /// P456：行号栏矩形——行号数字各自套一层，掩码只到这一栏。
+    gutter_layer: Rectangle,
     /// 本帧「文字可画到哪儿」的右界：开态 = 折行边界，关态 = 控件右缘。
     /// 第 172 轮随开态分支外提才加上——字段等有读者时再加（`-D warnings`
     /// 的 dead_code 会拦下提前扩的上下文）。
@@ -2062,6 +2078,24 @@ impl Widget<crate::Message, Theme, iced::Renderer> for EditorView {
         // 行号栏固定不动（与主流编辑器一致）
         let scroll_left = core.scroll_left;
         let gutter_w = core.gutter_width();
+        // P456：正文可画区 = 控件去掉行号栏。横向滚动时正文/选区/光标都会滑到
+        // 行号栏**下面**——图层掩码与文本 clip 必须都按这一块收，否则文字和色带
+        // 盖在行号数字上（用户现场：横向滚过之后行号与正文叠成一团）。
+        // 行号数字自己走独立的 clip（见 draw_gutter_number），不受这块影响。
+        let body_clip = Rectangle {
+            x: bounds.x + gutter_w,
+            y: bounds.y,
+            width: (bounds.width - gutter_w).max(0.0),
+            height: bounds.height,
+        };
+        // 行号自带一层（掩码 = 行号栏）：正文层收窄到行号栏右侧之后，行号仍要
+        // 能画满自己那一栏，且绝不能反过来被正文档住。
+        let gutter_layer = Rectangle {
+            x: bounds.x,
+            y: bounds.y,
+            width: gutter_w.max(0.0),
+            height: bounds.height,
+        };
 
         // P59：滚动条测量提前（与绘制共用同一结果）。
         // 第 73 轮 ⑯：垂直行程按视觉行总数；软换行开态水平行程置 0
@@ -2114,6 +2148,11 @@ impl Widget<crate::Message, Theme, iced::Renderer> for EditorView {
         // B12：变更历史边条（贴条带最左缘，与书签圆点同域不重叠，先画后点）
         self.draw_change_strip(renderer, &core, bounds, &colors, lh);
         self.draw_bookmark_dots(renderer, &core, bounds, &colors, lh);
+
+        // P456：正文系的 quad（链接下划线/参考线/标尺/命中/选区/列块/括号/
+        // 不可见字符）全部套在**正文可画区**子层里——横向滚动时它们会跟正文
+        // 一起滑到行号栏下面，旧口径的层掩码是整控件，色带就盖在行号上。
+        renderer.start_layer(body_clip);
 
         // 链接悬停下划线（S-5 第八步外提为 `draw_link_hover`，逐字搬移）
         self.draw_link_hover(
@@ -2213,7 +2252,6 @@ impl Widget<crate::Message, Theme, iced::Renderer> for EditorView {
             scroll_left,
         );
 
-        // A 层（quad）收口
         // 不可见字符标记（S-5 第十步外提为 `draw_invisibles`，逐字搬移）
         self.draw_invisibles(
             renderer,
@@ -2225,15 +2263,21 @@ impl Widget<crate::Message, Theme, iced::Renderer> for EditorView {
             gutter_w,
             scroll_left,
         );
+        // 正文子层收口（行号栏里的条带/圆点仍在外面那层）
+        renderer.end_layer();
+        // A 层（quad）收口
         renderer.end_layer();
 
         // B 层：文本专用，四周内缩 TEXT_LAYER_INSET——层边界严格小于
         // 传入的 clip 参数，上游 is_within 快路径必然判假、掩码强制生效，
         // 半可见行越出控件边界的字形被硬裁（P66 行号随滚动的根基）
+        // P456：文本层的左缘改到**行号栏右侧**——横向滚动时正文滑到行号栏
+        // 下面，旧口径层掩码是整控件，字就盖在行号上（用户现场）。行号自己
+        // 在 gutter_layer 子层里画，不受这里收窄影响。
         let text_layer = Rectangle {
-            x: bounds.x + TEXT_LAYER_INSET,
+            x: body_clip.x + TEXT_LAYER_INSET,
             y: bounds.y + TEXT_LAYER_INSET,
-            width: (bounds.width - 2.0 * TEXT_LAYER_INSET).max(0.0),
+            width: (body_clip.width - 2.0 * TEXT_LAYER_INSET).max(0.0),
             height: (bounds.height - 2.0 * TEXT_LAYER_INSET).max(0.0),
         };
         renderer.start_layer(text_layer);
@@ -2293,6 +2337,8 @@ impl Widget<crate::Message, Theme, iced::Renderer> for EditorView {
             gutter_w,
             scroll_left,
             preedit_clip,
+            body_clip,
+            gutter_layer,
             display_right_edge,
             preedit_w,
             preedit_text: &preedit_text,
@@ -2316,6 +2362,8 @@ impl Widget<crate::Message, Theme, iced::Renderer> for EditorView {
 
         // C 层：压顶四边形——预编辑下划线、光标竖线、滚动条
         renderer.start_layer(bounds);
+        // P456：下划线与光标同样只在正文可画区里画（横向滚动时它们会滑到行号栏下）
+        renderer.start_layer(body_clip);
 
         // 输入法下划线（S-5 第十一步外提为 `draw_preedit_underline`，逐字搬移）
         self.draw_preedit_underline(
@@ -2330,6 +2378,9 @@ impl Widget<crate::Message, Theme, iced::Renderer> for EditorView {
         );
 
         self.draw_carets(renderer, &f);
+
+        // 正文子层收口（滚动条仍压在最外层）
+        renderer.end_layer();
 
         self.draw_scrollbars(renderer, &core, bounds, &colors, &sb, &hsb);
 
