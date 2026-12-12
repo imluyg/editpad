@@ -248,6 +248,68 @@ pub(crate) fn validate_measured_char_width(w: f32, font_size: f32) -> Option<f32
     }
 }
 
+/// 字形簇起点（**字节**）→ 字符序号的增量映射（C1）。
+///
+/// cosmic-text 的 `g.start` 是**字节**偏移，而 `xs` 按**字符**索引。字形按簇序
+/// 输出，于是"从上一个字节位置数到这一个"就够了——总步数 = 行字节数。改前逐个
+/// 字形从行首回数是 O(行长²)：release 实测 2 万字符/行时 `shape_row_xs` 11.27 ms
+/// 里 9.84 ms 花在这一步（判据与读数见 `shaping_long_lines_indexes_glyph_starts_in_one_pass`）。
+///
+/// 簇序倒退理论上不出现（上游布局引擎按簇序给 glyph）；真出现时退回"从行首回数"
+/// 的旧算式，逐字等价——这条退路不是死代码，它有单独用例
+/// （`cluster_cursor_falls_back_when_a_start_goes_backwards`）。
+pub(crate) struct ClusterCursor {
+    /// 已经数到过的字节位置（UTF-8 边界）。
+    byte: usize,
+    /// 该字节位置对应的字符序号。
+    char_idx: usize,
+}
+
+impl ClusterCursor {
+    pub(crate) fn new() -> Self {
+        Self {
+            byte: 0,
+            char_idx: 0,
+        }
+    }
+
+    /// 第 `byte` 个字节处对应的字符序号；`byte` 必须落在字符边界上
+    /// （旧算式同一条前提：不在边界上就 panic，`shaping_multibyte_lines_`
+    /// 那条用例钉着这个形状）。
+    pub(crate) fn index_of(&mut self, text: &str, byte: usize) -> usize {
+        let byte = byte.min(text.len());
+        if byte >= self.byte {
+            let steps = text[self.byte..byte].chars().count();
+            #[cfg(test)]
+            {
+                CLUSTER_INDEX_STEPS.with(|c| c.set(c.get() + steps));
+            }
+            self.char_idx += steps;
+            self.byte = byte;
+            self.char_idx
+        } else {
+            let steps = text[..byte].chars().count();
+            #[cfg(test)]
+            {
+                CLUSTER_INDEX_STEPS.with(|c| c.set(c.get() + steps));
+            }
+            steps
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// 测试构建专用：`ClusterCursor` 累计数过的字符数——O(行长) 契约的判据。
+    static CLUSTER_INDEX_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// 测试构建专用：取走并清零字形起点换算的累计字符步数。
+#[cfg(test)]
+pub(crate) fn take_cluster_index_steps() -> usize {
+    CLUSTER_INDEX_STEPS.with(|c| c.replace(0))
+}
+
 /// P329：任何"把 `Font::MONOSPACE` 解析成具体字形"的动作之前，先保证产品那次
 /// 启动期钉字（P33）已经发生——幂等、进程内一次，`Once` 让并发调用者阻塞到写完。
 ///
@@ -332,6 +394,11 @@ pub(crate) fn shape_row_xs(font: Font, size: f32, text: &str) -> Option<Vec<f32>
             wrapping: core_text::Wrapping::None,
         });
     let mut xs = vec![0.0f32];
+    // C1：字形按**簇序**输出 ⇒ 字节起点→字符序号用单调游标，总步数 = 行字节数。
+    // 逐个字形写 `text[..g.start].chars().count()` 是 O(行长²)：release 实测
+    // 2 万字符一行 `shape_row_xs` 11.27 ms 里 **9.84 ms** 花在这一步
+    // （判据与读数见 `shaping_long_lines_indexes_glyph_starts_in_one_pass`）。
+    let mut clusters = ClusterCursor::new();
     for run in paragraph.buffer().layout_runs() {
         for g in run.glyphs.iter() {
             // cosmic-text 0.15：g.start = run 起始字符索引 + rustybuzz
@@ -340,7 +407,7 @@ pub(crate) fn shape_row_xs(font: Font, size: f32, text: &str) -> Option<Vec<f32>
             // start 即纯字节偏移。绘制位置 = g.x + g.x_offset×字号
             // （physical() 仅多做像素取整 ≤0.5px，取逻辑口径三处自洽）。
             let x = g.x + g.x_offset * g.font_size;
-            let char_idx = text[..g.start.min(text.len())].chars().count();
+            let char_idx = clusters.index_of(text, g.start);
             if char_idx >= xs.len() {
                 xs.resize(char_idx + 1, x);
             }

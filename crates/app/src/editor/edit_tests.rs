@@ -1039,8 +1039,8 @@ fn p443_h_clip_window_accepts_a_prefix_table_that_reaches_the_band() {
     );
 }
 
-/// `shape_row_xs` 把 cosmic-text 的 `g.start` 当**字节**偏移回切字符数
-/// （`text[..g.start].chars().count()`），这一步没有 `is_char_boundary` 判据：
+/// `shape_row_xs` 把 cosmic-text 的 `g.start` 当**字节**偏移回切字符序号
+/// （`text[..g.start]`），这一步没有 `is_char_boundary` 判据：
 /// 它的成立前提是"簇起点永远落在字符边界上"，而那是本仓之外的保证。
 /// 本用例不证那条前提（证不了），钉的是前提一旦被破坏当场就红——纯 ASCII 行
 /// 照不出这种破坏（字节＝字符），所以夹具必须带多字节字符。
@@ -1067,4 +1067,101 @@ fn shaping_multibyte_lines_returns_one_x_per_char() {
             "{text:?}：每个字符都占正宽度 ⇒ 逐格严格递增，实得 {xs:?}"
         );
     }
+}
+
+/// C1：字形起点（**字节**）→ 字符序号不再逐个从行首回数（那是 O(行长²)）。
+///
+/// 判据取**次数**（与构建档无关）：换算累计数过的字符数必须 ≤ 行字节数。
+/// 改前这一格是 n(n-1)/2 步——release 实测 2 万字符/行 `shape_row_xs` 11.27 ms
+/// 里 9.84 ms 花在这一步，改后总步数 2 万、同一条路径降到 1.4 ms 量级。
+/// 下界那一句是夹具自证：读数为 0 等于根本没走换算（例如量度失败提前返回）。
+#[test]
+fn shaping_long_lines_indexes_glyph_starts_in_one_pass() {
+    use crate::editor::metrics::{shape_row_xs, take_cluster_index_steps};
+    let font = iced::Font::MONOSPACE;
+    let _ = take_cluster_index_steps();
+    let text = "x".repeat(20_000);
+    let xs = shape_row_xs(font, 16.0, &text).expect("该有布局（量度失败＝整行退回列模型）");
+    assert_eq!(
+        xs.len(),
+        text.chars().count() + 1,
+        "夹具自证：表长必须＝字符数 + 1（行尾那格）"
+    );
+    let steps = take_cluster_index_steps();
+    assert!(
+        steps > 0,
+        "夹具自证：确实换算过字形起点（读数 0 说明这条路径没走）"
+    );
+    assert!(
+        steps <= text.len(),
+        "每个字节最多数一次：实得 {steps} 步／{} 字节（从行首回数会是 {} 步量级）",
+        text.len(),
+        text.len() * text.len().saturating_sub(1) / 2
+    );
+}
+
+/// 同一契约的多字节格：步数按**字符**结算（不是字节），且表仍逐字符递增。
+/// 夹具混了 1/3/4 字节（emoji）三种宽度，专防"按字节当字符"这种静默错位。
+#[test]
+fn shaping_multibyte_rows_indexes_glyph_starts_in_one_pass() {
+    use crate::editor::metrics::{shape_row_xs, take_cluster_index_steps};
+    let font = iced::Font::MONOSPACE;
+    let text = "a中\u{1F600}x".repeat(500);
+    let _ = take_cluster_index_steps();
+    let xs = shape_row_xs(font, 16.0, &text).expect("该有布局");
+    let chars = text.chars().count();
+    assert_eq!(xs.len(), chars + 1, "夹具自证：表长＝字符数 + 1");
+    let steps = take_cluster_index_steps();
+    assert!(steps > 0, "夹具自证：确实换算过字形起点");
+    assert!(
+        steps <= chars,
+        "多字节行按字符结算：实得 {steps} 步／{chars} 字符（按字节回数会多 2～3 倍，从行首回数会是平方量级）"
+    );
+    assert!(
+        xs.windows(2).all(|w| w[1] > w[0]),
+        "逐字符递增：多字节混排不许有零宽格"
+    );
+}
+
+/// 换算出来的字符序号必须**落在正确的字形上**（不是只看表长）：逐格拿同源前缀
+/// 宽做 oracle 对拍。表长 + 严格递增在"整体错位一格"时照样成立，只有这条能抓。
+#[test]
+fn shaped_multibyte_columns_match_prefix_widths() {
+    use crate::editor::metrics::{char_prefix_end, measure_text_width, shape_row_xs};
+    let font = iced::Font::MONOSPACE;
+    let text = "ab中文x".repeat(40);
+    let chars = text.chars().count();
+    let xs = shape_row_xs(font, 16.0, &text).expect("该有布局");
+    assert_eq!(xs.len(), chars + 1, "夹具自证：表长＝字符数 + 1");
+    for k in (1..=chars).step_by(5) {
+        let end = char_prefix_end(&text, k);
+        let expect = measure_text_width(font, 16.0, &text[..end]).expect("前缀该有宽度");
+        assert!(
+            (xs[k] - expect).abs() <= 0.51,
+            "第 {k} 个字符左缘 {:.3} 与同源前缀宽 {:.3} 不符（差 {:.3}）",
+            xs[k],
+            expect,
+            (xs[k] - expect).abs()
+        );
+    }
+}
+
+/// 单调游标的**退路**：簇序倒退（上游理论上不产出）时退回"从行首回数"的旧算式，
+/// 与改前逐字等价。这条退路只能在单元级喂出来（生产路径给不出乱序），所以直接
+/// 拿手算的字节位置钉。
+#[test]
+fn cluster_cursor_falls_back_when_a_start_goes_backwards() {
+    use crate::editor::metrics::ClusterCursor;
+    let text = "a中b文"; // 字节：a=0, 中=1..4, b=4, 文=5..8
+    let mut c = ClusterCursor::new();
+    assert_eq!(c.index_of(text, 0), 0);
+    assert_eq!(c.index_of(text, 4), 2, "\"a中\" 两个字符");
+    assert_eq!(c.index_of(text, 5), 3, "游标续数一格");
+    assert_eq!(c.index_of(text, 5), 3, "同簇多字形（字节不变）不重数");
+    assert_eq!(
+        c.index_of(text, 1),
+        1,
+        "倒退：退回从行首回数，仍给正确序号（a=1 字符）"
+    );
+    assert_eq!(c.index_of(text, 8), 4, "退路之后游标重新对齐到行尾");
 }
