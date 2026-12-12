@@ -1,5 +1,29 @@
 use super::tests::*;
 use super::*;
+
+// ---------- P452：update 期竖移也不走计数版 px_of ----------
+
+/// 竖向移动（goal column 反解）改前每步 `line_text()` 整行物化一次、再让
+/// `px_of()` 内部数一遍整行；现与光标几何同口径（memo + O(1) 行末判定）。
+/// 判据取次数：预热之后整条路径的取串次数必须为 0（"带计数的旧入口"已只剩
+/// 测试构建里那一份，生产侧用了就编译不过，见 `EditorCore::px_of` 的注）。
+#[test]
+fn vertical_move_reuses_the_line_text_memo() {
+    let mut c = core_with(&format!("{}\n{}", "x".repeat(4_000), "y".repeat(4_000)));
+    c.set_viewport_width(600.0);
+    c.set_viewport_height(300.0);
+    // 预热两行的整行 memo（正文绘制/行布局每帧本来就会取）
+    let _ = c.line_text_ref(0);
+    let _ = c.line_text_ref(1);
+    let _ = c.take_line_text_calls();
+    let target = c.vertical_target(Motion::Down, 10);
+    assert!(target.is_some(), "夹具自证：两行文档向下该有目标行");
+    assert_eq!(
+        c.take_line_text_calls(),
+        0,
+        "竖向移动又物化了整行（memo 绕开了）"
+    );
+}
 // P443 之后 core.rs 不再转手 `shape_row_xs`（排版侧改用
 // `shape_row_xs_covering`），本文件这两处仍然要整行表当参照，直接从源头引。
 use crate::editor::metrics::shape_row_xs;

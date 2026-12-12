@@ -861,12 +861,6 @@ pub struct EditorCore {
     /// 开态下一次换算要走折行 memo 与段序定位，次数本身就是成本。
     #[cfg(test)]
     pub(crate) visual_row_calls: std::cell::Cell<usize>,
-    /// 测试钩子（P451）：**带 O(行长) 字符计数的** `px_of` 被调用的次数。
-    /// `px_of_len` 是给"调用方已经知道本行字符数"的入口（O-2）；绘制路径每帧每行
-    /// 问几次，若还在走 `px_of`，每次就多扫一遍整行。判据＝一帧里本计数为 0。
-    /// 生产构建整字段不参与编译。
-    #[cfg(test)]
-    pub(crate) px_of_counts: std::cell::Cell<usize>,
     /// 测试钩子（横向剔除契约）：整帧交给文本 shaping 的**字符数**合计。
     /// 取串次数管不住「单行超长」这一维（一行只取一次串，却可以有几百万
     /// 字符进 shaping），故另设本计数。生产构建整字段不参与编译。
@@ -1085,8 +1079,6 @@ impl Default for EditorCore {
             line_text_calls: std::cell::Cell::new(0),
             #[cfg(test)]
             visual_row_calls: std::cell::Cell::new(0),
-            #[cfg(test)]
-            px_of_counts: std::cell::Cell::new(0),
             #[cfg(test)]
             shaped_chars: std::cell::Cell::new(0),
             #[cfg(test)]
@@ -1315,7 +1307,8 @@ impl EditorCore {
     ///
     /// 读者分两类：**绘制路径每帧问它**取真实字形 x（`view/mod.rs` 的正文段、
     /// 选区带、命中底色、不可见字符标记四处）；update 期布局滞后的判定走
-    /// [`Self::px_of`]。两者不是替代关系，本函数也不是「仅供外部兼容与诊断」。
+    /// `px_of_len`（P452 起带计数的 `px_of` 只剩测试构建那一份）。
+    /// 两者不是替代关系，本函数也不是「仅供外部兼容与诊断」。
     pub fn row_x(&self, line: usize, col: usize) -> Option<f32> {
         let xs = self.row_layouts.get(&line)?;
         let last = xs.len() - 1;
@@ -1348,13 +1341,17 @@ impl EditorCore {
     /// 该行文本）。draw 期布局恒新鲜，此函数两期通用。
     /// P116：字号失配（缩放帧旧布局）一律回退列模型——旧 xs 长度对齐
     /// 但字宽过期，直接用即光标/选区/断行按旧字号错位。
+    /// ⚠️ P452 起它**只存在于测试构建**：生产里最后一个调用点（竖向移动的 goal
+    /// 反解）也改走了 `px_of_len`，而它唯一的语义就是"顺手替调用方数一遍整行"。
+    /// 留在测试构建里只为一件事——用例里手写短串时少写一个 lens 参数；
+    /// 生产侧不再有这条入口，"绘制/更新路径不小心用了带计数的旧入口"从此是
+    /// **编译期**不可能，而不是靠计数器抽查（P451 那套 `px_of_counts` 随之退役）。
+    #[cfg(test)]
     pub(crate) fn px_of(&self, line: usize, text: &str, col: usize) -> f32 {
-        #[cfg(test)]
-        self.px_of_counts.set(self.px_of_counts.get() + 1);
         self.px_of_len(line, text, col, text.chars().count())
     }
 
-    /// [`Self::px_of`] 的「调用方已知本行字符数」入口（O-2）。
+    /// `px_of`（带计数版，P452 起只在测试构建）的「调用方已知本行字符数」入口（O-2）。
     ///
     /// `px_of` 每次调用都要 `text.chars().count()` 夹紧列号，而它是 O(行长)：
     /// 一次绘制里 `paint_text_slice` 每个高亮 run 调 2 次、选区/命中每段
@@ -1434,13 +1431,6 @@ impl EditorCore {
     #[cfg(test)]
     pub(crate) fn take_layout_shape_chars(&self) -> usize {
         self.layout_shape_chars.take()
-    }
-
-    /// 测试钩子（P451）：读取并清零绘制帧里 `px_of`（自带 O(行长) 字符计数）
-    /// 的调用次数。判据＝一帧里恒 0；非 0 说明某条绘制分支又绕回了计数版入口。
-    #[cfg(test)]
-    pub(crate) fn take_px_of_counts(&self) -> usize {
-        self.px_of_counts.take()
     }
 
     /// 关态（非重排）预编辑下划线的摘除开关：测试构建读字段，

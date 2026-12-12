@@ -1262,18 +1262,21 @@ impl EditorCore {
         }
         // goal-column：竖向序列首步记录当前光标 x，序列内沿用
         if self.goal_px.is_none() {
-            let text = self.line_text(self.cursor.line);
-            let col = self.cursor.col.min(text.chars().count());
-            self.goal_px = Some(self.px_of(self.cursor.line, &text, col));
+            // P452：与光标几何同口径——整行走同帧 memo、字符数走 O(1) 行末判定，
+            // 不再 `line_text()` + `px_of()`（后者内部还要再数一遍整行）。
+            let lens = self.line_display_len(self.cursor.line);
+            let text = self.line_text_ref(self.cursor.line);
+            let col = self.cursor.col.min(lens);
+            self.goal_px = Some(self.px_of_len(self.cursor.line, &text, col, lens));
         }
         let goal = self.goal_px.unwrap_or(0.0);
         let (line, _seg, s0, s1) = self.locate_visual(target_v);
-        let text = self.line_text(line);
-        let lens = text.chars().count();
+        let lens = self.line_display_len(line);
+        let text = self.line_text_ref(line);
         let (s0, s1) = (s0.min(lens), s1.min(lens));
         // 段相对 goal：续行从文本区左缘起排——goaI 换算为「段起点之后
         // 的像素偏移」再按字符中点反解（与 hit_test 同口径）
-        let seg_base_px = self.px_of(line, &text, s0);
+        let seg_base_px = self.px_of_len(line, &text, s0, lens);
         let goal_seg = goal - seg_base_px;
         let xs_fresh: Option<&[f32]> = self
             .row_layouts
