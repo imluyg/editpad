@@ -1311,7 +1311,7 @@ impl EditorView {
                             continue;
                         }
                         let row = base_v as f32 + s as f32;
-                        if row < core.scroll_top || row > core.scroll_top + core.viewport_h / lh {
+                        if !row_band_visible(bounds, lh, core.scroll_top, row) {
                             continue;
                         }
                         let seg_base = core.px_of_len(line, &text, seg_start, lens);
@@ -1321,7 +1321,7 @@ impl EditorView {
                     }
                 } else {
                     let row = line as f32;
-                    if row >= core.scroll_top && row <= core.scroll_top + core.viewport_h / lh {
+                    if row_band_visible(bounds, lh, core.scroll_top, row) {
                         let x0 = core.px_of_len(line, &text, c0, lens);
                         let x1 = core.px_of_len(line, &text, c1, lens);
                         draw_piece(x0, x1 - x0, row);
@@ -1517,8 +1517,7 @@ impl EditorView {
                                 continue;
                             }
                             let row = base + s as f32;
-                            if row < core.scroll_top || row > core.scroll_top + core.viewport_h / lh
-                            {
+                            if !row_band_visible(bounds, lh, core.scroll_top, row) {
                                 continue;
                             }
                             let seg_base = core.px_of_len(line, &text, seg_start, lens);
@@ -1545,7 +1544,7 @@ impl EditorView {
                         }
                     } else {
                         let row = line as f32;
-                        if row < core.scroll_top || row > core.scroll_top + core.viewport_h / lh {
+                        if !row_band_visible(bounds, lh, core.scroll_top, row) {
                             continue;
                         }
                         let x0 = core.px_of_len(line, &text, c0, lens);
@@ -1652,7 +1651,7 @@ impl EditorView {
                             continue;
                         }
                         let row = base + s as f32;
-                        if row < core.scroll_top || row > core.scroll_top + core.viewport_h / lh {
+                        if !row_band_visible(bounds, lh, core.scroll_top, row) {
                             continue;
                         }
                         // 段相对：续行从文本区左缘起排
@@ -1685,7 +1684,7 @@ impl EditorView {
                     continue;
                 }
                 let row = line as f32;
-                if row < core.scroll_top || row > core.scroll_top + core.viewport_h / lh {
+                if !row_band_visible(bounds, lh, core.scroll_top, row) {
                     continue;
                 }
                 let x0 = core.px_of_len(line, &text, start_col.min(lens), lens);
@@ -2003,6 +2002,17 @@ struct DrawFrame<'a> {
     /// 存引用而非克隆：方法里 `preedit_text.as_deref()` 的写法与 `draw` 里逐字相同。
     preedit_text: &'a Option<String>,
     reflow: Option<&'a ReflowLayout>,
+}
+
+/// P455：一行（或一个视觉段）在**屏幕空间**里是否还有可见带。
+///
+/// 判据必须与正文绘制那句 `y + lh <= bounds.y || y >= bounds.y + height` 同源：
+/// 滚动位置是**小数**（平滑滚动/触控板），`scroll_top = 86611.6` 时第 86611 行
+/// 仍有 0.4 行在屏上——按 `row < scroll_top` 去筛就会把这一行的选区带／命中底色／
+/// 链接下划线整条吃掉（用户现场：Ctrl+A 快速滑动后最上面那半行只有字没有蓝带）。
+fn row_band_visible(bounds: Rectangle, lh: f32, scroll_top: f32, row: f32) -> bool {
+    let y = bounds.y + (row - scroll_top) * lh;
+    y + lh > bounds.y && y < bounds.y + bounds.height
 }
 
 impl Widget<crate::Message, Theme, iced::Renderer> for EditorView {

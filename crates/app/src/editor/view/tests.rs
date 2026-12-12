@@ -3581,6 +3581,126 @@ fn o1_every_visible_line_keeps_its_selection_band() {
     assert!(rows >= 8, "可视行数过少（{rows}），护栏形同虚设");
 }
 
+/// P455：**小数滚动位置**下的半可见首行也必须带选区带／命中底色。
+///
+/// 用户现场：Ctrl+A 后快速滑动，最上面那半行只有字、没有蓝带。根因＝选区/命中/
+/// 链接三层用 `row < scroll_top` 筛行；滚动是平滑的、`scroll_top` 是小数
+/// （现场 86611.6），第 86611 行正是那半行，被整行吃掉。正文绘制用的是屏幕空间
+/// 带判据，所以字还在、带没了。
+///
+/// 既有 `o1_every_visible_line_keeps_its_selection_band` 的夹具 `scroll_top=50.0`
+/// 是整数，照不出这个形状（夹具致盲又一处）。
+#[test]
+fn partial_top_row_keeps_its_band_at_fractional_scroll() {
+    let lh = EditorHandle::default().borrow().line_height();
+    let render = |hits: bool, scroll: f32| -> (tiny_skia::Pixmap, (bool, f32, (usize, usize))) {
+        let core = EditorHandle::default();
+        {
+            let mut c = core.borrow_mut();
+            let doc: String = (0..40)
+                .map(|i| format!("row-{i:03} 0123456789abcdef\n"))
+                .collect();
+            c.reset_document(editpad_core::Document::from_str(&doc));
+            c.set_viewport_width(600.0);
+            c.set_viewport_height(300.0);
+            if hits {
+                c.set_find_highlights(vec![editpad_core::MatchPos {
+                    line: 10,
+                    col: 0,
+                    len_chars: 3,
+                }]);
+            } else {
+                c.select_all();
+            }
+            // 第 10 行是半可见首行：0.4 行在屏上、0.6 行在屏外
+            c.scroll_top = scroll;
+        }
+        let state = {
+            let c = core.borrow();
+            (
+                c.ordered_selection().is_some(),
+                c.scroll_top,
+                c.visible_range(),
+            )
+        };
+        let mut view = EditorView {
+            core,
+            font: BODY_FONT,
+            zoom_accum: 0.0,
+        };
+        let mut renderer = iced::Renderer::new(BODY_FONT, Pixels(16.0));
+        let mut tree = Tree::empty();
+        let limits = layout::Limits::new(Size::new(600.0, 300.0), Size::new(600.0, 300.0));
+        let node = view.layout(&mut tree, &renderer, &limits);
+        let lyt = Layout::new(&node);
+        let (w, h) = (700u32, 500u32);
+        let viewport_rect = Rectangle::with_size(Size::new(w as f32, h as f32));
+        let viewport = iced_graphics::Viewport::with_physical_size(Size::new(w, h), 1.0);
+        let mut pixels = tiny_skia::Pixmap::new(w, h).expect("pixmap");
+        pixels.fill(tiny_skia::Color::from_rgba8(255, 255, 255, 255));
+        let mut mask = tiny_skia::Mask::new(w, h).expect("mask");
+        view.draw(
+            &tree,
+            &mut renderer,
+            &Theme::Light,
+            &iced::advanced::renderer::Style::default(),
+            lyt,
+            mouse::Cursor::Unavailable,
+            &viewport_rect,
+        );
+        renderer.draw(
+            &mut pixels.as_mut(),
+            &mut mask,
+            &viewport,
+            &[viewport_rect],
+            Color::WHITE,
+        );
+        (pixels, state)
+    };
+    // 带色判据：带是画面里唯一有彩度的东西（选区蓝、命中琥珀），正文/行号/底纹
+    // 全是灰阶 ⇒ 用 R 与 B 的**张量差**判定，不依赖 Pixmap 的通道序
+    // （本仓实测它是 BGRA：red() 拿到的是蓝分量，第 60 轮记过）。
+    let band_ink = |px: &tiny_skia::Pixmap, y0: u32, y1: u32| -> u32 {
+        let mut n = 0u32;
+        for y in y0..y1 {
+            for x in 40..420u32 {
+                if let Some(p) = px.pixel(x, y) {
+                    if ((p.red() as i32) - (p.blue() as i32)).abs() >= 25 {
+                        n += 1;
+                    }
+                }
+            }
+        }
+        n
+    };
+    let band = ((1.0 - 0.6) * lh).floor().max(2.0) as u32;
+    // ① 全选：半可见首行的可见部分（y ∈ [0, 0.4·lh)）必须有带
+    let (sel, _) = render(false, 10.6);
+    let sel_top = band_ink(&sel, 0, band);
+    let sel_next = band_ink(&sel, band + 2, band + lh as u32);
+    assert!(
+        sel_next > 10,
+        "夹具自证：下一整行该有选区带（实得 {sel_next} px）"
+    );
+    assert!(
+        sel_top > 10,
+        "半可见首行没有选区带（实得 {sel_top} px；改前正是 0）"
+    );
+    // ② 命中底色走同一条判据：只给半可见的第 10 行一个命中，下一整行必须干净
+    //    （负向对照，证明这片带确实来自"那一行的命中"而不是整帧泛色）
+    let (hits, _) = render(true, 10.6);
+    let hit_top = band_ink(&hits, 0, band);
+    let hit_next = band_ink(&hits, band + 2, band + lh as u32);
+    assert!(
+        hit_top > 10,
+        "半可见首行的命中底色没了（实得 {hit_top} px）"
+    );
+    assert!(
+        hit_next <= 2,
+        "下一整行不该有带（负向对照失效：{hit_next} px）"
+    );
+}
+
 /// 第 174 轮：补上 S-5 第 163 轮拆 `draw_selections` 时留下的**残留缺口**——
 /// 附加光标（Ctrl+M `add_next_match`）的词选区上屏从来没有专门判据。
 ///
