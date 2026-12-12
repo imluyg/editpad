@@ -704,11 +704,15 @@ impl EditorCore {
 
     /// 水平方向的光标可见性：光标像素位置越出左右缘即平移视口。
     pub(crate) fn ensure_visible_horizontal(&mut self) {
-        let text = self.line_text(self.cursor.line);
-        let col = self.cursor.col.min(text.chars().count());
+        // P450：与 `caret_rect_at` 同一条口径——整行走同帧共享的 memo、字符数走
+        // O(1) 行末判定。这一处是**每次按键**的路径（`ensure_visible` 之后），
+        // 改前每键物化整行一次、再数两遍（`px_of` 内部一遍）。
+        let lens = self.line_display_len(self.cursor.line);
+        let text = self.line_text_ref(self.cursor.line);
+        let col = self.cursor.col.min(lens);
         // P45：滞后感知——布局新鲜走真实字形位置，滞后回退列模型
         // （实时文本），保证超宽打字立即滚动、不吞字
-        let cx = self.px_of(self.cursor.line, &text, col);
+        let cx = self.px_of_len(self.cursor.line, &text, col, lens);
         let view_w = self.text_viewport_w();
         if view_w <= 0.0 {
             return;

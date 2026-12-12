@@ -235,11 +235,17 @@ impl EditorCore {
     /// 任意位置的光标矩形（主光标 `caret_rect_relative` 提参重入；
     /// 折行开态多光标被拒，此路径实际只服务关态——分支保留以复用）。
     pub(crate) fn caret_rect_at(&self, pos: CursorPos) -> Rectangle {
-        let text = self.line_text(pos.line);
-        let col = pos.col.min(text.chars().count());
+        // P450：光标几何改吃「同帧共享的整行 memo + O(1) 行末判定」。改前这里是
+        // `line_text()`（整行物化一次）＋两遍 `chars().count()`（`px_of` 内部一
+        // 遍、折行分支再一遍），而它**每帧每光标**都跑一次（`draw_carets`：主光标
+        // 一次、每个附加光标各一次）⇒ 长行多光标时每帧白抄 N 份整行。
+        // 护栏见 `caret_layer_shares_the_line_text_memo_across_cursors`。
+        let lens = self.line_display_len(pos.line);
+        let text = self.line_text_ref(pos.line);
+        let col = pos.col.min(lens);
         // P45：滞后感知（同 ensure_visible_horizontal）——布局新鲜走真实
         // 字形位置，滞后回退列模型实时计算；IME 候选框定位同样受益
-        let x_px = self.px_of(pos.line, &text, col);
+        let x_px = self.px_of_len(pos.line, &text, col, lens);
         let (v, seg_start) = if self.wrap.borrow().enabled {
             let mut w = self.wrap.borrow_mut();
             w.ensure_synced(
@@ -247,7 +253,6 @@ impl EditorCore {
                 self.wrap_max_cols(),
                 self.wrap_max_px(),
             );
-            let lens = text.chars().count();
             let real_xs = self.trusted_xs(pos.line, &text);
             let breaks = w.segments_of(pos.line, &text, real_xs);
             let seg = segment_index(&breaks, col, lens);
@@ -257,7 +262,7 @@ impl EditorCore {
             (pos.line as u32, 0)
         };
         Rectangle {
-            x: self.gutter_width() + (x_px - self.px_of(pos.line, &text, seg_start))
+            x: self.gutter_width() + (x_px - self.px_of_len(pos.line, &text, seg_start, lens))
                 - self.scroll_left,
             // P88：字形墨迹在行盒内下浮 ink_offset——光标矩形下移到
             // 墨迹顶对齐，高度同步收窄到墨迹盒（行盒顶对齐会让光标

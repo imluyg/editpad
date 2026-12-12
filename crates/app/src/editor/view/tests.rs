@@ -6813,3 +6813,84 @@ fn headless_change_strip_ink_sits_on_changed_rows_only() {
         "设置关着却画出了边条"
     );
 }
+
+// ---------- P450：光标层不再整行物化 ----------
+
+/// P450 夹具：40 行 × 4000 字符的文档画一帧，返回该帧 `line_text()` 的取串次数。
+/// `extras` = 附加光标数（行列互不相同，避免 `all_cursors` 去重把它们并掉；
+/// 全部落在视口内，让 `draw_carets` 的视口剔除不参与本判据）。
+fn draw_long_line_frame_with_extra_cursors(extras: usize) -> usize {
+    let core = EditorHandle::default();
+    {
+        let mut c = core.borrow_mut();
+        let doc: String = (0..40)
+            .map(|i| format!("row-{i:03} {}\n", "x".repeat(4_000)))
+            .collect();
+        c.reset_document(editpad_core::Document::from_str(&doc));
+        c.set_viewport_width(600.0);
+        c.set_viewport_height(300.0);
+        c.set_word_wrap(false);
+        c.scroll_top = 2.0;
+        c.extra_cursors = (0..extras)
+            .map(|k| crate::editor::core::ExtraCursor {
+                cursor: crate::editor::core::CursorPos {
+                    line: 2 + k % 12,
+                    col: 100 + k,
+                },
+                anchor: None,
+            })
+            .collect();
+        // 光标层必须真的画：`caret_visible()` 受 450ms 活动窗与闪烁相位支配，
+        // 不钉住就可能整层跳过 ⇒ 判据变假绿（P280/P281 那一族的形状）。
+        c.poke_caret();
+        c.take_line_text_calls();
+    }
+    let mut view = EditorView {
+        core: core.clone(),
+        font: BODY_FONT,
+        zoom_accum: 0.0,
+    };
+    let mut renderer = iced::Renderer::new(BODY_FONT, Pixels(16.0));
+    let mut tree = Tree::empty();
+    let limits = layout::Limits::new(Size::new(600.0, 300.0), Size::new(600.0, 300.0));
+    let node = view.layout(&mut tree, &renderer, &limits);
+    let lyt = Layout::new(&node);
+    let (w, h) = (700u32, 500u32);
+    let viewport_rect = Rectangle::with_size(Size::new(w as f32, h as f32));
+    let viewport = iced_graphics::Viewport::with_physical_size(Size::new(w, h), 1.0);
+    let mut pixels = tiny_skia::Pixmap::new(w, h).expect("pixmap");
+    pixels.fill(tiny_skia::Color::from_rgba8(255, 255, 255, 255));
+    let mut mask = tiny_skia::Mask::new(w, h).expect("mask");
+    view.draw(
+        &tree,
+        &mut renderer,
+        &Theme::Light,
+        &iced::advanced::renderer::Style::default(),
+        lyt,
+        mouse::Cursor::Unavailable,
+        &viewport_rect,
+    );
+    renderer.draw(
+        &mut pixels.as_mut(),
+        &mut mask,
+        &viewport,
+        &[viewport_rect],
+        Color::WHITE,
+    );
+    let calls = core.borrow().take_line_text_calls();
+    calls
+}
+
+/// P450：一帧里附加光标不许多抄整行。改前 `caret_rect_at` 每个光标各
+/// `line_text()` 一次（4000 字符＝4 KB 堆分配 + memcpy + 两遍字符计数），
+/// 24 个附加光标就是每帧多 24 次；现走同帧整行 memo ⇒ 两档次数必须相等。
+#[test]
+fn caret_layer_shares_the_line_text_memo_across_cursors() {
+    let single = draw_long_line_frame_with_extra_cursors(0);
+    let many = draw_long_line_frame_with_extra_cursors(24);
+    assert!(single > 0, "夹具自证：正文该取串（读数 0 等于整帧没画）");
+    assert_eq!(
+        many, single,
+        "附加光标每多一个就多抄一遍整行：0 个 {single} 次 → 24 个 {many} 次"
+    );
+}

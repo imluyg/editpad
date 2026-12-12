@@ -1,6 +1,37 @@
 use super::tests::*;
 use super::*;
 
+// ---------- P450：光标几何不再整行物化 ----------
+
+/// 预热整行 memo 之后，`caret_rect_at` 与 `ensure_visible_horizontal` 都不许
+/// 再取一次串（改前两处各 `line_text()` 一次 + 两遍 `chars().count()`）。
+/// 长行夹具是必须的：短行上这点拷贝看不出来，而本仓主用例正是单行日志／长 CSV。
+#[test]
+fn caret_geometry_reuses_the_line_text_memo() {
+    let mut c = core_with(&format!("{}\ntail", "x".repeat(4_000)));
+    c.set_viewport_width(600.0);
+    c.set_viewport_height(300.0);
+    // 预热：同帧同行的第一个消费者取一次（正文绘制/行布局也走这条路径）
+    let _ = c.line_text_ref(0);
+    let _ = c.take_line_text_calls();
+    c.poke_caret();
+    c.ensure_visible_horizontal();
+    let r = c.caret_rect_at(CursorPos {
+        line: 0,
+        col: 3_000,
+    });
+    assert!(
+        r.x > 0.0,
+        "夹具自证：光标该有正的水平位置（实得 {}）——位置为 0 时判据是空转的",
+        r.x
+    );
+    assert_eq!(
+        c.take_line_text_calls(),
+        0,
+        "预热之后光标几何仍取串：ensure_visible_horizontal／caret_rect_at 又绕开了 memo"
+    );
+}
+
 // ---------- B10 多光标一期：附加光标集 ----------
 
 #[test]
