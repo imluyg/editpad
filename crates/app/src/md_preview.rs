@@ -86,6 +86,7 @@ pub(crate) fn markdown_preview_element(
     render: u64,
     block_cache: &MdBlockCacheSlot,
     trunc_template: &'static str,
+    doc_bytes: usize,
 ) -> Element<'static, Message> {
     let dark = matches!(theme, Theme::Dark);
     let ink = MdInk::of(theme);
@@ -99,7 +100,7 @@ pub(crate) fn markdown_preview_element(
     // 正文（691 KB 的台账＝161 MB、首帧约 1.4 s），且约 95% 落在 `layout` 里。
     // 所以先按**正文字节额度**裁一刀：额度外的块根本不建树，末尾挂一行提示
     // （先例＝同文件的 `MD_COLOR_LINE_BUDGET`，那份按行给额度，这份按字节给）。
-    let (fit, used, total) = md_preview_fit(blocks, md_preview_budget());
+    let (fit, used, _parsed_total) = md_preview_fit(blocks, md_preview_budget());
     let shown = &blocks[..fit];
 
     // ── 按块复用（P412）────────────────────────────────────────────────────
@@ -177,10 +178,7 @@ pub(crate) fn markdown_preview_element(
     }
     // 额度用尽：把"没画完"这件事**说出来**——静默截断会被当成预览坏了。
     if fit < blocks.len() {
-        let kb = |n: usize| format!("{} KB", n.div_ceil(1024));
-        let note = trunc_template
-            .replace("{A}", &kb(used))
-            .replace("{B}", &kb(total));
+        let note = md_preview_trunc_note(trunc_template, used, doc_bytes);
         let note_el: Element<'static, Message> = md_paragraph(
             vec![plain_span(Fragment::Owned(note), base, Some(ink.quote))],
             scaled(15.0),
@@ -402,10 +400,46 @@ fn md_block_fingerprint(block: &MdBlock) -> u64 {
     h.finish()
 }
 
+/// 截断提示那一行的文案（P454 从 `markdown_preview_element` 里提出来，好单测）。
+///
+/// `{A}` = 额度内**真排了多少正文**（块表字节）；`{B}` = **本档的磁盘字节数**
+/// ——后者在"只解析前缀"之后不能再用块表总和（会系统性偏小），而用户读这句
+/// 话时想问的正是"这文件多大"。两个数都是 O(1) 就能拿到，不依赖解析。
+pub(crate) fn md_preview_trunc_note(template: &str, used: usize, doc_bytes: usize) -> String {
+    let kb = |n: usize| format!("{} KB", n.div_ceil(1024));
+    template
+        .replace("{A}", &kb(used))
+        .replace("{B}", &kb(doc_bytes))
+}
+
 /// 预览一次最多排多少**正文字节**（第 318 轮现量：布局成本约 0.2 MB／KB 正文，
 /// 691 KB 的台账开一次预览＝161 MB、首帧约 1.4 s）。额度外的块**不建树**，
 /// 末尾挂一行 `Key::MdPreviewTruncated` 提示。与 `MD_COLOR_LINE_BUDGET` 同一族。
 pub(crate) const MD_PREVIEW_TEXT_BUDGET: usize = 96 * 1024;
+
+/// 预览解析的**源文本**上限＝额度的倍数（P454）。
+///
+/// 建树只用到额度内的块，所以整篇物化 + 整篇解析都是白付：第 412 轮量到
+/// 10 MB 档整篇解析 release **227 ms**、161 MB 档按同系数外推约 3.6 s，而
+/// 96 KB 额度的块表在第 1 MB 左右就已经装满了。渲染文本字节 ≤ 源文本字节
+/// （Markdown 记号会被吃掉），实测 1 MB 源 ≈ 578 KB 渲染文本（≈0.55），故取
+/// **8×** 额度＝768 KB 源文本，等于给"渲染文本 ≥ 1/8 源文本"留足余量。
+pub(crate) const MD_PREVIEW_SOURCE_FACTOR: usize = 8;
+
+/// 本帧预览**最多解析多少源字节**（P454）。测试构建可拧额度，故这里跟着走。
+pub(crate) fn md_preview_source_cap() -> usize {
+    md_preview_budget().saturating_mul(MD_PREVIEW_SOURCE_FACTOR)
+}
+
+/// 预览要解析的源文本：文档不超过额度上限就整篇给（与改前逐字相同），
+/// 超过就只取前 `cap` 字节对应的那截（按字符边界切）。
+pub(crate) fn md_preview_source(doc: &editpad_core::Document, cap: usize) -> String {
+    if doc.text_len_bytes() <= cap {
+        doc.to_text()
+    } else {
+        doc.slice_text(0, doc.byte_to_char(cap))
+    }
+}
 
 #[cfg(test)]
 thread_local! {

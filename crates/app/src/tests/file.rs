@@ -5213,6 +5213,59 @@ fn md_preview_fit_cuts_at_the_budget() {
 /// 而且末尾要多出一行"预览到此为止"。
 ///
 /// 两把尺子：`MD_BLOCK_BUILDS`（真正建了几个块）与预览列的节点数（块＋那一行提示）。
+/// P454：预览只解析**前缀**——大文档不再整篇物化 + 整篇解析（第 412 轮量：
+/// 10 MB 档 release 227 ms，前缀后 16.7 ms）；小文档逐字不变；前缀解析出来的
+/// **前 fit 块**必须与整篇解析逐块相同（否则"省时间"就变成"改内容"）。
+#[test]
+fn markdown_preview_parses_only_a_prefix_of_a_large_document() {
+    use crate::md_preview::{
+        md_preview_fit, md_preview_source, md_preview_source_cap, MD_PREVIEW_TEXT_BUDGET,
+    };
+    let unit = "## 标题\n\n这是一段正文，用来把字数堆起来。\n\n";
+    let big: String = unit.repeat(20_000);
+    let doc = editpad_core::Document::from_str(&big);
+    let cap = md_preview_source_cap();
+    let pref = md_preview_source(&doc, cap);
+    assert!(
+        pref.len() <= cap + 8,
+        "前缀超过上限：{} > {cap}",
+        pref.len()
+    );
+    assert!(
+        pref.len() * 4 >= cap * 3,
+        "前缀截得太狠：{}（上限 {cap}）",
+        pref.len()
+    );
+    // 小文档：逐字不变（零行为变更）
+    let small = "## 小\n\n正文\n";
+    let small_doc = editpad_core::Document::from_str(small);
+    assert_eq!(md_preview_source(&small_doc, cap), small.to_owned());
+    // 前 fit 块必须与整篇解析逐块相同，截断位置也一样
+    let full = editpad_core::markdown::parse_markdown(&big);
+    let prefix_blocks = editpad_core::markdown::parse_markdown(&pref);
+    let (fit_full, ..) = md_preview_fit(&full, MD_PREVIEW_TEXT_BUDGET);
+    let (fit_pref, ..) = md_preview_fit(&prefix_blocks, MD_PREVIEW_TEXT_BUDGET);
+    assert_eq!(fit_full, fit_pref, "截断块数必须一致");
+    assert!(fit_full > 100, "夹具该排出上百块（实得 {fit_full}）");
+    for i in 0..fit_full {
+        assert_eq!(full[i], prefix_blocks[i], "第 {i} 块不同");
+    }
+}
+
+/// P454：截断提示里的两个数各有来源——`{A}` = 额度内真排的正文，`{B}` = 本档
+/// 磁盘字节数（前缀解析之后不能再用块表总和）。
+#[test]
+fn markdown_preview_note_reports_the_document_size() {
+    use crate::md_preview::md_preview_trunc_note;
+    let s = md_preview_trunc_note("已排 {A}／本档 {B}", 96 * 1024, 5 * 1024 * 1024);
+    assert!(
+        s.contains("96 KB") && s.contains("5120 KB"),
+        "两个数没各就各位：{s}"
+    );
+    let empty = md_preview_trunc_note("没有占位符", 1, 2);
+    assert_eq!(empty, "没有占位符");
+}
+
 /// 额度用 `MD_PREVIEW_BUDGET_BYTES` 旋钮调小，不造 100 KB 夹具（同 `MD_SWAP_WINDOW_MS` 的口径）。
 #[test]
 fn markdown_preview_stops_at_its_text_budget() {
@@ -5571,6 +5624,7 @@ fn preview_color_budget_counts_reused_blocks_in_document_order() {
             stamp,
             &slot,
             "x",
+            src.len(),
         );
         slot.0
             .borrow()

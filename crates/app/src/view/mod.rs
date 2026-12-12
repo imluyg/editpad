@@ -337,6 +337,11 @@ impl Editpad {
                 .path
                 .as_ref()
                 .and_then(|p| p.parent().map(|d| d.to_path_buf()));
+            // P454：截断提示要报"本档多大"——O(1) 的文档字节数，与解析无关。
+            let doc_bytes = {
+                let editor = tab.editor.borrow();
+                editor.doc.text_len_bytes()
+            };
             let preview = {
                 let mut cache = self.md_preview_cache.borrow_mut();
                 // 第 316 轮：解析缓存**按页留几槽**（单槽时切一次标签页＝整篇重解一遍），
@@ -359,7 +364,14 @@ impl Editpad {
                         || md_preview_can_swap(self.md_preview_swap_at.get())
                     {
                         note_parse();
-                        let text = tab.editor.borrow().doc.to_text();
+                        // P454：只解析**前缀**——建树只用到额度内的块，整篇物化 +
+                        // 整篇解析对大档是纯白付（10 MB 档 release 227 ms）。
+                        // 文档大小另存一份给截断提示（O(1)，不依赖解析）。
+                        let cap = crate::md_preview::md_preview_source_cap();
+                        let text = {
+                            let editor = tab.editor.borrow();
+                            crate::md_preview::md_preview_source(&editor.doc, cap)
+                        };
                         let blocks =
                             std::rc::Rc::new(editpad_core::markdown::parse_markdown(&text));
                         cache.insert(0, (key, blocks));
@@ -408,6 +420,7 @@ impl Editpad {
                             render,
                             &self.md_block_cache,
                             trunc_note,
+                            doc_bytes,
                         )
                     },
                 );
