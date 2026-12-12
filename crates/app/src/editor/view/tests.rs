@@ -6819,31 +6819,27 @@ fn headless_change_strip_ink_sits_on_changed_rows_only() {
 /// P450 夹具：40 行 × 4000 字符的文档画一帧，返回该帧 `line_text()` 的取串次数。
 /// `extras` = 附加光标数（行列互不相同，避免 `all_cursors` 去重把它们并掉；
 /// 全部落在视口内，让 `draw_carets` 的视口剔除不参与本判据）。
-fn draw_long_line_frame_with_extra_cursors(extras: usize) -> usize {
+fn draw_headless_frame(setup: impl FnOnce(&mut crate::editor::core::EditorCore)) -> (usize, usize) {
     let core = EditorHandle::default();
     {
         let mut c = core.borrow_mut();
+        // 长行 + 行内一对括号：括号匹配下划线那条绘制分支也要被本帧走到。
         let doc: String = (0..40)
-            .map(|i| format!("row-{i:03} {}\n", "x".repeat(4_000)))
+            .map(|i| format!("row-{i:03} ({}) {}\n", "x".repeat(3_000), "  ".repeat(200)))
             .collect();
         c.reset_document(editpad_core::Document::from_str(&doc));
         c.set_viewport_width(600.0);
         c.set_viewport_height(300.0);
         c.set_word_wrap(false);
         c.scroll_top = 2.0;
-        c.extra_cursors = (0..extras)
-            .map(|k| crate::editor::core::ExtraCursor {
-                cursor: crate::editor::core::CursorPos {
-                    line: 2 + k % 12,
-                    col: 100 + k,
-                },
-                anchor: None,
-            })
-            .collect();
+        // 光标贴着 "("（列 9 是其右邻）→ 括号匹配图层有东西可画
+        c.cursor = crate::editor::core::CursorPos { line: 2, col: 9 };
+        setup(&mut c);
         // 光标层必须真的画：`caret_visible()` 受 450ms 活动窗与闪烁相位支配，
         // 不钉住就可能整层跳过 ⇒ 判据变假绿（P280/P281 那一族的形状）。
         c.poke_caret();
         c.take_line_text_calls();
+        c.take_px_of_counts();
     }
     let mut view = EditorView {
         core: core.clone(),
@@ -6878,7 +6874,24 @@ fn draw_long_line_frame_with_extra_cursors(extras: usize) -> usize {
         Color::WHITE,
     );
     let calls = core.borrow().take_line_text_calls();
-    calls
+    let px_of = core.borrow().take_px_of_counts();
+    (calls, px_of)
+}
+
+/// P450 的夹具入口：只切附加光标数，其余走共用管线。
+fn draw_long_line_frame_with_extra_cursors(extras: usize) -> usize {
+    draw_headless_frame(|c| {
+        c.extra_cursors = (0..extras)
+            .map(|k| crate::editor::core::ExtraCursor {
+                cursor: crate::editor::core::CursorPos {
+                    line: 2 + k % 12,
+                    col: 100 + k,
+                },
+                anchor: None,
+            })
+            .collect();
+    })
+    .0
 }
 
 /// P450：一帧里附加光标不许多抄整行。改前 `caret_rect_at` 每个光标各
@@ -6893,4 +6906,50 @@ fn caret_layer_shares_the_line_text_memo_across_cursors() {
         many, single,
         "附加光标每多一个就多抄一遍整行：0 个 {single} 次 → 24 个 {many} 次"
     );
+}
+
+/// P451：绘制帧里不许再出现 `px_of`——它自带 O(行长) 的字符计数，而绘制路径
+/// 手上早就有 `lens`（`line_display_len`，O(1)）。改前最贵的一格：软换行开态
+/// 的空白标记**每个标记**调一次 `px_of`（每次把整行数一遍）⇒ 标记数 × 行长。
+/// 判据取**次数**（与构建档无关）；三个场景各画一帧，每一帧都必须是 0。
+/// 场景装配闭包的类型名（clippy `type_complexity`；本仓口径＝起名字，不写 `allow`）。
+type FrameSetup = Box<dyn Fn(&mut crate::editor::core::EditorCore)>;
+
+#[test]
+fn draw_frame_never_uses_the_counting_px_of() {
+    let scenes: [(&str, FrameSetup); 3] = [
+        (
+            "开态+空白/行尾标记",
+            Box::new(|c| {
+                c.set_word_wrap(true);
+                c.show_whitespace = true;
+                c.show_line_endings = true;
+            }),
+        ),
+        (
+            "关态+空白/行尾标记",
+            Box::new(|c| {
+                c.show_whitespace = true;
+                c.show_line_endings = true;
+            }),
+        ),
+        (
+            "链接悬停+列块",
+            Box::new(|c| {
+                c.link_hover = Some((5, 100, 140));
+                c.block_sel = Some(crate::editor::core::BlockSel {
+                    anchor: crate::editor::core::CursorPos { line: 6, col: 10 },
+                    head: crate::editor::core::CursorPos { line: 9, col: 40 },
+                });
+            }),
+        ),
+    ];
+    for (name, setup) in scenes {
+        let (calls, px_of) = draw_headless_frame(|c| setup(c));
+        assert!(calls > 0, "{name}：夹具自证——正文该取串（0 等于整帧没画）");
+        assert_eq!(
+            px_of, 0,
+            "{name}：绘制帧仍有 {px_of} 次走计数版 px_of（每次多数一遍整行）"
+        );
+    }
 }

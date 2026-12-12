@@ -631,7 +631,7 @@ impl EditorView {
             // P115：本行含组字插入点 → 三段式（关态无折行约束，后文整体
             // 右移组字实测宽；超视口部分由 B 层掩码硬裁，可水平滚动查看）
             if let Some((p, col_p, w)) = pre_slot {
-                let rel = core.px_of(line, &text, col_p);
+                let rel = core.px_of_len(line, &text, col_p, lens);
                 paint_text_slice(
                     renderer,
                     core,
@@ -1029,7 +1029,8 @@ impl EditorView {
                                 let cols = core.line_display_len(line);
                                 if let Some(x) = core.row_x(line, cols) {
                                     // 段相对：x 减末段起点像素（续行左缘）
-                                    let x_rel = x - core.px_of(line, &text, breaks[last_seg]);
+                                    let x_rel =
+                                        x - core.px_of_len(line, &text, breaks[last_seg], lens);
                                     renderer.fill_quad(
                                         renderer::Quad {
                                             bounds: Rectangle {
@@ -1071,7 +1072,7 @@ impl EditorView {
                                 if let Some(x) = core.row_x(line, idx) {
                                     // 段相对：续行字符标记从段起点起排
                                     let cx = bounds.x + gutter_w + x
-                                        - core.px_of(line, &text, breaks[seg])
+                                        - core.px_of_len(line, &text, breaks[seg], lens)
                                         - scroll_left;
                                     // 开态的横向成本天然被段预算封顶（一段 ≤ 折行
                                     // 预算 ≤ 视口宽），故只需与关态共用同一计数口径
@@ -1313,19 +1314,17 @@ impl EditorView {
                         if row < core.scroll_top || row > core.scroll_top + core.viewport_h / lh {
                             continue;
                         }
-                        let seg_base = core.px_of(line, &text, seg_start);
-                        let x0 = core.px_of(line, &text, cs) - seg_base;
-                        let x1 = core.px_of(line, &text, ce) - seg_base;
+                        let seg_base = core.px_of_len(line, &text, seg_start, lens);
+                        let x0 = core.px_of_len(line, &text, cs, lens) - seg_base;
+                        let x1 = core.px_of_len(line, &text, ce, lens) - seg_base;
                         draw_piece(x0, x1 - x0, row);
                     }
                 } else {
                     let row = line as f32;
                     if row >= core.scroll_top && row <= core.scroll_top + core.viewport_h / lh {
-                        draw_piece(
-                            core.px_of(line, &text, c0),
-                            core.px_of(line, &text, c1) - core.px_of(line, &text, c0),
-                            row,
-                        );
+                        let x0 = core.px_of_len(line, &text, c0, lens);
+                        let x1 = core.px_of_len(line, &text, c1, lens);
+                        draw_piece(x0, x1 - x0, row);
                     }
                 }
             }
@@ -1355,16 +1354,19 @@ impl EditorView {
                 let line = core.doc.char_to_line(off);
                 let col = off - core.doc.line_to_char(line);
                 let text = core.line_text_ref(line);
-                let x = core.px_of(line, &text, col);
+                let lens = core.line_display_len(line);
+                let x = core.px_of_len(line, &text, col, lens);
                 // 第 73 轮 ⑯：折行开态 y 经视觉行映射（括号可能落在非
                 // 首段，画错行即画到别的逻辑行上——设计 §4.8），x 走
                 // 段相对（续行左缘起排）
                 let (v, seg_base) = if core.wrap_enabled() {
-                    let lens = core.line_display_len(line);
                     let breaks = core.segments_of_line(line, &text);
                     let seg = wrap_segment_index(&breaks, col.min(lens), lens);
                     let base = core.line_visual_base(line);
-                    (base + seg as u32, core.px_of(line, &text, breaks[seg]))
+                    (
+                        base + seg as u32,
+                        core.px_of_len(line, &text, breaks[seg], lens),
+                    )
                 } else {
                     (line as u32, 0.0)
                 };
@@ -1419,9 +1421,9 @@ impl EditorView {
                     continue;
                 }
                 let text = core.line_text_ref(line);
-                let cols = text.chars().count();
-                let x0 = core.px_of(line, &text, c0.min(cols));
-                let x1 = core.px_of(line, &text, c1.min(cols).max(c0.min(cols)));
+                let cols = core.line_display_len(line);
+                let x0 = core.px_of_len(line, &text, c0.min(cols), cols);
+                let x1 = core.px_of_len(line, &text, c1.min(cols).max(c0.min(cols)), cols);
                 // B9 Phase 1：零宽插入列（c0==c1）画 2px 竖指示条而非
                 // 0.4 列宽的窄带——「在此列插入」的锚需要与有宽块可区分
                 let width = if c1 == c0 {
@@ -1814,15 +1816,16 @@ impl EditorView {
         if let Some(d) = &core.dnd {
             if d.started {
                 let text = core.line_text_ref(d.drop.line);
+                let drop_lens = core.line_display_len(d.drop.line);
                 let v = core.visual_row_of(d.drop.line, d.drop.col);
                 let y = bounds.y + (v as f32 - core.scroll_top) * lh;
                 if y >= bounds.y - lh && y <= bounds.y + bounds.height {
                     let x_rel = if core.wrap_enabled() {
                         let (_, _, s0, _) = core.locate_visual(v);
-                        core.px_of(d.drop.line, &text, d.drop.col)
-                            - core.px_of(d.drop.line, &text, s0)
+                        core.px_of_len(d.drop.line, &text, d.drop.col, drop_lens)
+                            - core.px_of_len(d.drop.line, &text, s0, drop_lens)
                     } else {
-                        core.px_of(d.drop.line, &text, d.drop.col)
+                        core.px_of_len(d.drop.line, &text, d.drop.col, drop_lens)
                     };
                     renderer.fill_quad(
                         renderer::Quad {

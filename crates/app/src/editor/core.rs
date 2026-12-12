@@ -861,6 +861,12 @@ pub struct EditorCore {
     /// 开态下一次换算要走折行 memo 与段序定位，次数本身就是成本。
     #[cfg(test)]
     pub(crate) visual_row_calls: std::cell::Cell<usize>,
+    /// 测试钩子（P451）：**带 O(行长) 字符计数的** `px_of` 被调用的次数。
+    /// `px_of_len` 是给"调用方已经知道本行字符数"的入口（O-2）；绘制路径每帧每行
+    /// 问几次，若还在走 `px_of`，每次就多扫一遍整行。判据＝一帧里本计数为 0。
+    /// 生产构建整字段不参与编译。
+    #[cfg(test)]
+    pub(crate) px_of_counts: std::cell::Cell<usize>,
     /// 测试钩子（横向剔除契约）：整帧交给文本 shaping 的**字符数**合计。
     /// 取串次数管不住「单行超长」这一维（一行只取一次串，却可以有几百万
     /// 字符进 shaping），故另设本计数。生产构建整字段不参与编译。
@@ -1079,6 +1085,8 @@ impl Default for EditorCore {
             line_text_calls: std::cell::Cell::new(0),
             #[cfg(test)]
             visual_row_calls: std::cell::Cell::new(0),
+            #[cfg(test)]
+            px_of_counts: std::cell::Cell::new(0),
             #[cfg(test)]
             shaped_chars: std::cell::Cell::new(0),
             #[cfg(test)]
@@ -1341,6 +1349,8 @@ impl EditorCore {
     /// P116：字号失配（缩放帧旧布局）一律回退列模型——旧 xs 长度对齐
     /// 但字宽过期，直接用即光标/选区/断行按旧字号错位。
     pub(crate) fn px_of(&self, line: usize, text: &str, col: usize) -> f32 {
+        #[cfg(test)]
+        self.px_of_counts.set(self.px_of_counts.get() + 1);
         self.px_of_len(line, text, col, text.chars().count())
     }
 
@@ -1424,6 +1434,13 @@ impl EditorCore {
     #[cfg(test)]
     pub(crate) fn take_layout_shape_chars(&self) -> usize {
         self.layout_shape_chars.take()
+    }
+
+    /// 测试钩子（P451）：读取并清零绘制帧里 `px_of`（自带 O(行长) 字符计数）
+    /// 的调用次数。判据＝一帧里恒 0；非 0 说明某条绘制分支又绕回了计数版入口。
+    #[cfg(test)]
+    pub(crate) fn take_px_of_counts(&self) -> usize {
+        self.px_of_counts.take()
     }
 
     /// 关态（非重排）预编辑下划线的摘除开关：测试构建读字段，

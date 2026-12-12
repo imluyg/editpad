@@ -1737,13 +1737,14 @@ impl EditorCore {
             return w;
         }
         let line = self.cursor.line;
-        let text = self.line_text(line);
-        let lens = text.chars().count();
+        let lens = self.line_display_len(line);
+        let text = self.line_text_ref(line);
         let col = col.min(lens);
         let breaks = self.segments_of_line(line, &text);
         let seg = segment_index(&breaks, col, lens);
         let seg_start = breaks[seg];
-        let rel = self.px_of(line, &text, col) - self.px_of(line, &text, seg_start);
+        let rel =
+            self.px_of_len(line, &text, col, lens) - self.px_of_len(line, &text, seg_start, lens);
         let remain = (self.wrap_max_px() - rel).max(0.0);
         w.min(remain)
     }
