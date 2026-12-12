@@ -15,8 +15,8 @@ pub(crate) use editpad_core::{
 
 pub(crate) use super::change_strip::ChangeMemo;
 pub(crate) use super::metrics::{
-    char_cols, display_cols_chars, measure_insertion, prefix_width, shape_row_xs_covering,
-    validate_measured_char_width, visible_window_of_xs, H_CLIP_MARGIN_CHARS,
+    char_cols, display_cols_chars, measure_insertion, patch_row_layout, prefix_width,
+    shape_row_xs_covering, validate_measured_char_width, visible_window_of_xs, H_CLIP_MARGIN_CHARS,
     RECOMPUTE_MAX_COLS_COOLDOWN, TAB_STOP_COLS, WRAP_RECONCILE_STEP,
 };
 pub(crate) use super::scrollbars::VERTICAL_SCROLLBAR_RESERVE;
@@ -753,6 +753,15 @@ pub struct EditorCore {
     /// 此前每帧对 ~50 个可见行全量重做段落 shaping（闪烁/滚动帧白付），
     /// memo 后仅编辑行与滚入行现算。容量超限整体清空（有界内存）。
     pub(crate) row_layout_memo: RowLayoutMemo,
+    /// P453：下一次成帧可用来做**增量行布局**的申报——(逻辑行, 改动列)。
+    /// 由 `invalidate_highlight_span` 在「单行申报 + 行数未变」时写入，
+    /// `refresh_visible_row_layouts` 每帧 **take 一次**（取走即清）：
+    /// 成帧前再来第二次编辑就清空（旧表已是两键之前的，不能再拿来平移）。
+    pub(crate) row_reshape_hint: Option<(usize, usize)>,
+    /// 测试钩子（P453）：增量路径真的被走到的次数（与"整行 shaping 字符数"
+    /// 分家——只看后者会把"补了 1 个字符就收工"也读成没优化）。
+    #[cfg(test)]
+    pub(crate) patched_row_layouts: std::cell::Cell<usize>,
     /// P443：`row_layouts` 里那批表是**哪一版正文**注入的（`content_epoch` 同底座）。
     /// 前缀表只在"本帧真注入过"时才敢用于命中测试——打字后纪元一变，上一帧的
     /// 前缀对插入点之后的字符已经失配，那种帧一律退回列模型（＝改前口径）。
@@ -1047,6 +1056,9 @@ impl Default for EditorCore {
             content_epoch: 0,
             row_layouts: HashMap::new(),
             row_layout_memo: HashMap::new(),
+            row_reshape_hint: None,
+            #[cfg(test)]
+            patched_row_layouts: std::cell::Cell::new(0),
             row_layouts_font_size: 0.0,
             row_layouts_epoch: 0,
             max_row_width_px: 0.0,
@@ -1244,6 +1256,9 @@ impl EditorCore {
         // ⚠️ 开态一律不截：折行断点要**整行**逐字符对齐（`trusted_xs_len` 的判据
         // 就是表长 == 字符数+1），前缀表会静默退回列模型断行＝P96 治过的那个观感。
         let wrap_on = self.wrap.borrow().enabled;
+        // P453：本帧的增量申报（取走即清——一次成帧只服务一行；成帧前再来
+        // 第二次编辑的话，申报在汇点就被清掉了，见 `invalidate_highlight_span`）。
+        let hint = self.row_reshape_hint.take();
         for line in first..=last {
             let lens = self.line_display_len(line);
             // 老口径对照开关（仅测试构建存在，同 `h_clip_off` 的手法）：置真时
@@ -1261,7 +1276,9 @@ impl EditorCore {
             } else {
                 lens
             };
-            let cached = match self.row_layout_memo.get(&line) {
+            // P453：顺手把**上一纪元**的条目也取出来——增量路径要拿旧表平移。
+            let entry = self.row_layout_memo.get(&line).cloned();
+            let cached = match &entry {
                 // P443：命中条件多一条——存着的那张表得够本帧要的长度，
                 // 否则（向右滚进没 shape 过的那截）重 shape 一段更长的前缀。
                 Some((f, s, e, xs))
@@ -1280,15 +1297,45 @@ impl EditorCore {
                     // P283：走整行 memo——正文那一圈本来就把同一行取了一遍，
                     // 两边各取一次就是每帧多抄一份长行。
                     let text = self.line_text_ref(line);
-                    let Some(xs) = shape_row_xs_covering(font, size, &text, want, band_right, lens)
-                    else {
-                        continue;
+                    // P453：单行纯插入/删除的增量路径。三条适用条件：①本帧要的是
+                    // **整行**（前缀表不用平移——改动点之后的字符根本进不了表，
+                    // 重算一段前缀就够）；②旧条目是同字体同字号的**上一版**
+                    // （e+1 == epoch；跨了两次编辑的旧表不能平移）；③申报的行就是
+                    // 本行。其余一律回退整行 shaping（与改前逐字相同）。
+                    let patched = match (&entry, hint) {
+                        (Some((f, s, e, old_xs)), Some((hint_line, col)))
+                            if *f == font
+                                && *s == size
+                                && *e != epoch
+                                && e.wrapping_add(1) == epoch
+                                && hint_line == line
+                                && want == lens =>
+                        {
+                            patch_row_layout(old_xs, &text, col, font, size)
+                        }
+                        _ => None,
                     };
-                    let xs: Rc<[f32]> = Rc::from(xs);
-                    // P443 计数：这一行真的进了一次排版，结算它吃掉的字符数
-                    #[cfg(test)]
-                    self.layout_shape_chars
-                        .set(self.layout_shape_chars.get() + xs.len().saturating_sub(1));
+                    let xs: Rc<[f32]> = match patched {
+                        Some(patched) => {
+                            #[cfg(test)]
+                            self.patched_row_layouts
+                                .set(self.patched_row_layouts.get() + 1);
+                            Rc::from(patched)
+                        }
+                        None => {
+                            let Some(xs) =
+                                shape_row_xs_covering(font, size, &text, want, band_right, lens)
+                            else {
+                                continue;
+                            };
+                            let xs: Rc<[f32]> = Rc::from(xs);
+                            // P443 计数：这一行真的进了一次排版，结算它吃掉的字符数
+                            #[cfg(test)]
+                            self.layout_shape_chars
+                                .set(self.layout_shape_chars.get() + xs.len().saturating_sub(1));
+                            xs
+                        }
+                    };
                     if self.row_layout_memo.len() >= ROW_LAYOUT_MEMO_CAP {
                         self.row_layout_memo.clear();
                     }
@@ -1431,6 +1478,14 @@ impl EditorCore {
     #[cfg(test)]
     pub(crate) fn take_layout_shape_chars(&self) -> usize {
         self.layout_shape_chars.take()
+    }
+
+    /// 测试钩子（P453）：读取并清零**增量行布局**真的被走到的次数。
+    /// 与 `take_layout_shape_chars` 分家：只看后者会把"补了 1 个字符就收工"
+    /// 也读成没优化，而只看前者会把"回退整行"读成优化。
+    #[cfg(test)]
+    pub(crate) fn take_patched_row_layouts(&self) -> usize {
+        self.patched_row_layouts.take()
     }
 
     /// 关态（非重排）预编辑下划线的摘除开关：测试构建读字段，

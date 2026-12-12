@@ -1,6 +1,149 @@
 use super::tests::*;
 use super::*;
 
+// ---------- P453：单行编辑的增量行布局 ----------
+
+fn wrap_on_line_core(text: &str) -> EditorCore {
+    let mut c = core_with(text);
+    c.set_viewport_width(600.0);
+    c.set_viewport_height(300.0);
+    c.set_word_wrap(true);
+    c
+}
+
+/// 单行纯插入之后：①增量路径真被走到；②没有整行重 shaping；③结果与整行
+/// shaping 逐值一致（≤0.01px，只剩浮点累加的差）。
+#[test]
+fn single_line_insert_patches_the_row_layout_without_reshaping() {
+    let font = BODY_FONT;
+    // 两档都钉：4 千（日常）与 10 万（第 410 轮量出的击穿档——整行 shaping
+    // release 19.7ms）。浮点累加差随行长增长，故长档必须一起对拍。
+    for len in [4_000usize, 100_000] {
+        let mut c = wrap_on_line_core(&"x".repeat(len));
+        c.refresh_visible_row_layouts(font);
+        let _ = c.take_layout_shape_chars();
+        let _ = c.take_patched_row_layouts();
+        let off = c.doc.line_to_char(0) + len / 4;
+        c.snapshot();
+        c.doc.insert(off, "y");
+        c.invalidate_highlight_span(off, Some((0, 0)));
+        c.refresh_visible_row_layouts(font);
+        assert_eq!(
+            c.take_patched_row_layouts(),
+            1,
+            "增量路径没被走到（len={len}）"
+        );
+        assert_eq!(
+            c.take_layout_shape_chars(),
+            0,
+            "还在整行重 shaping（增量没生效，len={len}）"
+        );
+        let text = c.line_text(0);
+        let full = crate::editor::metrics::shape_row_xs(font, c.font_size, &text)
+            .expect("整行 shaping 该成功");
+        let got = &c.row_layouts[&0];
+        assert_eq!(got.len(), full.len(), "表长必须与整行一致（len={len}）");
+        for (i, (a, b)) in got.iter().zip(full.iter()).enumerate() {
+            assert!(
+                (a - b).abs() <= 0.01,
+                "len={len} 第 {i} 格：增量 {a} vs 整行 {b}"
+            );
+        }
+    }
+}
+
+/// 同一契约的删除格：删除 k 个字符后后缀整体左移 Δ（Δ 直接取旧表两格之差，
+/// 不需要重新 shaping 被删掉的文本）。
+#[test]
+fn single_line_delete_patches_the_row_layout_without_reshaping() {
+    let font = BODY_FONT;
+    let mut c = wrap_on_line_core(&"x".repeat(4_000));
+    c.refresh_visible_row_layouts(font);
+    let _ = c.take_layout_shape_chars();
+    let _ = c.take_patched_row_layouts();
+    let off = c.doc.line_to_char(0) + 1_000;
+    c.snapshot();
+    c.doc.remove_range(off, off + 3);
+    c.invalidate_highlight_span(off, Some((0, 0)));
+    c.refresh_visible_row_layouts(font);
+    assert_eq!(c.take_patched_row_layouts(), 1, "删除格没走增量");
+    assert_eq!(c.take_layout_shape_chars(), 0, "删除后仍整行重 shaping");
+    let text = c.line_text(0);
+    let full = crate::editor::metrics::shape_row_xs(font, c.font_size, &text)
+        .expect("整行 shaping 该成功");
+    let got = &c.row_layouts[&0];
+    for (i, (a, b)) in got.iter().zip(full.iter()).enumerate() {
+        assert!((a - b).abs() <= 0.01, "第 {i} 格：增量 {a} vs 整行 {b}");
+    }
+}
+
+/// 非等宽行（CJK 全宽 / Tab 制表位）必须**回退**整行 shaping——增量只是
+/// 等宽纯文本的捷径，不是"所有行都近似一下"。
+#[test]
+fn patch_falls_back_when_the_line_is_not_uniform_width() {
+    let font = BODY_FONT;
+    for line in ["中".repeat(2_000), "a\tb ".repeat(500)] {
+        let mut c = wrap_on_line_core(&line);
+        c.refresh_visible_row_layouts(font);
+        let _ = c.take_layout_shape_chars();
+        let _ = c.take_patched_row_layouts();
+        let off = c.doc.line_to_char(0) + 10;
+        c.snapshot();
+        c.doc.insert(off, "y");
+        c.invalidate_highlight_span(off, Some((0, 0)));
+        c.refresh_visible_row_layouts(font);
+        assert_eq!(c.take_patched_row_layouts(), 0, "非等宽行不该走增量");
+        assert!(
+            c.take_layout_shape_chars() > 0,
+            "回退之后必须真的整行 shaping（否则是啥也没干）"
+        );
+    }
+}
+
+/// 成帧之前来第二次编辑：旧表已是两键之前的，**不许**再拿来平移。
+#[test]
+fn a_second_edit_before_the_frame_falls_back_to_a_full_reshape() {
+    let font = BODY_FONT;
+    let mut c = wrap_on_line_core(&"x".repeat(4_000));
+    c.refresh_visible_row_layouts(font);
+    let _ = c.take_layout_shape_chars();
+    let _ = c.take_patched_row_layouts();
+    for _ in 0..2 {
+        let off = c.doc.line_to_char(0) + 100;
+        c.snapshot();
+        c.doc.insert(off, "y");
+        c.invalidate_highlight_span(off, Some((0, 0)));
+    }
+    c.refresh_visible_row_layouts(font);
+    assert_eq!(
+        c.take_patched_row_layouts(),
+        0,
+        "两次编辑之间没有成帧，不能平移"
+    );
+    assert!(c.take_layout_shape_chars() > 0, "必须回退到整行 shaping");
+}
+
+/// 关态超长行走的是**前缀表**（P443）：改动点之后的字符根本不在表里，
+/// 不该也不能平移 ⇒ 增量条件里的 `want == lens` 把这一档排除在外。
+#[test]
+fn patch_only_applies_to_full_line_tables() {
+    let font = BODY_FONT;
+    let mut c = core_with(&"x".repeat(4_000));
+    c.set_viewport_width(600.0);
+    c.set_viewport_height(300.0);
+    c.set_word_wrap(false);
+    c.refresh_visible_row_layouts(font);
+    let _ = c.take_layout_shape_chars();
+    let _ = c.take_patched_row_layouts();
+    let off = c.doc.line_to_char(0) + 10;
+    c.snapshot();
+    c.doc.insert(off, "y");
+    c.invalidate_highlight_span(off, Some((0, 0)));
+    c.refresh_visible_row_layouts(font);
+    assert_eq!(c.take_patched_row_layouts(), 0, "前缀表不该走增量");
+    assert!(c.take_layout_shape_chars() > 0);
+}
+
 // ---------- P452：update 期竖移也不走计数版 px_of ----------
 
 /// 竖向移动（goal column 反解）改前每步 `line_text()` 整行物化一次、再让

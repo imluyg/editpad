@@ -206,6 +206,72 @@ pub(crate) fn shape_row_xs_covering(
     }
 }
 
+/// P453：用**上一版**的行布局表推出这一版的（单行纯插入/纯删除之后的增量）。
+///
+/// 动机（第 410 轮量）：开态超长行每键要把整行重新 shaping——release 20 000 字符
+/// **4.16 ms**／100 000 字符 **21.56 ms**，60fps 预算在 100k 档直接击穿。而单行
+/// 插入/删除只改变改动点之后的**位置**，等宽纯文本里那些位置整体平移一个常量。
+///
+/// 三条充分条件（任一不成立返回 `None`，调用方回退整行 shaping，行为与改前逐字相同）：
+/// 1. **旧表步长全等**（= 等宽纯文本）：连字/Tab/全角字形会让相邻差不等，
+///    当场出局——这也是"连字夹具必须回退"那条护栏的机制；
+/// 2. 串长差就是改动幅度（= 纯插入或纯删除，不含等长替换）；
+/// 3. 插入段自身 shaping 宽恰为 `k × 行步长`（插进来的不能是宽字符/Tab）。
+///
+/// 输出与整行 shaping 的差只在浮点累加（≤1e-4 px 量级），护栏断到 0.01 px。
+pub(crate) fn patch_row_layout(
+    old: &[f32],
+    text: &str,
+    col: usize,
+    font: Font,
+    size: f32,
+) -> Option<Vec<f32>> {
+    if old.len() < 2 {
+        return None;
+    }
+    let old_lens = old.len() - 1;
+    let new_lens = text.chars().count();
+    if new_lens == old_lens || col > old_lens {
+        return None;
+    }
+    // ① 等宽前提：**步长从表自身取**（不用 `char_width()`——那是画布侧实测的
+    // 平均列宽，可能与某行字形的真实 advance 差一点点，用它当判据会让这条捷径
+    // 在真等宽行上静默失效）。连字/Tab/全角字形会让某一步不等，当场出局。
+    let step = old[1] - old[0];
+    if step <= 0.0 || !old.windows(2).all(|w| (w[1] - w[0] - step).abs() <= 0.01) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(new_lens + 1);
+    if new_lens > old_lens {
+        let k = new_lens - old_lens;
+        if col + k > new_lens || k > 64 {
+            return None;
+        }
+        let inserted: String = text.chars().skip(col).take(k).collect();
+        // ③ 插入段的真实宽必须是 k × 行步长
+        let t = shape_row_xs(font, size, &inserted)?;
+        let w = *t.last()? - t.first().copied().unwrap_or(0.0);
+        if t.len() != k + 1 || (w - k as f32 * step).abs() > 0.01 {
+            return None;
+        }
+        let delta = k as f32 * step;
+        out.extend_from_slice(&old[..=col]);
+        for j in 1..=k {
+            out.push(old[col] + j as f32 * step);
+        }
+        out.extend(old[col + 1..].iter().map(|x| x + delta));
+    } else {
+        let k = old_lens - new_lens;
+        if col + k > old_lens {
+            return None;
+        }
+        let delta = old[col] - old[col + k];
+        out.extend_from_slice(&old[..=col]);
+        out.extend(old[col + k + 1..].iter().map(|x| x + delta));
+    }
+    (out.len() == new_lens + 1).then_some(out)
+}
+
 /// 统计待插入文本的「换行单元数」与末行列数（P9）：行界按**读侧全集**数
 /// （[`editpad_core::line_break_units`] 同一条判据，R-22），切行复用
 /// [`editpad_core::for_each_line`] 那一份实现。

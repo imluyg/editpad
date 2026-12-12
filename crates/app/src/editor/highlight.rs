@@ -66,6 +66,24 @@ impl EditorCore {
                 None
             }
         };
+        // P453：给行布局 memo 留一条「这次编辑只动了一行」的申报——下一帧据此
+        // **只平移改动点之后**的字形位置（等宽纯文本），不再整行重 shaping。
+        // 三条判据与 P289 那条「单行申报」同源：申报成立、只有一行、行数没变、
+        // 编辑点就落在那一行。成帧之前来第二次编辑就把申报作废（旧表已是两键
+        // 之前的，再平移会错位）；其余编辑路径一律清空。
+        let at = offset.min(self.doc.text_len());
+        let hint_line = self.doc.char_to_line(at);
+        let hint_col = at - self.doc.line_to_char(hint_line);
+        self.row_reshape_hint = match touched {
+            Some((first, last)) if first == last && lines == lines_before && first == hint_line => {
+                if self.row_reshape_hint.is_some() {
+                    None
+                } else {
+                    Some((hint_line, hint_col))
+                }
+            }
+            _ => None,
+        };
         match touched {
             // 增量路径：只收敛申报过的那几行（P154 的「total 偏小」窗口
             // 因此不存在——本函数返回时索引已与真值一致）
