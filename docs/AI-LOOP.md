@@ -107,7 +107,13 @@
   **25.6/106.8/108.8 ms**、scroll **3.70/3.80 ms**、key **4.77/4.51 ms**、preview_parse **13.45 ms**、
   rss_peak **30 532 KB**；两发变异：探针多占 64 MB ⇒ rss 30 256→96 304 KB、脚本漏 `Refresh()` ⇒
   rss 1952 KB 被地板打红。落盘键契约留给 B2。
-- [ ] **B2 基线入库**：`docs/perf-baseline.json` + 台账一行"退化即红"口径（数据直接取 B1a 的 JSON）。
+- [x] **B2 基线入库**（2026-12-13 第 423 轮完成）：`perf.ps1` 加 `-Baseline`／`-MaxRegressPct`（默认
+  20%）／`-SelfTest`；基线落 `docs/perf-baseline.json`（**机器相关、docs/* 不入库**）。同日一次实跑：
+  open **25.19/106.40/109.63 ms**、scroll **3.74/3.91 ms**、key **4.70/4.72 ms**、preview 解析段
+  **14.02 ms**、rss_peak **29 128 KB**。口径进 HANDOFF 环境事实：同一夹具/视口/profile 下、任一数值
+  指标涨 >20% 即红，ms 只做相对比较。读数：SelfTest 三格（+10% 通过／+30% 红／缺键红）；实跑对比全绿
+  （最大 +5.3%）；变异：基线里 `open_ms.20k` 腰斩 ⇒ 红 `+100.9%`、探针把 `scroll_ms` 改名 ⇒ 红两条
+  `missing metric (contract drift)`。B 段（B1a/B1b/B2）收官。
 
 ### C 内存与大文件上限
 
