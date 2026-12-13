@@ -33,6 +33,12 @@ param(
     # C1: allowed RSS growth between 1k and 100k undo steps (the stack is capped at
     # MAX_UNDO = 512 snapshots, so this must stay near zero).
     [int] $UndoRssBudgetKb = 8192,
+    # C2: run the 100 MB big-file open breakdown instead of the main probe.
+    [switch] $BigFile,
+    # C2: fixture path (generated on demand; keep it under tmp/, never in the repo).
+    [string] $BigFilePath = 'tmp\perf-big-100mb.txt',
+    # C2: peak RSS floor for the big-file run (100 MB of text must show up somewhere).
+    [int] $BigFileRssFloorKb = 153600,
     # Compare two synthetic objects instead of running any probe.
     [switch] $SelfTest
 )
@@ -233,6 +239,56 @@ try {
             exit 1
         }
         Write-Host 'ok    undo table: stack saturates at the cap, RSS growth within budget'
+        exit 0
+    }
+
+    if ($BigFile) {
+        $path = $BigFilePath
+        if (-not [System.IO.Path]::IsPathRooted($path)) { $path = Join-Path $root $path }
+        if (-not (Test-Path -LiteralPath $path)) {
+            Write-Host ('--- generating 100 MB fixture: ' + $path + ' ---')
+            $line = '0123456789' * 8
+            $chunk = (($line + "`n") * 13000)
+            $sw = New-Object System.IO.StreamWriter($path, $false, (New-Object System.Text.UTF8Encoding($false)))
+            for ($i = 0; $i -lt 100; $i++) { $sw.Write($chunk) }
+            $sw.Dispose()
+        }
+        $info = Get-Item -LiteralPath $path
+        $sizeMb = [Math]::Round($info.Length / 1MB, 1)
+        Write-Host ('     fixture = ' + $path + ' (' + $sizeMb + ' MB)')
+        $r = Invoke-ProbeRun -Exe $exe -NameFilter 'perf_bigfile' -EnvVars @{ PERF_BIGFILE = $path }
+        if ($r.ExitCode -ne 0 -or -not $r.Json) {
+            Write-Host ('FAIL  probe exit=' + $r.ExitCode)
+            Write-Host $r.Stdout
+            Write-Host $r.Stderr
+            exit 1
+        }
+        $obj = $r.Json
+        $obj | Add-Member -NotePropertyName 'rss_peak_kb' -NotePropertyValue $r.RssKb -Force
+        $obj | Add-Member -NotePropertyName 'rss_floor_kb' -NotePropertyValue $BigFileRssFloorKb -Force
+        $obj | Add-Member -NotePropertyName 'fixture_mb' -NotePropertyValue $sizeMb -Force
+        $bad = New-Object System.Collections.Generic.List[string]
+        if ($r.RssKb -lt $BigFileRssFloorKb) { $bad.Add('rss_peak_kb=' + $r.RssKb + ' < floor ' + $BigFileRssFloorKb) }
+        if ($obj.bytes -lt 90MB -or $obj.bytes -gt 110MB) { $bad.Add('fixture bytes out of range: ' + $obj.bytes) }
+        if ([double]$obj.open_ms.total -le 0) { $bad.Add('open_ms.total must be > 0') }
+        if ([double]$obj.warm_frame_ms -ge [double]$obj.open_ms.total) {
+            $bad.Add('warm frame slower than the whole open: ' + $obj.warm_frame_ms + ' vs ' + $obj.open_ms.total)
+        }
+        $json = ($obj | ConvertTo-Json -Compress -Depth 6)
+        $dir = Split-Path -Parent $Out
+        if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir | Out-Null }
+        [System.IO.File]::WriteAllText(
+            (Join-Path $root $Out),
+            $json + "`n",
+            (New-Object System.Text.UTF8Encoding($false))
+        )
+        Write-Host ('ok    bigfile -> ' + $Out)
+        Write-Host $json
+        if ($bad.Count -gt 0) {
+            foreach ($m in $bad) { Write-Host ('FAIL  ' + $m) }
+            exit 1
+        }
+        Write-Host 'ok    bigfile: fixture, RSS floor and warm-frame sanity all pass'
         exit 0
     }
 

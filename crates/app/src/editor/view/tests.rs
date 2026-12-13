@@ -8149,6 +8149,90 @@ fn perf_median_takes_the_middle_sample() {
     assert!(perf_median_ms(Vec::new()).is_nan());
 }
 
+/// C2a（第 425 轮）：大文件「打开」的成本分解，**由 `tools/perf.ps1 -BigFile` 拉起**：
+/// `PERF_BIGFILE=<path>` 时量 ① 读盘 ② 解码（`loader::decode`，与产品同一条）③ rope 构建
+/// （`Document::from_str`）④ 首帧 ⑤ 打开后的暖帧。大文件只取 3 个样本的中位数（不跑 12 次）。
+/// 「打开**期间**的帧耗时」不在这里：流式装载是 iced 的订阅驱动（`load::build_load_stream`），
+/// 无头侧只到「装载完成后第一帧」，那半格要真实事件循环，留 C2b／手测。
+#[test]
+#[ignore = "大文件打开成本：由 tools/perf.ps1 -BigFile 触发"]
+fn perf_bigfile_open_cost_breakdown() {
+    let Ok(path) = std::env::var("PERF_BIGFILE") else {
+        println!("PERF_SKIP no PERF_BIGFILE");
+        return;
+    };
+    let (mut total, mut read, mut decode_ms, mut build, mut first) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let mut warm = Vec::new();
+    let (mut bytes_len, mut lines) = (0usize, 0usize);
+    for _ in 0..3 {
+        let t0 = std::time::Instant::now();
+        let bytes = std::fs::read(&path).expect("读夹具失败");
+        let t_read = t0.elapsed().as_secs_f64() * 1e3;
+        let ta = std::time::Instant::now();
+        let loaded = editpad_core::loader::decode(&bytes);
+        let t_decode = ta.elapsed().as_secs_f64() * 1e3;
+        let tb = std::time::Instant::now();
+        let core = EditorHandle::default();
+        {
+            let mut c = core.borrow_mut();
+            c.reset_document(editpad_core::Document::from_str(&loaded.text));
+            c.set_viewport_width(800.0);
+            c.set_viewport_height(600.0);
+            c.blink_on = false;
+            c.sb_activity = None;
+        }
+        let t_build = tb.elapsed().as_secs_f64() * 1e3;
+        let tc = std::time::Instant::now();
+        perf_render_frame(&core);
+        let t_first = tc.elapsed().as_secs_f64() * 1e3;
+        bytes_len = bytes.len();
+        lines = core.borrow().doc.line_count();
+        total.push(t_read + t_decode + t_build + t_first);
+        read.push(t_read);
+        decode_ms.push(t_decode);
+        build.push(t_build);
+        first.push(t_first);
+        let mut w = Vec::with_capacity(5);
+        for k in 0..5 {
+            core.borrow_mut().scroll_top = 3.0 + k as f32 * 0.5;
+            let t = std::time::Instant::now();
+            perf_render_frame(&core);
+            w.push(t.elapsed().as_secs_f64() * 1e3);
+        }
+        warm.push(perf_median_ms(w));
+    }
+    let t_read = perf_median_ms(read);
+    let t_decode = perf_median_ms(decode_ms);
+    let t_build = perf_median_ms(build);
+    let t_first = perf_median_ms(first);
+    let t_total = perf_median_ms(total);
+    let t_warm = perf_median_ms(warm);
+    // 自证：夹具确实是大文件、行数对得上（不依赖计时器）
+    assert_eq!(
+        bytes_len as u64,
+        std::fs::metadata(&path).expect("夹具元数据").len(),
+        "读到的大小与文件不符"
+    );
+    assert!(bytes_len > 90 * 1024 * 1024, "夹具不够大：{bytes_len} 字节");
+    assert!(
+        lines >= bytes_len / 100,
+        "行数对不上：{lines} 行 / {bytes_len} 字节"
+    );
+    for (n, v) in [
+        ("read", t_read),
+        ("decode", t_decode),
+        ("build", t_build),
+        ("first_frame", t_first),
+        ("total", t_total),
+        ("warm_frame", t_warm),
+    ] {
+        assert!(v.is_finite() && v > 0.0, "读数无效：{n} = {v}");
+    }
+    println!(
+        "PERF_JSON {{\"scenario\":\"bigfile\",\"bytes\":{bytes_len},\"lines\":{lines},\"samples\":3,\"open_ms\":{{\"total\":{t_total:.3},\"read\":{t_read:.3},\"decode\":{t_decode:.3},\"build\":{t_build:.3},\"first_frame\":{t_first:.3}}},\"warm_frame_ms\":{t_warm:.3}}}"
+    );
+}
 /// C1（第 424 轮）：撤销栈的内存表，**由 `tools/perf.ps1 -UndoTable` 逐档拉起**：
 /// `PERF_UNDO_STEPS=N` 时只跑这一档——打开 50k 行文档、连做 N 次「单行插入」
 /// （`insert_str("x\n")`：换行不入打字组 ⇒ 每次开一个新快照），然后自证快照数
