@@ -8066,3 +8066,159 @@ fn band_visible_matches_both_inline_forms_on_a_truth_grid() {
         "完全在控件下方的行必须判不可见"
     );
 }
+
+// ---------- B1：perf 探针（release 下由 tools/perf.ps1 触发） ----------
+
+/// B1 的夹具文本：固定格式的 ASCII 行（行号 + 26 字母 + 10 数字）。行长与字符集钉死，
+/// 免得两次跑拿不同规模的东西比（R-1 口径：ms 只做相对比较）。
+fn perf_fixture(rows: usize) -> String {
+    (0..rows)
+        .map(|i| format!("row-{i:05} abcdefghijklmnopqrstuvwxyz 0123456789\n"))
+        .collect()
+}
+
+/// 中位数（ms）：取排序后第 `len/2` 个（偶数个样本取偏大的一半，单帧毛刺不进读数）。
+fn perf_median_ms(mut v: Vec<f64>) -> f64 {
+    v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    *v.get(v.len() / 2).unwrap_or(&f64::NAN)
+}
+
+/// B1 一帧的成本：`layout` + `draw` + 合成，与像素用例同一套无头管线（不启 GUI 窗口）。
+fn perf_render_frame(core: &EditorHandle) {
+    let mut view = EditorView {
+        core: core.clone(),
+        font: BODY_FONT,
+        zoom_accum: 0.0,
+    };
+    let mut renderer = iced::Renderer::new(BODY_FONT, Pixels(16.0));
+    let mut tree = Tree::empty();
+    let limits = layout::Limits::new(Size::new(800.0, 600.0), Size::new(800.0, 600.0));
+    let node = view.layout(&mut tree, &renderer, &limits);
+    let lyt = Layout::new(&node);
+    let (w, h) = (800u32, 600u32);
+    let viewport_rect = Rectangle::with_size(Size::new(w as f32, h as f32));
+    let viewport = iced_graphics::Viewport::with_physical_size(Size::new(w, h), 1.0);
+    let mut pixels = tiny_skia::Pixmap::new(w, h).expect("pixmap");
+    pixels.fill(tiny_skia::Color::from_rgba8(255, 255, 255, 255));
+    let mut mask = tiny_skia::Mask::new(w, h).expect("mask");
+    view.draw(
+        &tree,
+        &mut renderer,
+        &Theme::Light,
+        &iced::advanced::renderer::Style::default(),
+        lyt,
+        mouse::Cursor::Unavailable,
+        &viewport_rect,
+    );
+    renderer.draw(
+        &mut pixels.as_mut(),
+        &mut mask,
+        &viewport,
+        &[viewport_rect],
+        Color::WHITE,
+    );
+}
+
+/// 打开一份 `rows` 行的文档：与产品「打开文件」同一条冷路径（reset → 首帧布局/绘制）。
+fn perf_prepare(rows: usize, wrap: bool) -> EditorHandle {
+    let core = EditorHandle::default();
+    {
+        let mut c = core.borrow_mut();
+        c.reset_document(editpad_core::Document::from_str(&perf_fixture(rows)));
+        c.set_viewport_width(800.0);
+        c.set_viewport_height(600.0);
+        c.set_word_wrap(wrap);
+        c.blink_on = false;
+        c.sb_activity = None;
+        c.scroll_top = 0.0;
+    }
+    core
+}
+
+/// 中位数取样器的自检：这是探针里唯一可以脱离「墙钟」判对错的部件。
+#[test]
+fn perf_median_takes_the_middle_sample() {
+    assert_eq!(perf_median_ms(vec![3.0, 1.0, 2.0]), 2.0);
+    assert_eq!(perf_median_ms(vec![4.0, 1.0, 3.0, 2.0]), 3.0);
+    assert!(perf_median_ms(Vec::new()).is_nan());
+}
+
+/// B1（第 421 轮）：无头性能探针，**只在 release 下由 `tools/perf.ps1` 触发**：
+/// `cargo test --release -p editpad --bin editpad perf_probe -- --ignored --nocapture`
+/// 输出一行 `PERF_JSON {...}`。R-1 口径：ms 只做**相对比较**（两次之间），不设绝对阈值。
+///
+/// 覆盖：打开时延（20k/100k 行）、滚动帧、按键→上屏（20k 行；100k 行 + 软换行）。每个读数
+/// 取 12 个样本的中位数。RSS 与预览首帧留给 B1 第二笔（RSS 要走脚本侧进程采样、预览首帧
+/// 要接预览管线，都不该混进这一笔）。
+#[test]
+#[ignore = "性能探针：由 tools/perf.ps1 在 release 下触发（ms 只做相对比较）"]
+fn perf_probe_emits_json() {
+    if cfg!(debug_assertions) {
+        // debug 下的读数没有意义，宁可显式跳过，也不让脚本把 debug 数当成基线
+        println!("PERF_SKIP debug-profile");
+        return;
+    }
+    const N: usize = 12;
+    let open_ms = |rows: usize| -> f64 {
+        let mut v = Vec::with_capacity(N);
+        for _ in 0..N {
+            let t = std::time::Instant::now();
+            let core = perf_prepare(rows, false);
+            perf_render_frame(&core);
+            v.push(t.elapsed().as_secs_f64() * 1e3);
+        }
+        perf_median_ms(v)
+    };
+    let scroll_ms = |rows: usize| -> f64 {
+        let core = perf_prepare(rows, false);
+        let mut v = Vec::with_capacity(N);
+        for k in 0..N {
+            core.borrow_mut().scroll_top = 3.0 + k as f32 * 0.5;
+            let t = std::time::Instant::now();
+            perf_render_frame(&core);
+            v.push(t.elapsed().as_secs_f64() * 1e3);
+        }
+        perf_median_ms(v)
+    };
+    let key_ms = |rows: usize, wrap: bool| -> f64 {
+        let core = perf_prepare(rows, wrap);
+        core.borrow_mut().cursor = crate::editor::core::CursorPos { line: 0, col: 8 };
+        let mut v = Vec::with_capacity(N);
+        for _ in 0..N {
+            let t = std::time::Instant::now();
+            core.borrow_mut().insert_str("x");
+            perf_render_frame(&core);
+            v.push(t.elapsed().as_secs_f64() * 1e3);
+        }
+        perf_median_ms(v)
+    };
+    let (o20, o100) = (open_ms(20_000), open_ms(100_000));
+    let s20 = scroll_ms(20_000);
+    let (k20, k100w) = (key_ms(20_000, false), key_ms(100_000, true));
+    // 自检：读数必须是正的有限值，否则脚本会拿 NaN 当基线
+    for (name, v) in [
+        ("open_ms.20k", o20),
+        ("open_ms.100k", o100),
+        ("scroll_ms.20k", s20),
+        ("key_ms.20k", k20),
+        ("key_ms.100k_wrap", k100w),
+    ] {
+        assert!(v.is_finite() && v > 0.0, "探针读数无效：{name} = {v}");
+    }
+    // 规模自证：100k 行的打开时延必须显著大于 20k 行。这条挡的是「读数被写成常量」
+    // 或「计时器接错了」这类假探针——让探针自己证明它真的在量同一件事的不同规模。
+    assert!(
+        o100 > o20 * 1.5,
+        "规模自证失败：open 100k（{o100} ms）不明显大于 20k（{o20} ms）"
+    );
+    println!(
+        "PERF_JSON {{\"profile\":\"release\",\"version\":\"{}\",\"samples\":{},\"fixture\":\"row-%05d + 26 letters + 10 digits\",\"viewport\":\"800x600\",\"theme\":\"light\",\"open_ms\":{{\"20k\":{:.3},\"100k\":{:.3}}},\"scroll_ms\":{{\"20k\":{:.3}}},\"key_ms\":{{\"20k\":{:.3},\"100k_wrap\":{:.3}}}}}",
+        env!("CARGO_PKG_VERSION"),
+        N,
+        o20,
+        o100,
+        s20,
+        k20,
+        k100w
+    );
+}
