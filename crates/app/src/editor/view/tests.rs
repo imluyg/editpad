@@ -7994,3 +7994,75 @@ fn dark_theme_selection_bands_cover_partial_ends_under_hscroll() {
         "暗色主题的带出现了彩度（最大 |R−B| = {max_chroma}）：`colors.rs` 的暗色分支变了，"
     );
 }
+
+// ---------- A3：可见带判据收成两个函数 ----------
+
+/// A3 第一步（第 420 轮）：`band_visible` / `row_visible` 必须与**旧的两种裸比较写法**
+/// 逐格等价——P455 的小数滚动判据就是从这两句来的，等价性不能靠「看起来一样」。
+///
+/// 格子覆盖：小数 `y`（0.0/0.1/0.4/0.5/0.6/0.9 六档尾数）、视口高 0/22/100/300、行高
+/// 21/22/24、`y` 从控件上方 80 px 扫到下方 80 px；再加一组真实滚动位置（含 P455 现场
+/// 86611.6 的形态）与半可见行的两端判定。
+#[test]
+fn band_visible_matches_both_inline_forms_on_a_truth_grid() {
+    // 旧写法（负形式 / 正形式）——收敛前全仓 17 处判据就是这两句，留作 oracle
+    let old_skip = |b: Rectangle, lh: f32, y: f32| y + lh <= b.y || y >= b.y + b.height;
+    let old_pos = |b: Rectangle, lh: f32, y: f32| y + lh > b.y && y < b.y + b.height;
+    let base = Rectangle {
+        x: 0.0,
+        y: 60.0,
+        width: 600.0,
+        height: 300.0,
+    };
+    for lh in [21.0f32, 22.0, 24.0] {
+        for h in [0.0f32, 22.0, 100.0, 300.0] {
+            let b = Rectangle { height: h, ..base };
+            for step in -80i32..=80 {
+                for frac in [0.0f32, 0.1, 0.4, 0.5, 0.6, 0.9] {
+                    let y = step as f32 * 3.0 + frac;
+                    assert_eq!(
+                        band_visible(b, lh, y),
+                        old_pos(b, lh, y),
+                        "正形式不一致：y={y} lh={lh} h={h}"
+                    );
+                    assert_eq!(
+                        !band_visible(b, lh, y),
+                        old_skip(b, lh, y),
+                        "负形式不一致：y={y} lh={lh} h={h}"
+                    );
+                }
+            }
+        }
+    }
+    // 行号口径：row_visible 必须等价于「先算 y 再判」
+    for st in [0.0f32, 0.2, 10.2, 10.6, 86611.6] {
+        for row in [0.0f32, 9.0, 10.0, 10.6, 11.0, 23.0, 24.0, 86611.0] {
+            let y = base.y + (row - st) * 22.0;
+            assert_eq!(
+                row_visible(base, 22.0, st, row),
+                old_pos(base, 22.0, y),
+                "行号口径不一致：st={st} row={row}"
+            );
+        }
+    }
+    // P455 的现场形态：小数滚动（10.6）下第 10 行只剩 0.4 行在屏 ⇒ 必须判可见；
+    // 第 9 行整行已在屏外（y=24.8..46.8，控件顶 60）⇒ 必须判不可见
+    assert!(
+        row_visible(base, 22.0, 10.6, 10.0),
+        "半可见首行（0.4 行在屏）必须判可见"
+    );
+    assert!(
+        !row_visible(base, 22.0, 10.6, 9.0),
+        "屏外的上一行必须判不可见"
+    );
+    assert!(
+        !row_visible(base, 22.0, 0.0, -1.0),
+        "控件上方的行必须判不可见"
+    );
+    // 下缘：控件底 360；第 13 行 346..368 压线 ⇒ 可见，第 14 行 368..390 ⇒ 不可见
+    assert!(row_visible(base, 22.0, 0.0, 13.0), "底部压线的行必须判可见");
+    assert!(
+        !row_visible(base, 22.0, 0.0, 14.0),
+        "完全在控件下方的行必须判不可见"
+    );
+}

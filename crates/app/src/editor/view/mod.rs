@@ -198,7 +198,7 @@ impl EditorView {
             }
             let v = core.visual_row_of(line, 0);
             let y = bounds.y + (v as f32 - core.scroll_top) * lh;
-            if y + lh <= bounds.y || y >= bounds.y + bounds.height {
+            if !band_visible(bounds, lh, y) {
                 continue;
             }
             renderer.fill_quad(
@@ -251,7 +251,7 @@ impl EditorView {
             };
             let v = core.visual_row_of(line, 0);
             let y = bounds.y + (v as f32 - core.scroll_top) * lh;
-            if y + lh <= bounds.y || y >= bounds.y + bounds.height {
+            if !band_visible(bounds, lh, y) {
                 continue;
             }
             let color = match kind {
@@ -333,7 +333,7 @@ impl EditorView {
                         },
                     );
                 let y = bounds.y + (v as f32 + y_off - core.scroll_top) * lh;
-                if y + lh <= bounds.y || y >= bounds.y + bounds.height {
+                if !band_visible(bounds, lh, y) {
                     continue;
                 }
                 // 行号数字：仅逻辑行首段（设计 §4.1）。算法复刻关态
@@ -372,7 +372,7 @@ impl EditorView {
                                 }
                                 let yv =
                                     bounds.y + (r.v0 as f32 + bi as f32 - core.scroll_top) * lh;
-                                if yv + lh <= bounds.y || yv >= bounds.y + bounds.height {
+                                if !band_visible(bounds, lh, yv) {
                                     continue;
                                 }
                                 paint_composed_segment(
@@ -581,7 +581,7 @@ impl EditorView {
             // P66：只跳过完全在视口外的行；上下缘的半可见行照常绘制，
             // 越界部分由图层掩码裁掉（P59 时代的「不完整行跳过」退役——
             // 那是整行对齐的前提，也是行号钉死的共谋）
-            if y + lh <= bounds.y || y >= bounds.y + bounds.height {
+            if !band_visible(bounds, lh, y) {
                 continue;
             }
 
@@ -912,7 +912,7 @@ impl EditorView {
                         continue;
                     }
                     let y = bounds.y + (r.v0 as f32 + bi as f32 - core.scroll_top) * lh;
-                    if y + lh > bounds.y && y < bounds.y + bounds.height {
+                    if band_visible(bounds, lh, y) {
                         renderer.fill_quad(
                             renderer::Quad {
                                 bounds: Rectangle {
@@ -1037,7 +1037,7 @@ impl EditorView {
                         if last_seg <= max_vis_seg {
                             let v = base + last_seg as u32;
                             let y = bounds.y + (v as f32 - core.scroll_top) * lh;
-                            if y + lh > bounds.y && y < bounds.y + bounds.height {
+                            if band_visible(bounds, lh, y) {
                                 let cols = core.line_display_len(line);
                                 if let Some(x) = core.row_x(line, cols) {
                                     // 段相对：x 减末段起点像素（续行左缘）
@@ -1080,7 +1080,7 @@ impl EditorView {
                                 break;
                             }
                             let y = bounds.y + ((base + seg as u32) as f32 - core.scroll_top) * lh;
-                            if y + lh > bounds.y && y < bounds.y + bounds.height {
+                            if band_visible(bounds, lh, y) {
                                 if let Some(x) = core.row_x(line, idx) {
                                     // 段相对：续行字符标记从段起点起排
                                     let cx = bounds.x + gutter_w + x
@@ -1101,7 +1101,7 @@ impl EditorView {
                     continue;
                 }
                 let y = bounds.y + (line as f32 - core.scroll_top) * lh;
-                if y + lh <= bounds.y || y >= bounds.y + bounds.height {
+                if !band_visible(bounds, lh, y) {
                     continue;
                 }
                 if core.show_whitespace {
@@ -1205,7 +1205,7 @@ impl EditorView {
                 }
                 let v = core.visual_row_of(line, 0);
                 let y = bounds.y + (v as f32 - core.scroll_top) * lh;
-                if y + lh <= bounds.y || y >= bounds.y + bounds.height {
+                if !band_visible(bounds, lh, y) {
                     continue;
                 }
                 let mut g = tab;
@@ -1323,7 +1323,7 @@ impl EditorView {
                             continue;
                         }
                         let row = base_v as f32 + s as f32;
-                        if !row_band_visible(bounds, lh, core.scroll_top, row) {
+                        if !row_visible(bounds, lh, core.scroll_top, row) {
                             continue;
                         }
                         let seg_base = core.px_of_len(line, &text, seg_start, lens);
@@ -1333,7 +1333,7 @@ impl EditorView {
                     }
                 } else {
                     let row = line as f32;
-                    if row_band_visible(bounds, lh, core.scroll_top, row) {
+                    if row_visible(bounds, lh, core.scroll_top, row) {
                         let x0 = core.px_of_len(line, &text, c0, lens);
                         let x1 = core.px_of_len(line, &text, c1, lens);
                         draw_piece(x0, x1 - x0, row);
@@ -1383,7 +1383,7 @@ impl EditorView {
                     (line as u32, 0.0)
                 };
                 let y = bounds.y + (v as f32 - core.scroll_top) * lh;
-                if y + lh <= bounds.y || y >= bounds.y + bounds.height {
+                if !band_visible(bounds, lh, y) {
                     continue;
                 }
                 renderer.fill_quad(
@@ -1429,7 +1429,7 @@ impl EditorView {
         if let Some((r0, r1, c0, c1)) = core.active_block() {
             for line in r0..=r1 {
                 let y = bounds.y + (line as f32 - core.scroll_top) * lh + core.decoration_inset();
-                if y + lh <= bounds.y || y >= bounds.y + bounds.height {
+                if !band_visible(bounds, lh, y) {
                     continue;
                 }
                 let text = core.line_text_ref(line);
@@ -1529,7 +1529,7 @@ impl EditorView {
                                 continue;
                             }
                             let row = base + s as f32;
-                            if !row_band_visible(bounds, lh, core.scroll_top, row) {
+                            if !row_visible(bounds, lh, core.scroll_top, row) {
                                 continue;
                             }
                             let seg_base = core.px_of_len(line, &text, seg_start, lens);
@@ -1556,7 +1556,7 @@ impl EditorView {
                         }
                     } else {
                         let row = line as f32;
-                        if !row_band_visible(bounds, lh, core.scroll_top, row) {
+                        if !row_visible(bounds, lh, core.scroll_top, row) {
                             continue;
                         }
                         let x0 = core.px_of_len(line, &text, c0, lens);
@@ -1663,7 +1663,7 @@ impl EditorView {
                             continue;
                         }
                         let row = base + s as f32;
-                        if !row_band_visible(bounds, lh, core.scroll_top, row) {
+                        if !row_visible(bounds, lh, core.scroll_top, row) {
                             continue;
                         }
                         // 段相对：续行从文本区左缘起排
@@ -1696,7 +1696,7 @@ impl EditorView {
                     continue;
                 }
                 let row = line as f32;
-                if !row_band_visible(bounds, lh, core.scroll_top, row) {
+                if !row_visible(bounds, lh, core.scroll_top, row) {
                     continue;
                 }
                 let x0 = core.px_of_len(line, &text, start_col.min(lens), lens);
@@ -2020,15 +2020,24 @@ struct DrawFrame<'a> {
     reflow: Option<&'a ReflowLayout>,
 }
 
-/// P455：一行（或一个视觉段）在**屏幕空间**里是否还有可见带。
+/// A3（第 420 轮）：**屏幕空间可见带的唯一判据**——一段（行盒顶 `y`、高 `lh`）还占着
+/// 控件的哪一块吗。
 ///
-/// 判据必须与正文绘制那句 `y + lh <= bounds.y || y >= bounds.y + height` 同源：
-/// 滚动位置是**小数**（平滑滚动/触控板），`scroll_top = 86611.6` 时第 86611 行
-/// 仍有 0.4 行在屏上——按 `row < scroll_top` 去筛就会把这一行的选区带／命中底色／
-/// 链接下划线整条吃掉（用户现场：Ctrl+A 快速滑动后最上面那半行只有字没有蓝带）。
-fn row_band_visible(bounds: Rectangle, lh: f32, scroll_top: f32, row: f32) -> bool {
-    let y = bounds.y + (row - scroll_top) * lh;
+/// 全仓「这一行/这一段在屏上吗」只准走这两个函数：
+/// * [`band_visible`]：调用方自己算好 `y`（可含 `decoration_inset()`、折行段偏移等行内平移）；
+/// * [`row_visible`]：行号口径 `y = bounds.y + (row - scroll_top)·lh` 的便捷入口。
+///
+/// 判据必须与正文绘制同源：滚动位置是**小数**（平滑滚动/触控板），`scroll_top = 86611.6`
+/// 时第 86611 行仍有 0.4 行在屏上——按 `row < scroll_top` 去筛就会把这一行的选区带／
+/// 命中底色／链接下划线整条吃掉（用户现场：Ctrl+A 快速滑动后最上面那半行只有字没有蓝带）。
+/// 等价性由 `band_visible_matches_both_inline_forms_on_a_truth_grid` 逐格钉住。
+fn band_visible(bounds: Rectangle, lh: f32, y: f32) -> bool {
     y + lh > bounds.y && y < bounds.y + bounds.height
+}
+
+/// 一行（或一个视觉段）在屏上吗：`band_visible` 的行号口径入口（P455 的判据本体）。
+fn row_visible(bounds: Rectangle, lh: f32, scroll_top: f32, row: f32) -> bool {
+    band_visible(bounds, lh, bounds.y + (row - scroll_top) * lh)
 }
 
 impl Widget<crate::Message, Theme, iced::Renderer> for EditorView {
