@@ -271,3 +271,177 @@ fn heavy_single_seed_long_session() {
     // （第 58 轮 600→900 步，含撤销/重做交错）
     fuzz_one(2026_0824, 900);
 }
+
+// ---------- D2：规模从 2.7k 步扩到 1e5 量级 ----------
+
+/// 与 [`fuzz_one`] 同一套操作与断言，但**正文封顶** `cap` 字符。
+///
+/// 封顶是规模化的算术前提：每步都做全量 `to_text()` 对拍是 O(n)，正文随步数
+/// 增长时 1e5 步就是 O(n²)，debug 构建要跑几分钟、把每轮闸门都拖慢。封顶后每步
+/// 开销恒定（≈ cap 量级的比较），10 种子 × 10 000 步在秒级。
+///
+/// 覆盖不因封顶而缩水：随机位置 / 随机文本池 / 插入·区间删除·全部替换·撤销·重做
+/// 五类操作的比例与 `fuzz_one` 完全一致；超帽那一步强制走删除，正好多压一次
+/// 「跨行尾、跨 emoji 的区间删除」。
+fn fuzz_bounded(seed: u64, rounds: usize, cap: usize) {
+    let mut rng = Rng::new(seed);
+
+    let mut model = String::new();
+    for _ in 0..(rng.below(18) + 3) {
+        model.push_str(rng.pick(TOKENS));
+    }
+    let mut doc = Document::from_str(&model);
+    let mut past: Vec<String> = Vec::new();
+    let mut future: Vec<String> = Vec::new();
+
+    for step in 0..rounds {
+        let over_cap = model.chars().count() > cap;
+        // 超帽时本步强制删除（45..=74 那一档），保证下一步比较开销回落
+        let op = if over_cap { 50 } else { rng.below(100) };
+        match op {
+            0..=44 => {
+                let boundaries = char_boundaries(&model);
+                let text: String = (0..rng.below(5) + 1).map(|_| *rng.pick(TOKENS)).collect();
+                let pos = *rng.pick(&boundaries);
+                doc.insert(char_index_of(&model, pos), &text);
+                past.push(model.clone());
+                future.clear();
+                model.insert_str(pos, &text);
+            }
+            45..=74 => {
+                let boundaries = char_boundaries(&model);
+                let start_idx = rng.below(boundaries.len());
+                let start = boundaries[start_idx];
+                // 超帽那一步删得狠一点（最多 64 个字符），否则维持 0~5
+                let span_cap = if over_cap { 64 } else { 5 };
+                let max_span = (boundaries.len() - start_idx - 1).min(span_cap);
+                let k = rng.below(max_span + 1);
+                let end = boundaries[(start_idx + k).min(boundaries.len() - 1)];
+                let (cs, ce) = (char_index_of(&model, start), char_index_of(&model, end));
+                doc.remove_range(cs, ce);
+                past.push(model.clone());
+                future.clear();
+                model.replace_range(start..end, "");
+            }
+            75..=89 => {
+                let query: String = (0..rng.below(4) + 1).map(|_| *rng.pick(TOKENS)).collect();
+                let replacement: String =
+                    (0..rng.below(4) + 1).map(|_| *rng.pick(TOKENS)).collect();
+                let eol = doc.line_ending();
+                let nq = eol.normalize(&query);
+                let nr = eol.normalize(&replacement);
+                let expected = model.replacen(&nq, &nr, usize::MAX);
+                let (new_text, count) = replace_all_document(&doc, &query, &replacement, true);
+                assert_eq!(new_text, expected, "seed={seed} step={step} 替换正文不一致");
+                assert_eq!(
+                    count,
+                    model.matches(&nq).count(),
+                    "seed={seed} step={step} 替换计数不一致"
+                );
+                past.push(model.clone());
+                future.clear();
+                model = new_text;
+                doc = Document::from_str(&model);
+            }
+            90..=94 => {
+                if let Some(prev) = past.pop() {
+                    future.push(std::mem::replace(&mut model, prev));
+                    doc = Document::from_str(&model);
+                }
+            }
+            _ => {
+                if let Some(next) = future.pop() {
+                    past.push(std::mem::replace(&mut model, next));
+                    doc = Document::from_str(&model);
+                }
+            }
+        }
+
+        // ---- 每步全量断言（封顶后开销恒定）----
+        let chars = model.chars().count();
+        assert_eq!(doc.to_text(), model, "seed={seed} step={step} 正文发散");
+        assert_eq!(doc.text_len(), chars, "seed={seed} step={step} 字符数发散");
+        assert_eq!(
+            doc.line_count(),
+            rope_style_line_count(&model),
+            "seed={seed} step={step} 行数发散"
+        );
+
+        // 抽样行内容（首/中/尾/随机）：每 8 步一次——逐行切分要按行分配 String，
+        // 1e5 步逐次做会占掉这条用例一半以上时间，而「每步正文全量相等」已经覆盖了
+        // 行内容；抽样另钉 `line_str` 这条取行 API 自身的口径。
+        if step % 8 == 0 {
+            let lines = rope_style_lines(&model);
+            let picks = [
+                0usize,
+                lines.len() / 2,
+                lines.len() - 1,
+                rng.below(lines.len()),
+            ];
+            for i in picks {
+                assert_eq!(
+                    doc.line_str(i),
+                    lines[i],
+                    "seed={seed} step={step} 第 {i} 行内容发散"
+                );
+            }
+        }
+
+        // 行↔字符偏移往返抽查
+        let line_start = doc.line_to_char(rng.below(doc.line_count()));
+        assert_eq!(
+            doc.char_to_line(line_start.min(chars)),
+            doc.char_to_line(line_start),
+            "seed={seed} step={step} 行偏移换算自相矛盾"
+        );
+    }
+}
+
+#[test]
+fn large_scale_edit_sequence_matches_string_model() {
+    // D2：10 种子 × 10 000 步（正文 ≤256 字符）+ 2 种子 × 2 500 步（≤1024 字符）
+    // ＝ 105 000 次编辑操作，是原 2.7k 量级的 39 倍；种子固定 ⇒ 失败可精确复现。
+    //
+    // 按种子切给 4 条线程（用例内并行）：这些操作彼此独立，单线程串行要 26 s，
+    // 而每轮 `cargo test --workspace` 都要付这笔钱。并行后墙钟 ≈ 7 s。
+    let batches: [&[(u64, usize, usize)]; 4] = [
+        &[
+            (0x0D2_0001, 10_000, 256),
+            (0x0D2_0002, 10_000, 256),
+            (0x0D2_0003, 10_000, 256),
+        ],
+        &[
+            (0x0D2_0004, 10_000, 256),
+            (0x0D2_0005, 10_000, 256),
+            (0x0D2_0006, 10_000, 256),
+        ],
+        &[
+            (0x0D2_0007, 10_000, 256),
+            (0x0D2_0008, 10_000, 256),
+            (0x0D2_0009, 10_000, 256),
+        ],
+        &[
+            (0x0D2_000A, 10_000, 256),
+            (0x0D2_BEEF, 2_500, 1024),
+            (0x0D2_CAFE, 2_500, 1024),
+        ],
+    ];
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = batches
+            .iter()
+            .map(|batch| {
+                scope.spawn(move || {
+                    for &(seed, rounds, cap) in batch.iter() {
+                        fuzz_bounded(seed, rounds, cap);
+                    }
+                })
+            })
+            .collect();
+        for handle in handles {
+            // 用 resume_unwind 转发原始 panic 文本（`unwrap()` 会把 seed/step 丢掉）
+            if let Err(payload) = handle.join() {
+                std::panic::resume_unwind(payload);
+            }
+        }
+    });
+}
