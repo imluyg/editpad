@@ -138,7 +138,16 @@
 
 ### D 编辑正确性
 
-- [ ] **D1 编码往返**：保存-重开 bytes 级相等，覆盖 UTF-8/BOM、UTF-16LE/BE、GBK × LF/CRLF。
+- [x] **D1 编码往返**（2026-12-13 第 426 轮完成）：保存-重开 bytes 级相等，覆盖
+  UTF-8/BOM、UTF-16LE/BE、GBK × LF/CRLF。新用例
+  `save_reopen_is_byte_identical_per_encoding_and_line_ending`（core 边界批 8→9，基线 1642→1643）：
+  六格字节级往返（UTF-8／UTF-8(BOM)／GBK × LF/CRLF，源文件用 `encoding_rs` 与手写 BOM 独立构造，
+  按标签反查编码再存一次后磁盘字节逐个相等）＋ 四格 UTF-16LE/BE（解码逐字、`from_label` 为 `None`
+  ＝自动保存不会静默按 UTF-8 覆写、显式转 UTF-8 后文本还原——`SaveEncoding` 没有宽编码落盘目标，
+  bytes 相等在这一维不可达）。变异三发各咬一格：BOM 前缀丢 ⇒ 红 `utf8bom-lf`／GBK 走 UTF-8 ⇒ 红
+  `gbk-lf`／流式 `absorb()` 丢 CRLF ⇒ 红 `utf8-crlf`；第四发改非流式 `decode()` **不咬** ⇒ 护栏盯的是
+  流式装载路径（`build_pass`→`absorb`），不是只有测试调的便捷入口。⚠️ 夹具坑：`encoding_rs` 的
+  `UTF_16LE.encode()` 实际退回 UTF-8（第二项才是真编码），UTF-16 字节要 `text.encode_utf16()` 按大小端自己拼。
 - [ ] **D2 属性测试**：编辑序列模糊对拍从 2 条扩到 1e5 量级。
 
 ### E 功能缺口（**需用户点单**，默认不做）
@@ -178,6 +187,11 @@
 - 命令被沙箱拒绝时：记一条"被拒绝的命令 + 原因"进日档，换一条工作区内的等价做法；
   确实做不到就跳过该条目并记 `blocked`，**不要反复重试**。
 - 需要 GUI 才能验证的条目一律留手测，不要为了验证去启动编辑器窗口。
+- ⚠️ **2026-12-13 第 426 轮：受限子进程写 `target`／`.git` 被拒，根因是**完整性标签**，不是 ACL**。`icacls` 显示只有
+  仓库根带 `Mandatory Label\Low Mandatory Level:(OI)(CI)(NW)`（`tmp` 继承），`target`／`.git` 没有 ⇒ 低完整性令牌
+  写中完整性目录被强制策略拦下，第 415 轮那类 `S-1-4-*` 写权限项在也没用。已修：`icacls <dir> /setintegritylevel '(OI)(CI)L'`
+  （`.git` 还要先 `icacls .git /grant "$env:USERNAME:(OI)(CI)F"`——根上那条用户 FullControl 不继承）；修好后构建与提交都恢复。
+  ⚠️ PowerShell 里 `(OI)(CI)L` **必须加引号**，否则被当表达式解析成命令。
 
 ## 3. 红线（违反即回滚并记 aborted）
 

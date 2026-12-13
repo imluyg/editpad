@@ -1,13 +1,14 @@
 //! 健壮性边界输入批（P49，第 39 轮建议 1 落地 · core 层）。
 //!
 //! 钉住契约：空文档 / 单行无换行 / 超长行 / 4 字节 emoji / CRLF 混合 /
-//! 非法 UTF-8 / 空文件 / 重复加载同一文件 / 保存往返——全程不 panic、
-//! 度量（字符/字节/行数）一致、行尾与编码判定符合既有语义。
+//! 非法 UTF-8 / 空文件 / 重复加载同一文件 / 保存往返 / 编码 × 行尾的字节级
+//! 往返（UTF-8、UTF-8 BOM、GBK × LF/CRLF，外加 UTF-16LE/BE 的只读口径）
+//! ——全程不 panic、度量（字符/字节/行数）一致、行尾与编码判定符合既有语义。
 //! app 层的「超大行号跳转 / 重复打开 / 加载中关窗」见 main.rs 对应测试。
 
 use editpad_core::{
-    find_all_document, load_document_streaming, replace_all_document, CoreError, Document,
-    LineEnding,
+    find_all_document, load_document_streaming, replace_all_document, save_document_encoded,
+    CoreError, Document, LineEnding, SaveEncoding,
 };
 use std::path::PathBuf;
 
@@ -214,6 +215,189 @@ fn invalid_utf8_falls_back_to_gbk_and_pins_replacement() {
     let loaded = load_document_streaming(&empty_path, |_| {}).unwrap();
     assert!(loaded.doc.is_empty());
     assert_eq!(loaded.encoding, "UTF-8");
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+// ---------- 编码 × 行尾：保存-重开 bytes 级相等（D1） ----------
+
+/// D1：一次「重开 → 按认出的编码存回去」的**字节级**往返，覆盖
+/// UTF-8 / UTF-8(BOM) / GBK × LF / CRLF 六格。
+///
+/// 源文件**不经本仓保存管线**生成：GBK 与 UTF-16 的字节由 `encoding_rs`
+/// 直接产出，BOM 前缀是手写字面量。否则「写盘器与读盘器一起错」也能自洽
+/// 通过，护栏就失去证据力。
+///
+/// 口径说明：字节相等的**前提是编码没变**。P67 规定「新载入的文件回到默认
+/// UTF-8 偏好」（`Tab::save_encoding = None`，显式保存会给转码知情提示），
+/// 故这里模拟的是「标签反查成落盘编码、用户没改编码」那条路——自动保存
+/// 走的也是它（`autosave::autosave_encoding` 先认偏好、再认标签）。
+///
+/// UTF-16LE/BE 单独一组：`SaveEncoding` 没有宽编码目标 ⇒ 打开一个 UTF-16
+/// 文件**按设计不可能**字节级存回，自动保存也会跳过该页（app 侧
+/// `autosave_encoding` 返回 `None`、页保持置脏）。宽编码钉三条：解码逐字
+/// 相等、标签反查不到落盘编码（= 没有静默覆写目标）、显式转 UTF-8 后重开
+/// 文本逐字相等。
+#[test]
+fn save_reopen_is_byte_identical_per_encoding_and_line_ending() {
+    let dir = scratch("d1-byte-roundtrip");
+
+    // (档名, 源字节, 期望标签, 期望正文, 反查编码)
+    let utf8_lf = "第一行\nsecond 😀 line\n";
+    let utf8_crlf = "第一行\r\nsecond 😀 line\r\n";
+    let bom_lf = "BOM 内容 中文\n第二行\n";
+    let bom_crlf = "BOM 内容 中文\r\n第二行\r\n";
+    let gbk_lf = "简体中文 测试\n第二行\n";
+    let gbk_crlf = "简体中文 测试\r\n第二行\r\n";
+
+    let gbk = |text: &str| {
+        let (bytes, _, had_errors) = encoding_rs::GBK.encode(text);
+        assert!(!had_errors, "GBK 夹具必须可完全映射");
+        bytes.into_owned()
+    };
+    let with_bom = |text: &str| {
+        let mut bytes = vec![0xEF, 0xBB, 0xBF];
+        bytes.extend_from_slice(text.as_bytes());
+        bytes
+    };
+
+    let cases: [(&str, Vec<u8>, &str, &str, SaveEncoding); 6] = [
+        (
+            "utf8-lf",
+            utf8_lf.as_bytes().to_vec(),
+            "UTF-8",
+            utf8_lf,
+            SaveEncoding::Utf8,
+        ),
+        (
+            "utf8-crlf",
+            utf8_crlf.as_bytes().to_vec(),
+            "UTF-8",
+            utf8_crlf,
+            SaveEncoding::Utf8,
+        ),
+        (
+            "utf8bom-lf",
+            with_bom(bom_lf),
+            "UTF-8(BOM)",
+            bom_lf,
+            SaveEncoding::Utf8Bom,
+        ),
+        (
+            "utf8bom-crlf",
+            with_bom(bom_crlf),
+            "UTF-8(BOM)",
+            bom_crlf,
+            SaveEncoding::Utf8Bom,
+        ),
+        ("gbk-lf", gbk(gbk_lf), "GBK", gbk_lf, SaveEncoding::Gbk),
+        (
+            "gbk-crlf",
+            gbk(gbk_crlf),
+            "GBK",
+            gbk_crlf,
+            SaveEncoding::Gbk,
+        ),
+    ];
+
+    for (tag, source, label, text, expected_encoding) in cases {
+        let path = dir.join(format!("{tag}.txt"));
+        std::fs::write(&path, &source).unwrap();
+
+        let loaded = load_document_streaming(&path, |_| {}).unwrap();
+        assert_eq!(loaded.encoding, label, "{tag}：编码标签");
+        assert_eq!(loaded.doc.to_text(), text, "{tag}：重开正文必须逐字相等");
+        let expected_eol = if text.contains("\r\n") {
+            LineEnding::CrLf
+        } else {
+            LineEnding::Lf
+        };
+        assert_eq!(loaded.doc.line_ending(), expected_eol, "{tag}：主导行尾");
+
+        let back = SaveEncoding::from_label(loaded.encoding)
+            .unwrap_or_else(|| panic!("{tag}：标签 {label} 必须能反查落盘编码"));
+        assert_eq!(back, expected_encoding, "{tag}：标签反查");
+
+        save_document_encoded(&path, &loaded.doc, back).unwrap();
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            source,
+            "{tag}：未编辑的页按认出的编码存回，磁盘字节必须与源文件逐个相等"
+        );
+    }
+
+    // ---------- 宽编码：解码逐字相等，但没有字节级落盘目标 ----------
+    // (档名, 大端?, BOM, 期望标签, 正文)
+    let wide: [(&str, bool, [u8; 2], &str, String); 4] = [
+        (
+            "utf16le-lf",
+            false,
+            [0xFF, 0xFE],
+            "UTF-16LE",
+            "宽编码 中文🚀\n第二行\n".to_owned(),
+        ),
+        (
+            "utf16le-crlf",
+            false,
+            [0xFF, 0xFE],
+            "UTF-16LE",
+            "宽编码 中文🚀\r\n第二行\r\n".to_owned(),
+        ),
+        (
+            "utf16be-lf",
+            true,
+            [0xFE, 0xFF],
+            "UTF-16BE",
+            "宽编码 中文🚀\n第二行\n".to_owned(),
+        ),
+        (
+            "utf16be-crlf",
+            true,
+            [0xFE, 0xFF],
+            "UTF-16BE",
+            "宽编码 中文🚀\r\n第二行\r\n".to_owned(),
+        ),
+    ];
+
+    for (tag, big_endian, bom, label, text) in wide {
+        // 自己拼 UTF-16 字节：encoding_rs 的 `encode()` 对 UTF-16LE/BE 实际
+        // 退回 UTF-8（WHATWG 没有定义 UTF-16 编码器，它如实回报第二项），
+        // 拿它当夹具会产生「UTF-8 字节贴 UTF-16 BOM」的假样本。
+        let mut source = bom.to_vec();
+        for unit in text.encode_utf16() {
+            source.extend_from_slice(&if big_endian {
+                unit.to_be_bytes()
+            } else {
+                unit.to_le_bytes()
+            });
+        }
+
+        let path = dir.join(format!("{tag}.txt"));
+        std::fs::write(&path, &source).unwrap();
+
+        let loaded = load_document_streaming(&path, |_| {}).unwrap();
+        assert_eq!(loaded.encoding, label, "{tag}：编码标签");
+        assert_eq!(loaded.doc.to_text(), text, "{tag}：宽编码解码必须逐字相等");
+        assert!(
+            SaveEncoding::from_label(loaded.encoding).is_none(),
+            "{tag}：宽编码没有落盘目标 ⇒ 自动保存必须跳过该页，不得静默按 UTF-8 覆写"
+        );
+
+        // 显式另存为 UTF-8：转码是用户显式选择，文本必须逐字还原。
+        save_document_encoded(&path, &loaded.doc, SaveEncoding::Utf8).unwrap();
+        assert_ne!(
+            std::fs::read(&path).unwrap(),
+            source,
+            "{tag}：UTF-8 落盘与 UTF-16 源字节本就不同（转码事实，不是缺陷）"
+        );
+        let reopened = load_document_streaming(&path, |_| {}).unwrap();
+        assert_eq!(reopened.encoding, "UTF-8", "{tag}：转码后标签");
+        assert_eq!(
+            reopened.doc.to_text(),
+            text,
+            "{tag}：转码后重开文本必须逐字相等"
+        );
+    }
 
     std::fs::remove_dir_all(&dir).ok();
 }
