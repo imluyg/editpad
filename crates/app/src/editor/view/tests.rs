@@ -7505,3 +7505,255 @@ fn partial_top_row_band_pins_across_hscroll_at_fractional_scroll() {
         "小数滚动下行号数字不见了（{rows_digit} 行 / {n_digit} px）"
     );
 }
+
+// ---------- A2 第三格：多行选区 × 小数滚动 × 横滚 ----------
+
+/// A2 第三格（第 418 轮）：**多行选区**的两端各压在一条半可见行上
+/// （首行 0.8 行在屏、末行 0.84 行在屏），同时横向滚过 80 px。
+///
+/// 前两格各守一条边：P455 只看半可见**首**行；第 417 轮那格把首行与横滚叠起来，
+/// 但选区仍只是「从某行第 30 列起」的一段。多行选区特有的形态是**两端都是半行、
+/// 中间整行的带必须首尾相接**——「只要整行在屏才画带」这类判据的症状正是「中间行
+/// 有带、两端被吃掉」，单行夹具照不出来。
+///
+/// 判据：①③ 两端半行都要有带（存在性）；②④ 带的两端边缘按公式钉住；⑤ 自证横滚
+/// 生效；⑥⑦ 中间满行的量与带缝；⑧ 行号栏干净；⑨ 带在字也在；⑩ 负向对照——选区
+/// 缩到第 22 行后，底部半行必须一格带都没有。
+#[test]
+fn multi_line_selection_bands_cover_both_half_visible_ends_across_hscroll() {
+    use super::super::CursorPos;
+    const SCROLL_LEFT: f32 = 80.0;
+    const SCROLL_TOP: f32 = 10.2;
+    let (ox, oy) = (50.0f32, 60.0f32);
+    let core = EditorHandle::default();
+    let lh = core.borrow().line_height();
+    let inset = core.borrow().decoration_inset();
+    {
+        let mut c = core.borrow_mut();
+        let doc: String = (0..40)
+            .map(|i| format!("row-{i:03} {}\n", "x".repeat(96)))
+            .collect();
+        c.reset_document(editpad_core::Document::from_str(&doc));
+        c.set_viewport_width(600.0);
+        c.set_viewport_height(300.0);
+        c.blink_on = false;
+        // 滚动条淡出动画会让条色混进「带色」判据（P114/P118 同口径）
+        c.sb_activity = None;
+        // 第 10 行剩 0.8 行在屏（顶）；视口 300 = 13.6 行 ⇒ 第 23 行剩 0.84 行在屏（底）
+        c.scroll_top = SCROLL_TOP;
+        // 多行选区：从半可见首行的第 30 列起，到半可见末行的第 40 列止
+        c.anchor = Some(CursorPos { line: 10, col: 30 });
+        c.cursor = CursorPos { line: 23, col: 40 };
+        c.scroll_left = 0.0;
+    }
+    let frame = |scroll_left: f32, cursor: CursorPos| -> tiny_skia::Pixmap {
+        {
+            let mut c = core.borrow_mut();
+            c.scroll_left = scroll_left;
+            c.cursor = cursor;
+        }
+        let mut view = EditorView {
+            core: core.clone(),
+            font: BODY_FONT,
+            zoom_accum: 0.0,
+        };
+        let mut renderer = iced::Renderer::new(BODY_FONT, Pixels(16.0));
+        let mut tree = Tree::empty();
+        let limits = layout::Limits::new(Size::new(600.0, 300.0), Size::new(600.0, 300.0));
+        let node = view.layout(&mut tree, &renderer, &limits);
+        // 控件整体右移/下移：行号栏与正文左缘都不贴位图边，越界墨迹才看得出来
+        let node = node.translate(iced::Vector::new(ox, oy));
+        let lyt = Layout::new(&node);
+        let (w, h) = (700u32, 500u32);
+        let viewport_rect = Rectangle::with_size(Size::new(w as f32, h as f32));
+        let viewport = iced_graphics::Viewport::with_physical_size(Size::new(w, h), 1.0);
+        let mut pixels = tiny_skia::Pixmap::new(w, h).expect("pixmap");
+        pixels.fill(tiny_skia::Color::from_rgba8(255, 255, 255, 255));
+        let mut mask = tiny_skia::Mask::new(w, h).expect("mask");
+        view.draw(
+            &tree,
+            &mut renderer,
+            &Theme::Light,
+            &iced::advanced::renderer::Style::default(),
+            lyt,
+            mouse::Cursor::Unavailable,
+            &viewport_rect,
+        );
+        renderer.draw(
+            &mut pixels.as_mut(),
+            &mut mask,
+            &viewport,
+            &[viewport_rect],
+            Color::WHITE,
+        );
+        pixels
+    };
+    let base = frame(0.0, CursorPos { line: 23, col: 40 });
+    let moved = frame(SCROLL_LEFT, CursorPos { line: 23, col: 40 });
+    // 负向对照帧：选区只到第 22 行（底部半行不该有带）
+    let short = frame(SCROLL_LEFT, CursorPos { line: 22, col: 40 });
+    // 度量（含行内 xs）以**画完一帧之后**为准：`refresh_row_layouts` 在 layout 里注入
+    let gw = core.borrow().gutter_width();
+    assert!(gw > 20.0, "夹具自证：行号栏该有宽度（实得 {gw}）");
+    let px_of = |line: usize, col: usize| -> f32 {
+        let c = core.borrow();
+        let text = c.line_text_ref(line).to_string();
+        let lens = c.line_display_len(line);
+        c.px_of_len(line, &text, col, lens)
+    };
+    let body_x0 = (ox + gw).ceil() as u32;
+    let body_x1 = ox as u32 + 600;
+    let row_y = |r: f32| -> f32 { oy + (r - SCROLL_TOP) * lh };
+    let band_y = |r: f32| -> f32 { row_y(r) + inset };
+    // 顶部半可见行 = 第 10 行；fence_top 是它带的下一条边界（第 11 行的带顶）
+    let fence_top = band_y(11.0).floor() as u32;
+    let bot0 = band_y(23.0).ceil() as u32;
+    let y0 = oy as u32;
+    let y1 = (oy + 300.0) as u32;
+    let colored_at = |px: &tiny_skia::Pixmap, x: u32, y: u32| -> bool {
+        px.pixel(x, y)
+            .map(|p| ((p.red() as i32) - (p.blue() as i32)).abs() >= 25)
+            .unwrap_or(false)
+    };
+    let dark_at = |px: &tiny_skia::Pixmap, x: u32, y: u32| -> bool {
+        px.pixel(x, y).map(|p| p.red() < 60).unwrap_or(false)
+    };
+    // 区间统计：(彩色像素数, 最左列, 最右列)
+    let span = |px: &tiny_skia::Pixmap, ya: u32, yb: u32| -> (u32, u32, u32) {
+        let (mut n, mut lo, mut hi) = (0u32, u32::MAX, 0u32);
+        for y in ya..yb {
+            for x in body_x0..body_x1 {
+                if colored_at(px, x, y) {
+                    n += 1;
+                    lo = lo.min(x);
+                    hi = hi.max(x);
+                }
+            }
+        }
+        (n, lo, hi)
+    };
+    let line_ink = |px: &tiny_skia::Pixmap, y: u32| -> u32 {
+        (body_x0..body_x1).filter(|&x| colored_at(px, x, y)).count() as u32
+    };
+    let (n_top, lo_top, _) = span(&moved, y0, fence_top);
+    let (n_bot, _, hi_bot) = span(&moved, bot0, y1);
+    let (_, lo_base, _) = span(&base, y0, fence_top);
+    // 先把所有读数一次算完再断言：变异探针要看到「哪几格红、哪几格仍绿」；
+    // 断言按 ①②③… 顺序先失败会把后面几格的读数一起藏起来。
+    let mids: Vec<u32> = (11..=22)
+        .map(|r| line_ink(&moved, (row_y(r as f32) + lh / 2.0) as u32))
+        .collect();
+    let mid_max = *mids.iter().max().expect("应有满行");
+    let mid_min = *mids.iter().min().expect("应有满行");
+    let gap_rows: Vec<u32> = (y0..y1).filter(|&y| line_ink(&moved, y) <= 20).collect();
+    let (gx0, gx1) = (ox as u32, (ox + gw) as u32 - 2);
+    let (mut g_dark, mut g_color) = (0u32, 0u32);
+    for y in y0..y1 {
+        for x in gx0..gx1 {
+            if dark_at(&moved, x, y) {
+                g_dark += 1;
+            }
+            if colored_at(&moved, x, y) {
+                g_color += 1;
+            }
+        }
+    }
+    let dark_in = |px: &tiny_skia::Pixmap, ya: u32, yb: u32| -> u32 {
+        let mut n = 0u32;
+        for y in ya..yb {
+            for x in body_x0..body_x1 {
+                if dark_at(px, x, y) {
+                    n += 1;
+                }
+            }
+        }
+        n
+    };
+    let (d_top, d_bot) = (dark_in(&moved, y0, fence_top), dark_in(&moved, bot0, y1));
+    let (n_bot_short, _, _) = span(&short, bot0, y1);
+    let mid_short = line_ink(&short, (row_y(22.0) + lh / 2.0) as u32);
+    eprintln!(
+        "[A2-3] 顶部半行 y {y0}..{fence_top}：{n_top} px，左缘 {lo_top}（不横滚 {lo_base}）；\
+         底部半行 y {bot0}..{y1}：{n_bot} px，右缘 {hi_bot}（gw={gw}，lh={lh}，inset={inset}）"
+    );
+    eprintln!("[A2-3] 中间满行带量（11..=22）：{mids:?}");
+    eprintln!(
+        "[A2-3] 空扫描线 {} 条（首条 {:?}）",
+        gap_rows.len(),
+        gap_rows.first()
+    );
+    eprintln!("[A2-3] 行号栏（x {gx0}..{gx1}）：近黑 {g_dark} px、带色 {g_color} px");
+    eprintln!("[A2-3] 两端半行的正文近黑：顶部 {d_top} px、底部 {d_bot} px");
+    eprintln!(
+        "[A2-3] 负向对照（选区止于第 22 行）：底部半行 {n_bot_short} px、第 22 行 {mid_short} px"
+    );
+    // ① 顶部半可见行有带
+    assert!(
+        n_top > 200,
+        "多行选区的半可见**首**行没有带（{n_top} px）：两端半行被整行可见判据吃掉"
+    );
+    // ③ 底部半可见行有带
+    assert!(
+        n_bot > 200,
+        "多行选区的半可见**末**行没有带（{n_bot} px）：两端半行被整行可见判据吃掉"
+    );
+    // ② 带左缘 = 行号栏右缘 + 第 10 行第 30 列像素 − scroll_left（±2 px）
+    let expect_lo = ox + gw + px_of(10, 30) - SCROLL_LEFT;
+    assert!(
+        (lo_top as f32 - expect_lo).abs() <= 2.0,
+        "半可见首行的带左缘 {lo_top} ≠ 期望 {expect_lo}（行号栏右缘 {} + 第 30 列 {} − {SCROLL_LEFT}）",
+        ox + gw,
+        px_of(10, 30)
+    );
+    // ④ 带右缘 = 行号栏右缘 + 第 23 行第 40 列像素 − scroll_left（±3 px：末列字形不占满格）
+    let expect_hi = ox + gw + px_of(23, 40) - SCROLL_LEFT;
+    assert!(
+        (hi_bot as f32 - expect_hi).abs() <= 3.0,
+        "半可见末行的带右缘 {hi_bot} ≠ 期望 {expect_hi}（行号栏右缘 {} + 第 40 列 {} − {SCROLL_LEFT}）",
+        ox + gw,
+        px_of(23, 40)
+    );
+    // ⑤ 自证横滚生效：顶部半行带左缘两档恰好差 scroll_left
+    assert!(
+        ((lo_base as f32 - lo_top as f32) - SCROLL_LEFT).abs() <= 2.0,
+        "横滚位移对不上：带左缘 {lo_base} → {lo_top}（应差 {SCROLL_LEFT} px）"
+    );
+    // ⑥ 中间满行（11..=22）逐行有带、且量相当
+    assert!(
+        mid_min > 100,
+        "中间满行的带量塌了：{mids:?}（最小 {mid_min} px）"
+    );
+    assert!(
+        mid_min * 2 >= mid_max,
+        "满行之间的带量相差一倍以上：{mids:?}"
+    );
+    // ⑦ 带缝：多行选区的带必须首尾相接——每一扫描线都得有带
+    assert!(
+        gap_rows.is_empty(),
+        "多行选区的带出现 {} 条空扫描线（首条 y={:?}）：相邻行的带没有首尾相接",
+        gap_rows.len(),
+        gap_rows.first()
+    );
+    // ⑧ 行号栏：不许有正文近黑墨迹，也不许有带色
+    assert_eq!(
+        g_dark, 0,
+        "多行选区 + 横滚后正文画进了行号栏（{g_dark} px 近黑）"
+    );
+    assert_eq!(
+        g_color, 0,
+        "多行选区 + 横滚后选区带盖到了行号栏（{g_color} px 彩色）"
+    );
+    // ⑨ 两端半可见行同时有正文墨迹（带在字也在）
+    assert!(d_top > 50, "半可见首行只剩带、没有正文墨迹（{d_top} px）");
+    assert!(d_bot > 50, "半可见末行只剩带、没有正文墨迹（{d_bot} px）");
+    // ⑩ 负向对照：选区缩到第 22 行后，底部半行必须一格带都没有，
+    //    而第 22 行（此时是选中末行）仍要有带
+    assert_eq!(
+        n_bot_short, 0,
+        "选区没到第 23 行，底部半行却有 {n_bot_short} px 带：③ 的判据只是「底部有彩色」"
+    );
+    assert!(
+        mid_short > 100,
+        "负向对照失效：第 22 行该有的带也没了（{mid_short} px）"
+    );
+}
