@@ -3713,6 +3713,151 @@ fn body_ink_never_bleeds_into_the_gutter_under_horizontal_scroll() {
     );
 }
 
+/// R1（第 416 轮）：P456 那条护栏是**纯负向断言**——「行号栏里近黑墨迹 = 0」
+/// 在「行号整栏消失」时同样成立（两件事都给 0）。而 `docs/days/2026-12-13.md`
+/// §3.1 记的机制（`adjust_clip_mask` 整张重建、父子层是**替换不是求交**）恰好会
+/// 造出「行号整栏没了」这个形态——旧护栏对它完全失明（变异读数见日档）。
+///
+/// 这条补正向断言：**横滚前后行号栏都要有数字墨迹**，且数字列区间钉住（±2px）、
+/// 墨迹量不塌（±25%）。两帧共用同一个 `EditorHandle`（度量只测一次），渲染器
+/// 各自新建；判据只吃同帧内的颜色事实，不跨帧比字形度量。
+#[test]
+fn gutter_digits_keep_ink_and_pin_columns_across_horizontal_scroll() {
+    let core = EditorHandle::default();
+    {
+        let mut c = core.borrow_mut();
+        let doc: String = (0..40)
+            .map(|i| format!("row-{i:03} abcdefghijklmnopqrstuvwxyz\n"))
+            .collect();
+        c.reset_document(editpad_core::Document::from_str(&doc));
+        c.set_viewport_width(600.0);
+        c.set_viewport_height(300.0);
+        // 闪断的一帧会让像素抖动，与 P456 同口径地钉住
+        c.blink_on = false;
+        c.scroll_top = 0.0;
+    }
+    let (ox, oy) = (50.0f32, 60.0f32);
+    let frame = |scroll_left: f32| -> tiny_skia::Pixmap {
+        core.borrow_mut().scroll_left = scroll_left;
+        let mut view = EditorView {
+            core: core.clone(),
+            font: BODY_FONT,
+            zoom_accum: 0.0,
+        };
+        let mut renderer = iced::Renderer::new(BODY_FONT, Pixels(16.0));
+        let mut tree = Tree::empty();
+        let limits = layout::Limits::new(Size::new(600.0, 300.0), Size::new(600.0, 300.0));
+        let node = view.layout(&mut tree, &renderer, &limits);
+        // 控件整体右移/下移：行号栏左缘不与位图左缘重合，越界墨迹才看得出来
+        let node = node.translate(iced::Vector::new(ox, oy));
+        let lyt = Layout::new(&node);
+        let (w, h) = (700u32, 500u32);
+        let viewport_rect = Rectangle::with_size(Size::new(w as f32, h as f32));
+        let viewport = iced_graphics::Viewport::with_physical_size(Size::new(w, h), 1.0);
+        let mut pixels = tiny_skia::Pixmap::new(w, h).expect("pixmap");
+        pixels.fill(tiny_skia::Color::from_rgba8(255, 255, 255, 255));
+        let mut mask = tiny_skia::Mask::new(w, h).expect("mask");
+        view.draw(
+            &tree,
+            &mut renderer,
+            &Theme::Light,
+            &iced::advanced::renderer::Style::default(),
+            lyt,
+            mouse::Cursor::Unavailable,
+            &viewport_rect,
+        );
+        renderer.draw(
+            &mut pixels.as_mut(),
+            &mut mask,
+            &viewport,
+            &[viewport_rect],
+            Color::WHITE,
+        );
+        pixels
+    };
+    let base = frame(0.0);
+    // 行号栏宽度以**画完一帧之后**的度量为准（首帧之前是偏宽的兜底值，P456 已记）
+    let gw = core.borrow().gutter_width();
+    assert!(gw > 20.0, "夹具自证：行号栏该有宽度（实得 {gw}）");
+    // 数字窗口：左缘进来躲开变更条带与书签点，右缘到「栏右缘 − GUTTER_MIN」
+    //（P66附 的右对齐契约），不含栏底 quad 的边界像素
+    let x0 = ox as u32 + CHANGE_STRIP_W as u32;
+    let x1 = (ox + gw - GUTTER_MIN) as u32;
+    let (y0, y1) = (oy as u32, (oy + 300.0) as u32);
+    let ink_at = |px: &tiny_skia::Pixmap, x: u32, y: u32| -> bool {
+        px.pixel(x, y).map(|p| p.red() < 200).unwrap_or(false)
+    };
+    // (墨迹像素数, 有墨迹的行数, 最左墨迹列, 最右墨迹列)
+    let profile = |px: &tiny_skia::Pixmap| -> (u32, u32, u32, u32) {
+        let (mut n, mut rows) = (0u32, 0u32);
+        let (mut lo, mut hi) = (u32::MAX, 0u32);
+        for y in y0..y1 {
+            let mut row_has = false;
+            for x in x0..x1 {
+                if ink_at(px, x, y) {
+                    n += 1;
+                    row_has = true;
+                    lo = lo.min(x);
+                    hi = hi.max(x);
+                }
+            }
+            if row_has {
+                rows += 1;
+            }
+        }
+        (n, rows, lo, hi)
+    };
+    let (ink_base, rows_base, lo_base, hi_base) = profile(&base);
+    eprintln!(
+        "[R1] 横滚 0：行号栏墨迹 {ink_base} px / {rows_base} 行，列 {lo_base}..={hi_base}（gw={gw}）"
+    );
+    assert!(
+        rows_base >= 8,
+        "基线（不横滚）行号栏里应有数字墨迹，实得 {rows_base} 行（窗口 x {x0}..{x1}）"
+    );
+    let expect_right = ox + gw - GUTTER_MIN;
+    assert!(
+        (hi_base as f32 - expect_right).abs() <= 4.0,
+        "基线行号最右墨迹列 {hi_base} 离契约右缘 {expect_right} 太远（±4px）"
+    );
+    let moved = frame(66.0);
+    let (ink_moved, rows_moved, lo_moved, hi_moved) = profile(&moved);
+    eprintln!(
+        "[R1] 横滚 66：行号栏墨迹 {ink_moved} px / {rows_moved} 行，列 {lo_moved}..={hi_moved}"
+    );
+    // ① 横滚不许让行号变少：子层被父层掩码求交 ⇒ 整栏归零，就在这里红
+    assert!(
+        rows_moved + 1 >= rows_base,
+        "横滚后行号栏墨迹行从 {rows_base} 掉到 {rows_moved}：行号被正文裁剪一起带走了"
+    );
+    // ② 列位置钉住：数字既不横移也不被横切
+    let drift = |a: u32, b: u32| -> i32 { (a as i32 - b as i32).abs() };
+    assert!(
+        drift(lo_moved, lo_base) <= 2 && drift(hi_moved, hi_base) <= 2,
+        "横滚后行号列位置漂移：{lo_base}..={hi_base} → {lo_moved}..={hi_moved}"
+    );
+    // ③ 墨迹量不塌：列区间看不出的「只剩半截数字」在这里露头
+    assert!(
+        ink_base > 0 && ink_moved * 4 >= ink_base * 3 && ink_moved * 3 <= ink_base * 4,
+        "横滚后行号栏墨迹量变了：{ink_base} → {ink_moved} px（允许 ±25%）"
+    );
+    // 自证：正文确实被横滚了（行号栏右侧的墨迹两档必须不同）
+    let mut diff = 0u32;
+    for y in y0..y1 {
+        for x in (x1 + 2)..(ox as u32 + 400) {
+            let a = base.pixel(x, y).map(|p| p.red()).unwrap_or(255);
+            let b = moved.pixel(x, y).map(|p| p.red()).unwrap_or(255);
+            if a != b {
+                diff += 1;
+            }
+        }
+    }
+    assert!(
+        diff > 100,
+        "横向滚动没有生效（正文区两帧只差 {diff} px）：这一格测不到东西"
+    );
+}
+
 /// P455：**小数滚动位置**下的半可见首行也必须带选区带／命中底色。
 ///
 /// 用户现场：Ctrl+A 后快速滑动，最上面那半行只有字、没有蓝带。根因＝选区/命中/
