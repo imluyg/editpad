@@ -7757,3 +7757,240 @@ fn multi_line_selection_bands_cover_both_half_visible_ends_across_hscroll() {
         "负向对照失效：第 22 行该有的带也没了（{mid_short} px）"
     );
 }
+
+// ---------- A2 第四格：深浅主题（暗色主题下的带判据） ----------
+
+/// A2 第四格（第 419 轮）：**暗色主题**下同一格的带判据。
+///
+/// 前三格全部只跑 `Theme::Light`。而暗色主题的选区带**不是蓝的**：
+/// `EditorColors::resolve` 的暗色分支是 `Color { a: 0.25, ..text }`
+/// （`view/colors.rs:111`），正文色 25% 叠在深底上——带、底纹、正文全是**中性灰**，
+/// 只有亮度不同（实测带 ≈ 75、正文底 ≈ 30、行号栏底 ≈ 57、正文 ≈ 212）。
+/// 也就是说浅色那套「带 = 画面唯一彩度（`|R−B| ≥ 25`）」判据在暗色下**恒假**
+/// （彩度差 = 0），直接复用到暗色的像素护栏会变成假绿。
+///
+/// 本用例改用**差分 oracle**：同一夹具渲两帧、只切「有选区／无选区」，两帧之差
+/// 就是带本身（主题无关、不依赖任何颜色常量）。本帧无光标闪烁、无滚动条、无命中、
+/// 无语法高亮 ⇒ 差分里只剩带。判据：①带在（差分非空）②差分纵向盖满整个视口
+/// （两条半可见行都在）③④带的两端边缘按公式钉住 ⑤逐扫描线无缝隙 ⑥行号栏零差分
+/// ⑦横滚前后行号栏逐像素不变 ⑧带在暗色下**无彩度**（把「浅色判据照搬会假绿」钉成事实）。
+#[test]
+fn dark_theme_selection_bands_cover_partial_ends_under_hscroll() {
+    use super::super::CursorPos;
+    const SCROLL_LEFT: f32 = 80.0;
+    const SCROLL_TOP: f32 = 10.2;
+    let (ox, oy) = (50.0f32, 60.0f32);
+    let core = EditorHandle::default();
+    let lh = core.borrow().line_height();
+    let inset = core.borrow().decoration_inset();
+    {
+        let mut c = core.borrow_mut();
+        let doc: String = (0..40)
+            .map(|i| format!("row-{i:03} {}\n", "x".repeat(96)))
+            .collect();
+        c.reset_document(editpad_core::Document::from_str(&doc));
+        c.set_viewport_width(600.0);
+        c.set_viewport_height(300.0);
+        c.blink_on = false;
+        // 滚动条淡出动画会往差分里加东西（P114/P118 同口径）
+        c.sb_activity = None;
+        // 第 10 行剩 0.8 行在屏（顶）；视口 300 = 13.6 行 ⇒ 第 23 行剩 0.84 行在屏（底）
+        c.scroll_top = SCROLL_TOP;
+        c.cursor = CursorPos { line: 23, col: 40 };
+        c.anchor = Some(CursorPos { line: 10, col: 30 });
+        c.scroll_left = 0.0;
+    }
+    let frame = |scroll_left: f32, select: bool| -> tiny_skia::Pixmap {
+        {
+            let mut c = core.borrow_mut();
+            c.scroll_left = scroll_left;
+            c.anchor = if select {
+                Some(CursorPos { line: 10, col: 30 })
+            } else {
+                None
+            };
+        }
+        let mut view = EditorView {
+            core: core.clone(),
+            font: BODY_FONT,
+            zoom_accum: 0.0,
+        };
+        let mut renderer = iced::Renderer::new(BODY_FONT, Pixels(16.0));
+        let mut tree = Tree::empty();
+        let limits = layout::Limits::new(Size::new(600.0, 300.0), Size::new(600.0, 300.0));
+        let node = view.layout(&mut tree, &renderer, &limits);
+        let node = node.translate(iced::Vector::new(ox, oy));
+        let lyt = Layout::new(&node);
+        let (w, h) = (700u32, 500u32);
+        let viewport_rect = Rectangle::with_size(Size::new(w as f32, h as f32));
+        let viewport = iced_graphics::Viewport::with_physical_size(Size::new(w, h), 1.0);
+        let mut pixels = tiny_skia::Pixmap::new(w, h).expect("pixmap");
+        pixels.fill(tiny_skia::Color::from_rgba8(255, 255, 255, 255));
+        let mut mask = tiny_skia::Mask::new(w, h).expect("mask");
+        // 暗色主题：带 = 正文色 25% 叠加（无彩度），见 colors.rs:111
+        view.draw(
+            &tree,
+            &mut renderer,
+            &Theme::Dark,
+            &iced::advanced::renderer::Style::default(),
+            lyt,
+            mouse::Cursor::Unavailable,
+            &viewport_rect,
+        );
+        renderer.draw(
+            &mut pixels.as_mut(),
+            &mut mask,
+            &viewport,
+            &[viewport_rect],
+            Color::WHITE,
+        );
+        pixels
+    };
+    let _warm = frame(SCROLL_LEFT, true); // 预热帧：冷帧度量未就绪
+    let lit = frame(SCROLL_LEFT, true);
+    let off = frame(SCROLL_LEFT, false);
+    let base = frame(0.0, true);
+    let gw = core.borrow().gutter_width();
+    assert!(gw > 20.0, "夹具自证：行号栏该有宽度（实得 {gw}）");
+    let px_of = |line: usize, col: usize| -> f32 {
+        let c = core.borrow();
+        let text = c.line_text_ref(line).to_string();
+        let lens = c.line_display_len(line);
+        c.px_of_len(line, &text, col, lens)
+    };
+    let body_x0 = (ox + gw).ceil() as u32;
+    let body_x1 = ox as u32 + 600;
+    let row_y = |r: f32| -> f32 { oy + (r - SCROLL_TOP) * lh };
+    let band_y = |r: f32| -> f32 { row_y(r) + inset };
+    let fence_top = band_y(11.0).floor() as u32;
+    let bot0 = band_y(23.0).ceil() as u32;
+    let y0 = oy as u32;
+    let y1 = (oy + 300.0) as u32;
+    let gutter = |gw: f32| -> (u32, u32) { (ox as u32, (ox + gw) as u32 - 2) };
+    let (gx0, gx1) = gutter(gw);
+    let differs = |a: &tiny_skia::Pixmap, b: &tiny_skia::Pixmap, x: u32, y: u32| -> bool {
+        match (a.pixel(x, y), b.pixel(x, y)) {
+            (Some(p), Some(q)) => {
+                // 容差 ±8：带顶边落在**小数 y**（本夹具 341.6）时，该扫描线会多出
+                // 一层全幅 +5/255 的淡色（实测 554 px 全宽，原因未定位，日档记了读数）。
+                // 逐像素严格相等会把这一行算成「带盖满整个正文区」，把右缘判据带偏。
+                (p.red() as i32 - q.red() as i32).abs() > 8
+                    || (p.green() as i32 - q.green() as i32).abs() > 8
+                    || (p.blue() as i32 - q.blue() as i32).abs() > 8
+            }
+            _ => false,
+        }
+    };
+    let span_x =
+        |a: &tiny_skia::Pixmap, b: &tiny_skia::Pixmap, ya: u32, yb: u32| -> (u32, u32, u32) {
+            let (mut n, mut lo, mut hi) = (0u32, u32::MAX, 0u32);
+            for y in ya..yb {
+                for x in body_x0..body_x1 {
+                    if differs(a, b, x, y) {
+                        n += 1;
+                        lo = lo.min(x);
+                        hi = hi.max(x);
+                    }
+                }
+            }
+            (n, lo, hi)
+        };
+    // 带的两端 + 逐扫描线覆盖 + 彩度（暗色带的「无彩度」事实）
+    let mut per_line: Vec<u32> = Vec::new();
+    let mut max_chroma = 0i32;
+    for y in y0..y1 {
+        let mut n = 0u32;
+        for x in body_x0..body_x1 {
+            if differs(&lit, &off, x, y) {
+                n += 1;
+                if let Some(p) = lit.pixel(x, y) {
+                    max_chroma = max_chroma.max((p.red() as i32 - p.blue() as i32).abs());
+                }
+            }
+        }
+        per_line.push(n);
+    }
+    let (n_top, lo_top, _) = span_x(&lit, &off, y0, fence_top);
+    let (n_bot, _, hi_bot) = span_x(&lit, &off, bot0, y1);
+    // 行号栏：①有选区 vs 无选区 ②横滚 0 vs 80（都带选区）
+    let gutter_diff = |a: &tiny_skia::Pixmap, b: &tiny_skia::Pixmap| -> u32 {
+        let mut n = 0u32;
+        for y in y0..y1 {
+            for x in gx0..gx1 {
+                if differs(a, b, x, y) {
+                    n += 1;
+                }
+            }
+        }
+        n
+    };
+    let g_sel = gutter_diff(&lit, &off);
+    let g_scroll = gutter_diff(&lit, &base);
+    // 带的实测颜色（暗色下必须与底纹同为中性灰）
+    let sample = lit
+        .pixel(body_x0 + 40, bot0 + 6)
+        .map(|p| (p.red(), p.green(), p.blue()));
+    let bg_sample = off
+        .pixel(body_x0 + 40, bot0 + 6)
+        .map(|p| (p.red(), p.green(), p.blue()));
+    eprintln!(
+        "[A2-4] 带（暗色）：顶部 y {y0}..{fence_top}：{n_top} px，左缘 {lo_top}；底部 y {bot0}..{y1}：{n_bot} px，右缘 {hi_bot}"
+    );
+    eprintln!(
+        "[A2-4] 逐扫描线镜像：首行 {} / 末行 {} / 最小 {}；设定带色 {sample:?} vs 无选区 {bg_sample:?}；差分最大彩度 {max_chroma}",
+        per_line.first().copied().unwrap_or(0),
+        per_line.last().copied().unwrap_or(0),
+        per_line.iter().copied().min().unwrap_or(0)
+    );
+    eprintln!("[A2-4] 行号栏差分：有/无选区 {g_sel} px、横滚 0/80 {g_scroll} px（x {gx0}..{gx1}）");
+    // ① 带在：差分必须非空（否则后面每一项都是假绿）
+    let n_all: u32 = per_line.iter().sum();
+    assert!(
+        n_all > 500,
+        "暗色主题下选区带没画出来（差分仅 {n_all} px）：整条判据失效"
+    );
+    // ② 差分纵向盖满视口：两条半可见行都不能被吃掉
+    let filled = per_line.iter().filter(|&&n| n > 0).count();
+    assert_eq!(
+        filled,
+        (y1 - y0) as usize,
+        "暗色下带只盖住 {filled} / {} 条扫描线：两端半可见行被整行可见判据吃掉",
+        y1 - y0
+    );
+    // ③ 顶部半可见行的带左缘 = 行号栏右缘 + 第 10 行第 30 列 − 80（±2 px）
+    let expect_lo = ox + gw + px_of(10, 30) - SCROLL_LEFT;
+    assert!(
+        (lo_top as f32 - expect_lo).abs() <= 2.0,
+        "暗色下带左缘 {lo_top} ≠ 期望 {expect_lo}（行号栏右缘 {} + 第 30 列 {} − {SCROLL_LEFT}）",
+        ox + gw,
+        px_of(10, 30)
+    );
+    // ④ 底部半可见行的带右缘 = 行号栏右缘 + 第 23 行第 40 列 − 80（±3 px）
+    let expect_hi = ox + gw + px_of(23, 40) - SCROLL_LEFT;
+    assert!(
+        (hi_bot as f32 - expect_hi).abs() <= 3.0,
+        "暗色下带右缘 {hi_bot} ≠ 期望 {expect_hi}（行号栏右缘 {} + 第 40 列 {} − {SCROLL_LEFT}）",
+        ox + gw,
+        px_of(23, 40)
+    );
+    // ⑤ 带无缝隙：多行带每一扫描线都得有差分
+    let gap_rows: Vec<u32> = (y0..y1)
+        .filter(|y| per_line[(y - y0) as usize] <= 20)
+        .collect();
+    assert!(
+        gap_rows.is_empty(),
+        "暗色下多行带出现 {} 条空扫描线（首条 y={:?}）",
+        gap_rows.len(),
+        gap_rows.first()
+    );
+    // ⑥ 行号栏不许被带碰到（有选区 / 无选区两帧的差分必须为 0）
+    assert_eq!(g_sel, 0, "暗色下选区带盖进了行号栏（{g_sel} px 差分）");
+    // ⑦ 横滚也不许动行号栏（逐像素不变）
+    assert_eq!(g_scroll, 0, "暗色下行号栏随横滚变了（{g_scroll} px 差分）");
+    // ⑧ 暗色带无彩度：浅色那套 |R−B| ≥ 25 判据在这里恒假——钉成事实，
+    //    免得将来有人「顺手统一」两套判据时把它当等价替换
+    assert!(
+        max_chroma <= 6,
+        "暗色主题的带出现了彩度（最大 |R−B| = {max_chroma}）：`colors.rs` 的暗色分支变了，"
+    );
+}
