@@ -7301,3 +7301,207 @@ fn caret_layer_shares_the_line_text_memo_across_cursors() {
         "附加光标每多一个就多抄一遍整行：0 个 {single} 次 → 24 个 {many} 次"
     );
 }
+
+// ---------- A2 第二格：小数滚动 × 横滚 × 半可见行 ----------
+
+/// A2 第二格（第 417 轮）：`scroll_top` 是小数、横向也滚过、首行恰好半可见——
+/// 三向叠加下再验一次「带在、位置对、行号栏干净」。
+///
+/// 队列里前两轮各守一条边：P455 只滚纵向（`scroll_left` 恒 0），P456 与 R1
+/// 只滚横向（`scroll_top` 恒 0）。两条判据的交叉点上同一帧会同时出现三种
+/// 失效形态，而它们**互相掩盖**：
+/// 1. 带没了（小数滚动下退回「整数行号 < scroll_top」筛行）——P455 形态；
+/// 2. 带在、但整条右移 `scroll_left`（选中系 x 少扣一次横滚）——只有横滚时看得见；
+/// 3. 带/正文滑进行号栏（`body_clip` 掩码或文本 clip 失效）——P456 形态。
+///
+/// 夹具一句话：第 10 行半可见（0.4 行在屏上）、横滚 80 px、选区从第 10 行第 30 列
+/// 起 ⇒「带左缘 = 行号栏右缘 + 第 30 列像素 − 80」这句读数同时依赖三条判据都成立。
+#[test]
+fn partial_top_row_band_pins_across_hscroll_at_fractional_scroll() {
+    use super::super::CursorPos;
+    const SCROLL_LEFT: f32 = 80.0;
+    let (ox, oy) = (50.0f32, 60.0f32);
+    let core = EditorHandle::default();
+    let lh = core.borrow().line_height();
+    {
+        let mut c = core.borrow_mut();
+        let doc: String = (0..40)
+            .map(|i| format!("row-{i:03} {}\n", "x".repeat(96)))
+            .collect();
+        c.reset_document(editpad_core::Document::from_str(&doc));
+        c.set_viewport_width(600.0);
+        c.set_viewport_height(300.0);
+        c.blink_on = false;
+        // 第 10 行 = 半可见首行：0.6 行在屏外（P455 同口径）
+        c.scroll_top = 10.6;
+        // 选区从半可见那一行的第 30 列起：带左缘落在正文中部，横滚后
+        // 才看得出「有没有少扣 scroll_left」（从 col 0 起会被正文左缘裁掉、看不见）
+        c.anchor = Some(CursorPos { line: 10, col: 30 });
+        c.cursor = CursorPos { line: 12, col: 40 };
+        c.scroll_left = 0.0;
+    }
+    let frame = |scroll_left: f32| -> tiny_skia::Pixmap {
+        core.borrow_mut().scroll_left = scroll_left;
+        let mut view = EditorView {
+            core: core.clone(),
+            font: BODY_FONT,
+            zoom_accum: 0.0,
+        };
+        let mut renderer = iced::Renderer::new(BODY_FONT, Pixels(16.0));
+        let mut tree = Tree::empty();
+        let limits = layout::Limits::new(Size::new(600.0, 300.0), Size::new(600.0, 300.0));
+        let node = view.layout(&mut tree, &renderer, &limits);
+        // 控件整体右移/下移：行号栏与正文左缘都不贴位图边，越界墨迹才看得出来
+        let node = node.translate(iced::Vector::new(ox, oy));
+        let lyt = Layout::new(&node);
+        let (w, h) = (700u32, 500u32);
+        let viewport_rect = Rectangle::with_size(Size::new(w as f32, h as f32));
+        let viewport = iced_graphics::Viewport::with_physical_size(Size::new(w, h), 1.0);
+        let mut pixels = tiny_skia::Pixmap::new(w, h).expect("pixmap");
+        pixels.fill(tiny_skia::Color::from_rgba8(255, 255, 255, 255));
+        let mut mask = tiny_skia::Mask::new(w, h).expect("mask");
+        view.draw(
+            &tree,
+            &mut renderer,
+            &Theme::Light,
+            &iced::advanced::renderer::Style::default(),
+            lyt,
+            mouse::Cursor::Unavailable,
+            &viewport_rect,
+        );
+        renderer.draw(
+            &mut pixels.as_mut(),
+            &mut mask,
+            &viewport,
+            &[viewport_rect],
+            Color::WHITE,
+        );
+        pixels
+    };
+    let base = frame(0.0);
+    let moved = frame(SCROLL_LEFT);
+    // 度量（含行内 xs）以**画完一帧之后**为准：`refresh_row_layouts` 在 layout 里
+    // 注入，首帧之前的 px_of_len 走列模型折算，会差一两像素
+    let gw = core.borrow().gutter_width();
+    assert!(gw > 20.0, "夹具自证：行号栏该有宽度（实得 {gw}）");
+    let px30 = {
+        let c = core.borrow();
+        let text = c.line_text_ref(10).to_string();
+        let lens = c.line_display_len(10);
+        c.px_of_len(10, &text, 30, lens)
+    };
+    let body_x0 = (ox + gw).ceil() as u32;
+    let vis = (0.4 * lh).floor() as u32;
+    assert!(vis >= 4, "夹具自证：半可见行该有像素（实得 {vis} 行）");
+    // 带色判据与 P455 同口径：带是画面里唯一有彩度的东西（正文/行号/底纹全灰阶），
+    // 用 R 与 B 的**张量差**判定，不依赖 Pixmap 的通道序（本仓实测为 BGRA）。
+    let colored = |px: &tiny_skia::Pixmap, x: u32, y: u32| -> bool {
+        px.pixel(x, y)
+            .map(|p| ((p.red() as i32) - (p.blue() as i32)).abs() >= 25)
+            .unwrap_or(false)
+    };
+    let dark = |px: &tiny_skia::Pixmap, x: u32, y: u32| -> bool {
+        px.pixel(x, y).map(|p| p.red() < 60).unwrap_or(false)
+    };
+    let (gy0, gy1) = (oy as u32, (oy + 300.0) as u32);
+    let (bx0, bx1) = (body_x0, ox as u32 + 600);
+    // ① 半可见首行的带：可见带 = y ∈ [oy, oy+vis)，取彩色像素数与最左列
+    let top_band = |px: &tiny_skia::Pixmap| -> (u32, u32) {
+        let (mut n, mut lo) = (0u32, u32::MAX);
+        for y in gy0..(gy0 + vis) {
+            for x in bx0..bx1 {
+                if colored(px, x, y) {
+                    n += 1;
+                    lo = lo.min(x);
+                }
+            }
+        }
+        (n, lo)
+    };
+    let (n_base, lo_base) = top_band(&base);
+    let (n_moved, lo_moved) = top_band(&moved);
+    eprintln!(
+        "[A2-2] 半可见首行带（y {gy0}..{}，vis={vis}，gw={gw}，lh={lh}）：横滚 0 → {n_base} px，左缘 {lo_base}；横滚 {SCROLL_LEFT} → {n_moved} px，左缘 {lo_moved}",
+        gy0 + vis
+    );
+    assert!(
+        n_base > 100,
+        "基线（不横滚）半可见首行就没有选区带（{n_base} px）：夹具坏了"
+    );
+    assert!(
+        n_moved > 100,
+        "横滚后半可见首行的选区带没了（{n_moved} px）：小数滚动筛行与横滚叠加时被吃掉"
+    );
+    // ② 横滚扣对了：带左缘 = 行号栏右缘 + 第 30 列像素 − scroll_left（±2 px）
+    let expect_moved = ox + gw + px30 - SCROLL_LEFT;
+    assert!(
+        (lo_moved as f32 - expect_moved).abs() <= 2.0,
+        "横滚后带左缘 {lo_moved} ≠ 期望 {expect_moved}（行号栏右缘 {} + 第 30 列 {px30} − {SCROLL_LEFT}）",
+        ox + gw
+    );
+    // ③ 自证横滚生效：两帧带左缘恰好差 scroll_left（同帧内比列，不跨度量）
+    assert!(
+        ((lo_base as f32 - lo_moved as f32) - SCROLL_LEFT).abs() <= 2.0,
+        "横滚位移对不上：带左缘 {lo_base} → {lo_moved}（应差 {SCROLL_LEFT} px）"
+    );
+    // ④ 半可见首行**同时有字**：带在字没了（P455 的反面）同样是坏
+    let mut dark_moved = 0u32;
+    for y in gy0..(gy0 + vis) {
+        for x in bx0..bx1 {
+            if dark(&moved, x, y) {
+                dark_moved += 1;
+            }
+        }
+    }
+    eprintln!("[A2-2] 半可见首行正文近黑墨迹（横滚 {SCROLL_LEFT}）：{dark_moved} px");
+    assert!(
+        dark_moved > 50,
+        "半可见首行只剩带、没有正文墨迹（{dark_moved} px）"
+    );
+    // ⑤ 行号栏：不许有正文近黑墨迹，也不许有带色（P456 在小数滚动下同样成立）
+    let (gx0, gx1) = (ox as u32, (ox + gw) as u32 - 2);
+    let (mut g_dark, mut g_color) = (0u32, 0u32);
+    for y in gy0..gy1 {
+        for x in gx0..gx1 {
+            if dark(&moved, x, y) {
+                g_dark += 1;
+            }
+            if colored(&moved, x, y) {
+                g_color += 1;
+            }
+        }
+    }
+    eprintln!("[A2-2] 行号栏（x {gx0}..{gx1}）：近黑 {g_dark} px、带色 {g_color} px");
+    assert_eq!(
+        g_dark, 0,
+        "横滚 + 小数滚动后正文画进了行号栏（{g_dark} px 近黑）"
+    );
+    assert_eq!(
+        g_color, 0,
+        "横滚 + 小数滚动后选区带盖到了行号栏（{g_color} px 彩色）"
+    );
+    // ⑥ 行号数字仍在（R1 口径的正向断言，这里换成小数滚动）：数字窗口左缘躲开
+    //    变更条带/书签点，右缘到「栏右缘 − GUTTER_MIN」（P66附 的右对齐契约线）
+    let (nx0, nx1) = (
+        ox as u32 + CHANGE_STRIP_W as u32,
+        (ox + gw - GUTTER_MIN) as u32,
+    );
+    let (mut n_digit, mut rows_digit) = (0u32, 0u32);
+    for y in gy0..gy1 {
+        let mut row_has = false;
+        for x in nx0..nx1 {
+            if moved.pixel(x, y).map(|p| p.red() < 200).unwrap_or(false) {
+                n_digit += 1;
+                row_has = true;
+            }
+        }
+        if row_has {
+            rows_digit += 1;
+        }
+    }
+    eprintln!("[A2-2] 行号数字（x {nx0}..{nx1}，小数滚动）：{n_digit} px / {rows_digit} 行");
+    assert!(
+        rows_digit >= 8,
+        "小数滚动下行号数字不见了（{rows_digit} 行 / {n_digit} px）"
+    );
+}
