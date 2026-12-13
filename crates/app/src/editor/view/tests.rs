@@ -8119,6 +8119,12 @@ fn perf_render_frame(core: &EditorHandle) {
     );
 }
 
+/// B1b 的预览夹具：约 `bytes` 字节的 Markdown（标题/段落/行内标记/链接，每块都短）。
+fn perf_md_fixture(bytes: usize) -> String {
+    const BLOCK: &str = "## 标题 abcdef\n\n段落 abcdefghijklmnopqrstuvwxyz 0123456789 **bold** *em* [link](http://example.com)\n\n";
+    BLOCK.repeat(bytes / BLOCK.len() + 1)
+}
+
 /// 打开一份 `rows` 行的文档：与产品「打开文件」同一条冷路径（reset → 首帧布局/绘制）。
 fn perf_prepare(rows: usize, wrap: bool) -> EditorHandle {
     let core = EditorHandle::default();
@@ -8147,9 +8153,10 @@ fn perf_median_takes_the_middle_sample() {
 /// `cargo test --release -p editpad --bin editpad perf_probe -- --ignored --nocapture`
 /// 输出一行 `PERF_JSON {...}`。R-1 口径：ms 只做**相对比较**（两次之间），不设绝对阈值。
 ///
-/// 覆盖：打开时延（20k/100k 行）、滚动帧、按键→上屏（20k 行；100k 行 + 软换行）。每个读数
-/// 取 12 个样本的中位数。RSS 与预览首帧留给 B1 第二笔（RSS 要走脚本侧进程采样、预览首帧
-/// 要接预览管线，都不该混进这一笔）。
+/// 覆盖（B1a + B1b）：打开时延与滚动帧（20k／100k+软换行）、按键→上屏（20k／100k+折行）、
+/// Markdown 预览首帧的**解析段**（1 MB 源：源提取 + `parse_markdown` + 额度裁剪）。ms 全部取
+/// 中位数；RSS 不在 Rust 侧量——由 `tools/perf.ps1` 采样子进程 `WorkingSet64` 的峰值后并进
+/// JSON（不给 crate 加系统依赖）。
 #[test]
 #[ignore = "性能探针：由 tools/perf.ps1 在 release 下触发（ms 只做相对比较）"]
 fn perf_probe_emits_json() {
@@ -8159,18 +8166,18 @@ fn perf_probe_emits_json() {
         return;
     }
     const N: usize = 12;
-    let open_ms = |rows: usize| -> f64 {
+    let open_ms = |rows: usize, wrap: bool| -> f64 {
         let mut v = Vec::with_capacity(N);
         for _ in 0..N {
             let t = std::time::Instant::now();
-            let core = perf_prepare(rows, false);
+            let core = perf_prepare(rows, wrap);
             perf_render_frame(&core);
             v.push(t.elapsed().as_secs_f64() * 1e3);
         }
         perf_median_ms(v)
     };
-    let scroll_ms = |rows: usize| -> f64 {
-        let core = perf_prepare(rows, false);
+    let scroll_ms = |rows: usize, wrap: bool| -> f64 {
+        let core = perf_prepare(rows, wrap);
         let mut v = Vec::with_capacity(N);
         for k in 0..N {
             core.borrow_mut().scroll_top = 3.0 + k as f32 * 0.5;
@@ -8192,16 +8199,37 @@ fn perf_probe_emits_json() {
         }
         perf_median_ms(v)
     };
-    let (o20, o100) = (open_ms(20_000), open_ms(100_000));
-    let s20 = scroll_ms(20_000);
+    let (o20, o100) = (open_ms(20_000, false), open_ms(100_000, false));
+    let o100w = open_ms(100_000, true);
+    let s20 = scroll_ms(20_000, false);
+    let s100w = scroll_ms(100_000, true);
     let (k20, k100w) = (key_ms(20_000, false), key_ms(100_000, true));
+    // 预览首帧的解析段：P452/P454 改写的正是这一段（每帧都要重付）；组树/布局不在内。
+    let preview_ms = |bytes: usize| -> f64 {
+        let doc = editpad_core::Document::from_str(&perf_md_fixture(bytes));
+        let cap = crate::md_preview::md_preview_source_cap();
+        let budget = cap / crate::md_preview::MD_PREVIEW_SOURCE_FACTOR;
+        let mut v = Vec::with_capacity(5);
+        for _ in 0..5 {
+            let t = std::time::Instant::now();
+            let src = crate::md_preview::md_preview_source(&doc, cap);
+            let blocks = editpad_core::markdown::parse_markdown(&src);
+            let _ = crate::md_preview::md_preview_fit(&blocks, budget);
+            v.push(t.elapsed().as_secs_f64() * 1e3);
+        }
+        perf_median_ms(v)
+    };
+    let p1mb = preview_ms(1_000_000);
     // 自检：读数必须是正的有限值，否则脚本会拿 NaN 当基线
     for (name, v) in [
         ("open_ms.20k", o20),
         ("open_ms.100k", o100),
+        ("open_ms.100k_wrap", o100w),
         ("scroll_ms.20k", s20),
+        ("scroll_ms.100k_wrap", s100w),
         ("key_ms.20k", k20),
         ("key_ms.100k_wrap", k100w),
+        ("preview_parse_ms.1mb", p1mb),
     ] {
         assert!(v.is_finite() && v > 0.0, "探针读数无效：{name} = {v}");
     }
@@ -8212,13 +8240,16 @@ fn perf_probe_emits_json() {
         "规模自证失败：open 100k（{o100} ms）不明显大于 20k（{o20} ms）"
     );
     println!(
-        "PERF_JSON {{\"profile\":\"release\",\"version\":\"{}\",\"samples\":{},\"fixture\":\"row-%05d + 26 letters + 10 digits\",\"viewport\":\"800x600\",\"theme\":\"light\",\"open_ms\":{{\"20k\":{:.3},\"100k\":{:.3}}},\"scroll_ms\":{{\"20k\":{:.3}}},\"key_ms\":{{\"20k\":{:.3},\"100k_wrap\":{:.3}}}}}",
+        "PERF_JSON {{\"profile\":\"release\",\"version\":\"{}\",\"samples\":{},\"fixture\":\"row-%05d + 26 letters + 10 digits\",\"viewport\":\"800x600\",\"theme\":\"light\",\"open_ms\":{{\"20k\":{:.3},\"100k\":{:.3},\"100k_wrap\":{:.3}}},\"scroll_ms\":{{\"20k\":{:.3},\"100k_wrap\":{:.3}}},\"key_ms\":{{\"20k\":{:.3},\"100k_wrap\":{:.3}}},\"preview_parse_ms\":{{\"1mb\":{:.3}}}}}",
         env!("CARGO_PKG_VERSION"),
         N,
         o20,
         o100,
+        o100w,
         s20,
+        s100w,
         k20,
-        k100w
+        k100w,
+        p1mb
     );
 }
