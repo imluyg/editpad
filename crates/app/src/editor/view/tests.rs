@@ -8149,6 +8149,40 @@ fn perf_median_takes_the_middle_sample() {
     assert!(perf_median_ms(Vec::new()).is_nan());
 }
 
+/// C1（第 424 轮）：撤销栈的内存表，**由 `tools/perf.ps1 -UndoTable` 逐档拉起**：
+/// `PERF_UNDO_STEPS=N` 时只跑这一档——打开 50k 行文档、连做 N 次「单行插入」
+/// （`insert_str("x\n")`：换行不入打字组 ⇒ 每次开一个新快照），然后自证快照数
+/// `min(N, MAX_UNDO)`（**计数判据**，不依赖墙钟），打印一行 `PERF_JSON`。RSS 由脚本
+/// 采样子进程峰值；`MAX_UNDO = 512` 是产品既有上限，本表就是量它到底占多少内存。
+#[test]
+#[ignore = "撤销栈内存表：由 tools/perf.ps1 -UndoTable 触发"]
+fn perf_undo_stack_scales_to_the_cap() {
+    let Ok(raw) = std::env::var("PERF_UNDO_STEPS") else {
+        println!("PERF_SKIP no PERF_UNDO_STEPS");
+        return;
+    };
+    let steps: usize = raw.parse().expect("PERF_UNDO_STEPS 必须是整数");
+    let core = perf_prepare(50_000, false);
+    let kept = {
+        let mut c = core.borrow_mut();
+        c.blink_on = false;
+        c.cursor = crate::editor::core::CursorPos { line: 0, col: 0 };
+        for _ in 0..steps {
+            c.insert_str("x\n");
+        }
+        c.undo_stack.len()
+    };
+    let cap = crate::editor::core::MAX_UNDO;
+    // 计数自证：栈深必须恰好 min(步数, 上限)——这条不依赖计时器，能独立判对错
+    assert_eq!(
+        kept,
+        steps.min(cap),
+        "撤销栈深度不对：{kept}（期望 min({steps}, {cap})）"
+    );
+    println!(
+        "PERF_JSON {{\"scenario\":\"undo\",\"undo_steps\":{steps},\"undo_kept\":{kept},\"undo_cap\":{cap},\"doc_lines\":50000}}"
+    );
+}
 /// B1（第 421 轮）：无头性能探针，**只在 release 下由 `tools/perf.ps1` 触发**：
 /// `cargo test --release -p editpad --bin editpad perf_probe -- --ignored --nocapture`
 /// 输出一行 `PERF_JSON {...}`。R-1 口径：ms 只做**相对比较**（两次之间），不设绝对阈值。

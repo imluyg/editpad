@@ -1,15 +1,16 @@
-# B1/B2: run the in-crate headless perf probe in RELEASE, sample its peak working set,
-# write one JSON object, and (optionally) compare it against a saved baseline.
+# B1/B2/C1: run the in-crate headless perf probes in RELEASE, sample peak working set,
+# write one JSON object, compare against a saved baseline, or build the undo-stack table.
 #
-# Why a script instead of a test: the probe must run in release (debug numbers are
-# meaningless) and RSS cannot be read from inside without a system dependency, so
-# the parent process samples `WorkingSet64` while the probe runs.
-# R-1: ms are only ever compared relatively (run A vs run B), never against an
-# absolute budget; a regression is `current > baseline * (1 + MaxRegressPct/100)`.
+# Why a script instead of a test: the probes must run in release (debug numbers are
+# meaningless) and RSS cannot be read from inside without a system dependency, so the
+# parent process samples `WorkingSet64` while the probe runs.
+# R-1: ms are only ever compared relatively (run A vs run B); a regression is
+# `current > baseline * (1 + MaxRegressPct/100)`.
 #
 # Usage (repo root):
 #   powershell -ExecutionPolicy Bypass -File .\tools\perf.ps1 -Out docs\perf-baseline.json
 #   powershell -ExecutionPolicy Bypass -File .\tools\perf.ps1 -Baseline docs\perf-baseline.json
+#   powershell -ExecutionPolicy Bypass -File .\tools\perf.ps1 -UndoTable -Out docs\perf-undo-baseline.json
 #   powershell -ExecutionPolicy Bypass -File .\tools\perf.ps1 -SelfTest
 #
 # NOTE: keep this file ASCII-only (a BOM-less .ps1 is decoded as ANSI by the
@@ -18,23 +19,26 @@
 
 [CmdletBinding()]
 param(
-    # Where the JSON object is written (relative to the repo root).
+    # Where the JSON is written (relative to the repo root).
     [string] $Out = 'tmp\perf-latest.json',
-    # Test-name filter; the probe is ignored by default and runs with --ignored.
-    [string] $Filter = 'perf_probe',
-    # Sanity floor for the sampled peak RSS: below this the sampling is broken,
-    # not the editor getting smaller (an iced window alone is tens of MB).
-    [int] $RssFloorKb = 10240,
     # Saved baseline to compare against (empty = no comparison).
     [string] $Baseline = '',
     # Any metric that grew more than this many percent vs the baseline fails.
     [int] $MaxRegressPct = 20,
-    # Compare two synthetic objects instead of running the probe.
+    # Sanity floor for the sampled peak RSS: below this the sampling is broken,
+    # not the editor getting smaller (an iced window alone is tens of MB).
+    [int] $RssFloorKb = 10240,
+    # C1: run the undo-stack table (0/1k/10k/100k edits) instead of the main probe.
+    [switch] $UndoTable,
+    # C1: allowed RSS growth between 1k and 100k undo steps (the stack is capped at
+    # MAX_UNDO = 512 snapshots, so this must stay near zero).
+    [int] $UndoRssBudgetKb = 8192,
+    # Compare two synthetic objects instead of running any probe.
     [switch] $SelfTest
 )
 
 # Metadata keys are not metrics: they are reported but never compared.
-$script:MetaKeys = @('profile', 'version', 'samples', 'fixture', 'viewport', 'theme', 'rss_floor_kb')
+$script:MetaKeys = @('profile', 'version', 'samples', 'fixture', 'viewport', 'theme', 'rss_floor_kb', 'scenario', 'undo_cap', 'doc_lines')
 
 function Get-PerfMetricLeaves {
     param([object] $Obj)
@@ -85,6 +89,61 @@ function Invoke-PerfCompare {
     [pscustomobject]@{ Failures = $fails; Notes = $notes }
 }
 
+function Get-ProbeExe {
+    Write-Host '--- perf.ps1: build test exe (release, --no-run) ---'
+    $meta = (& cargo test --release -p editpad --bin editpad --no-run --message-format=json 2>&1 | Out-String)
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host ('FAIL  cargo --no-run exited ' + $LASTEXITCODE)
+        Write-Host $meta
+        return $null
+    }
+    $exe = $null
+    foreach ($raw in ($meta -split "`r?`n")) {
+        $t = $raw.Trim()
+        if (-not $t.StartsWith('{')) { continue }
+        try { $o = $t | ConvertFrom-Json } catch { continue }
+        if ($o.reason -eq 'compiler-artifact' -and $o.executable) { $exe = $o.executable }
+    }
+    if (-not $exe) { Write-Host 'FAIL  no test executable in cargo metadata output'; return $null }
+    Write-Host ('     exe = ' + $exe)
+    return $exe
+}
+
+function Invoke-ProbeRun {
+    param([string] $Exe, [string] $NameFilter, [hashtable] $EnvVars = @{})
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $Exe
+    $psi.Arguments = ($NameFilter + ' --ignored --nocapture')
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.CreateNoWindow = $true
+    foreach ($k in $EnvVars.Keys) {
+        try { $psi.EnvironmentVariables[[string]$k] = [string]$EnvVars[$k] }
+        catch { $psi.Environment[[string]$k] = [string]$EnvVars[$k] }
+    }
+    $p = [System.Diagnostics.Process]::Start($psi)
+    $peak = 0L
+    while (-not $p.HasExited) {
+        try {
+            # Process caches property values; Refresh() is what makes the sample live.
+            $p.Refresh()
+            if ($p.WorkingSet64 -gt $peak) { $peak = $p.WorkingSet64 }
+        } catch { }
+        Start-Sleep -Milliseconds 15
+    }
+    $stdout = $p.StandardOutput.ReadToEnd()
+    $stderr = $p.StandardError.ReadToEnd()
+    $line = (($stdout -split "`r?`n") | Where-Object { $_ -match '^PERF_JSON ' } | Select-Object -Last 1)
+    [pscustomobject]@{
+        ExitCode = $p.ExitCode
+        Json = $(if ($line) { $line.Substring('PERF_JSON '.Length) | ConvertFrom-Json } else { $null })
+        Stdout = $stdout
+        Stderr = $stderr
+        RssKb = [int]($peak / 1024)
+    }
+}
+
 if ($SelfTest) {
     # Three cases, one per behaviour the ledger relies on: noise passes,
     # a >threshold regression fails, and a vanished key fails (contract drift).
@@ -107,66 +166,85 @@ if ($SelfTest) {
     exit 0
 }
 
-# Native commands (cargo) write progress to stderr; 'Stop' would turn that into a
-# terminating NativeCommandError on Windows PowerShell 5.1. Check $LASTEXITCODE instead.
 $ErrorActionPreference = 'Continue'
 $root = Split-Path -Parent $PSScriptRoot
 Push-Location $root
 try {
-    Write-Host '--- perf.ps1: build test exe (release, --no-run) ---'
-    $meta = (& cargo test --release -p editpad --bin editpad --no-run --message-format=json 2>&1 | Out-String)
-    $code = $LASTEXITCODE
-    if ($code -ne 0) {
-        Write-Host ('FAIL  cargo --no-run exited ' + $code)
-        Write-Host $meta
-        exit 1
-    }
-    $exe = $null
-    foreach ($raw in ($meta -split "`r?`n")) {
-        $t = $raw.Trim()
-        if (-not $t.StartsWith('{')) { continue }
-        try { $o = $t | ConvertFrom-Json } catch { continue }
-        if ($o.reason -eq 'compiler-artifact' -and $o.executable) { $exe = $o.executable }
-    }
-    if (-not $exe) {
-        Write-Host 'FAIL  no test executable in cargo metadata output'
-        exit 1
-    }
-    Write-Host ('     exe = ' + $exe)
+    $exe = Get-ProbeExe
+    if (-not $exe) { exit 1 }
 
-    $psi = New-Object System.Diagnostics.ProcessStartInfo
-    $psi.FileName = $exe
-    $psi.Arguments = ($Filter + ' --ignored --nocapture')
-    $psi.UseShellExecute = $false
-    $psi.RedirectStandardOutput = $true
-    $psi.RedirectStandardError = $true
-    $psi.CreateNoWindow = $true
-    $p = [System.Diagnostics.Process]::Start($psi)
-    $peak = 0L
-    while (-not $p.HasExited) {
-        try {
-            # Process caches property values; Refresh() is what makes the sample live.
-            $p.Refresh()
-            if ($p.WorkingSet64 -gt $peak) { $peak = $p.WorkingSet64 }
-        } catch { }
-        Start-Sleep -Milliseconds 15
+    if ($UndoTable) {
+        # C1: the undo stack is capped at MAX_UNDO snapshots, so RSS must saturate;
+        # `undo_kept == min(steps, cap)` is the count-based self-check.
+        $rows = @()
+        foreach ($n in @(0, 1000, 10000, 100000)) {
+            Write-Host ('--- undo table: steps=' + $n + ' ---')
+            $r = Invoke-ProbeRun -Exe $exe -NameFilter 'perf_undo_stack' -EnvVars @{ PERF_UNDO_STEPS = [string]$n }
+            if ($r.ExitCode -ne 0 -or -not $r.Json) {
+                Write-Host ('FAIL  probe exit=' + $r.ExitCode)
+                Write-Host $r.Stdout
+                Write-Host $r.Stderr
+                exit 1
+            }
+            if ($r.RssKb -lt $RssFloorKb) {
+                Write-Host ('FAIL  rss_peak_kb=' + $r.RssKb + ' < floor ' + $RssFloorKb + ' (sampling broken?)')
+                exit 1
+            }
+            $rows += [pscustomobject]@{
+                steps = [int]$n
+                kept = [int]$r.Json.undo_kept
+                cap = [int]$r.Json.undo_cap
+                rss_kb = $r.RssKb
+            }
+        }
+        $baseKb = ($rows | Where-Object { $_.steps -eq 0 }).rss_kb
+        foreach ($row in $rows) {
+            $row | Add-Member -NotePropertyName rss_delta_kb -NotePropertyValue ([int]($row.rss_kb - $baseKb))
+            Write-Host ('     steps=' + $row.steps + ' kept=' + $row.kept + '/' + $row.cap + ' rss=' + $row.rss_kb + ' KB (+' + $row.rss_delta_kb + ')')
+        }
+        $bad = New-Object System.Collections.Generic.List[string]
+        foreach ($row in $rows) {
+            $want = [Math]::Min($row.steps, $row.cap)
+            if ($row.kept -ne $want) { $bad.Add('kept mismatch at steps=' + $row.steps + ': ' + $row.kept + ' != ' + $want) }
+        }
+        $grow = ($rows | Where-Object { $_.steps -eq 100000 }).rss_kb - ($rows | Where-Object { $_.steps -eq 1000 }).rss_kb
+        if ($grow -gt $UndoRssBudgetKb) {
+            $bad.Add('100k vs 1k grew ' + $grow + ' KB > budget ' + $UndoRssBudgetKb)
+        }
+        $obj = [pscustomobject]@{
+            scenario = 'undo'
+            profile = 'release'
+            version = (($rows | Select-Object -First 1) | ForEach-Object { '0.1.5' })
+            fixture = 'row-%05d + 26 letters + 10 digits, 50000 lines, insert_str("x\n") per step'
+            undo_cap = ($rows | Select-Object -First 1).cap
+            rss_floor_kb = $RssFloorKb
+            rows = @($rows | ForEach-Object { [pscustomobject]@{ steps = $_.steps; kept = $_.kept; rss_kb = $_.rss_kb; rss_delta_kb = $_.rss_delta_kb } })
+        }
+        $dir = Split-Path -Parent $Out
+        if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir | Out-Null }
+        [System.IO.File]::WriteAllText(
+            (Join-Path $root $Out),
+            (($obj | ConvertTo-Json -Compress -Depth 6) + "`n"),
+            (New-Object System.Text.UTF8Encoding($false))
+        )
+        Write-Host ('ok    undo table -> ' + $Out)
+        if ($bad.Count -gt 0) {
+            foreach ($m in $bad) { Write-Host ('FAIL  ' + $m) }
+            exit 1
+        }
+        Write-Host 'ok    undo table: stack saturates at the cap, RSS growth within budget'
+        exit 0
     }
-    $stdout = $p.StandardOutput.ReadToEnd()
-    $stderr = $p.StandardError.ReadToEnd()
-    if ($p.ExitCode -ne 0) {
-        Write-Host ('FAIL  probe exited ' + $p.ExitCode)
-        Write-Host $stdout
-        Write-Host $stderr
+
+    $r = Invoke-ProbeRun -Exe $exe -NameFilter 'perf_probe'
+    if ($r.ExitCode -ne 0 -or -not $r.Json) {
+        Write-Host ('FAIL  probe exited ' + $r.ExitCode)
+        Write-Host $r.Stdout
+        Write-Host $r.Stderr
         exit 1
     }
-    $line = (($stdout -split "`r?`n") | Where-Object { $_ -match '^PERF_JSON ' } | Select-Object -Last 1)
-    if (-not $line) {
-        Write-Host 'FAIL  no PERF_JSON line; did the probe skip (debug profile)?'
-        Write-Host $stdout
-        exit 1
-    }
-    $obj = $line.Substring('PERF_JSON '.Length) | ConvertFrom-Json
-    $rssKb = [int]($peak / 1024)
+    $obj = $r.Json
+    $rssKb = $r.RssKb
     $obj | Add-Member -NotePropertyName 'rss_peak_kb' -NotePropertyValue $rssKb -Force
     $obj | Add-Member -NotePropertyName 'rss_floor_kb' -NotePropertyValue $RssFloorKb -Force
     if ($rssKb -lt $RssFloorKb) {
@@ -175,15 +253,13 @@ try {
     }
     $json = ($obj | ConvertTo-Json -Compress -Depth 6)
     $dir = Split-Path -Parent $Out
-    if ($dir -and -not (Test-Path -LiteralPath $dir)) {
-        New-Item -ItemType Directory -Path $dir | Out-Null
-    }
+    if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir | Out-Null }
     [System.IO.File]::WriteAllText(
         (Join-Path $root $Out),
         $json + "`n",
         (New-Object System.Text.UTF8Encoding($false))
     )
-    Write-Host ('ok    probe exit=' + $p.ExitCode + ' -> ' + $Out)
+    Write-Host ('ok    probe exit=' + $r.ExitCode + ' -> ' + $Out)
     Write-Host $json
     if ($Baseline) {
         if (-not (Test-Path -LiteralPath $Baseline)) {
