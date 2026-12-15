@@ -40,6 +40,14 @@ pub(crate) struct Tab {
     pub(crate) path: Option<PathBuf>,
     pub(crate) dirty: bool,
     pub(crate) encoding_label: String,
+    /// M1/E2：该页**源文件的编码身份**（编码族 + 字节序 + BOM 事实）。
+    /// 打开/恢复/保存成功时写入；`None` = 尚未有磁盘来源（未命名页/占位页），
+    /// 有效编码此时回退到显式偏好或默认 UTF-8。
+    pub(crate) source_encoding: Option<editpad_core::TextEncoding>,
+    /// M1/E2：在途手动保存**实际选定的编码**。`start_save` 写入，`Saved` /
+    /// `TabSaved` 回报消费——回报时即使页偏好或源编码被并发改动，标签与
+    /// 源编码事实也按这次真正落盘的编码收口。
+    pub(crate) pending_save_encoding: Option<editpad_core::TextEncoding>,
     /// 内容版本号：本页每次真实改动 +1（保存回报据此判断是否清脏）
     pub(crate) version: u64,
     /// 本页自动保存任务在途标记
@@ -75,10 +83,30 @@ pub(crate) struct Tab {
     /// P50 外部修改检测戳：载入/保存成功时刻的 (mtime, size)。
     /// None = 从未记录（未命名页/会话恢复占位页未落地的），不参与判定。
     pub(crate) file_stamp: Option<(std::time::SystemTime, u64)>,
-    /// P67：本页的保存编码偏好。None = 默认 UTF-8（历史行为）；
-    /// 用户在状态栏「编码」菜单选择后记住，此后每次保存沿用，
-    /// 重新加载/另存为新路径时重置。不入会话快照（v1 取舍）。
+    /// P67/M1-E2：本页显式选择的保存编码偏好。None = 沿用源编码事实
+    /// （未命名/无来源时才是默认 UTF-8）；用户在编码菜单选择后记住，
+    /// 重新加载或另存为成功时重置。
     pub(crate) save_encoding: Option<editpad_core::SaveEncoding>,
+}
+
+/// M1/E2：有效保存编码的**唯一解析**（手动 / 另存为 / 全部保存 / 自动保存 /
+/// 会话恢复共用）：
+/// 1. 用户显式选过目标 ⇒ 用它（UTF-16 目标写盘带 BOM）；
+/// 2. 否则有源编码事实 ⇒ 原样沿用（含字节序与 BOM 事实）；
+/// 3. 否则从展示标签反查（兼容旧会话/测试夹具），最后兜底 UTF-8。
+pub(crate) fn effective_encoding(
+    save_encoding: Option<editpad_core::SaveEncoding>,
+    source_encoding: Option<editpad_core::TextEncoding>,
+    encoding_label: &str,
+) -> editpad_core::TextEncoding {
+    if let Some(preference) = save_encoding {
+        return preference.text_encoding();
+    }
+    if let Some(source) = source_encoding {
+        return source;
+    }
+    editpad_core::TextEncoding::from_label(encoding_label)
+        .unwrap_or(editpad_core::TextEncoding::UTF8)
 }
 
 impl Tab {
@@ -91,6 +119,8 @@ impl Tab {
             path: None,
             dirty: false,
             encoding_label: String::new(),
+            source_encoding: None,
+            pending_save_encoding: None,
             version: 0,
             autosave_inflight: false,
             autosave_gen: std::default::Default::default(),
@@ -132,6 +162,23 @@ impl Tab {
         } else {
             base
         }
+    }
+
+    /// 本页当前生效的保存编码（见 [`effective_encoding`]）。
+    pub(crate) fn effective_encoding(&self) -> editpad_core::TextEncoding {
+        effective_encoding(
+            self.save_encoding,
+            self.source_encoding,
+            &self.encoding_label,
+        )
+    }
+
+    /// 消费在途手动保存记录的实际编码；合成回报（测试直接喂 Saved）没有
+    /// 在途记录时，按本页当前有效编码收口。
+    pub(crate) fn take_pending_save_encoding(&mut self) -> editpad_core::TextEncoding {
+        self.pending_save_encoding
+            .take()
+            .unwrap_or_else(|| self.effective_encoding())
     }
 
     /// 记一次真实改动（版本推进）。

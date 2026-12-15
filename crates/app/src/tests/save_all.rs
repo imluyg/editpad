@@ -170,13 +170,15 @@ fn save_all_keeps_going_after_a_page_fails_and_reports_the_reason() {
     );
 }
 
-/// 批量保存的最后一行是汇总：某一页发生转码（GBK 落盘成 UTF-8）时那句知情提示
-/// 不能被汇总吞掉——否则用户永远不知道自己的文件在这次「全部保存」里换了编码。
+/// 批量保存的最后一行是汇总：某一页**显式改码**发生转码（GBK → UTF-8）时
+/// 那句知情提示不能被汇总吞掉——否则用户永远不知道自己的文件在这次
+/// 「全部保存」里换了编码。（未显式改码的页沿用源编码，不产生提示。）
 #[test]
 fn save_all_keeps_a_pages_transcode_notice_in_the_summary() {
     let mut app = app_with_dirty_pages(1);
     app.tabs[0].encoding_label = "GBK".to_owned();
-    app.tabs[0].save_encoding = None; // 默认 UTF-8 ⇒ 本次落盘会转码
+    app.tabs[0].source_encoding = Some(editpad_core::TextEncoding::Gbk);
+    app.tabs[0].save_encoding = Some(editpad_core::SaveEncoding::Utf8); // 显式改码才转码
     dispatch(&mut app, Message::SaveAllRequested);
     complete_save(&mut app, 0);
     assert!(

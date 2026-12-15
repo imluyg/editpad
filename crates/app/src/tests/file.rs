@@ -573,7 +573,7 @@ fn edit_schedules_single_inflight_autosave_and_success_clears_dirty() {
             tid,
             scheduled_version + 1,
             PathBuf::from("C:/doc/note.txt"),
-            AutosaveOutcome::Written(editpad_core::SaveEncoding::Utf8),
+            AutosaveOutcome::Written(editpad_core::TextEncoding::UTF8),
         ),
     );
     assert!(!app.tab().dirty, "版本一致时落盘应清脏");
@@ -596,7 +596,7 @@ fn autosave_stale_version_keeps_dirty() {
             tid,
             stale,
             PathBuf::from("C:/doc/note.txt"),
-            AutosaveOutcome::Written(editpad_core::SaveEncoding::Utf8),
+            AutosaveOutcome::Written(editpad_core::TextEncoding::UTF8),
         ),
     );
 
@@ -634,7 +634,7 @@ fn autosave_written_with_stale_version_rearms_debounce() {
             tid,
             stale,
             path,
-            AutosaveOutcome::Written(editpad_core::SaveEncoding::Utf8),
+            AutosaveOutcome::Written(editpad_core::TextEncoding::UTF8),
         ),
     );
 
@@ -898,7 +898,7 @@ fn autosave_write_honors_tab_save_encoding_not_always_utf8() {
     let outcome = write_to_disk(
         &path,
         &doc,
-        editpad_core::SaveEncoding::Gbk,
+        editpad_core::TextEncoding::Gbk,
         editpad_core::Lang::default(),
     );
     assert!(
@@ -912,35 +912,42 @@ fn autosave_write_honors_tab_save_encoding_not_always_utf8() {
     assert_eq!(loaded.encoding, "GBK");
 }
 
-/// P263：**调度点**必须走 `autosave_encoding`（只测纯函数与写盘组合的那两条，
-/// 挡不住有人把这里改回 `unwrap_or(Utf8)`）。
-///
-/// 判据取"跳过"这一侧，因为**改前的实现从不跳过**：标签指不到可写编码
-/// （UTF-16LE/BE 等）的页应当保持置脏、等用户显式保存；而 GBK 标签的页照旧
-/// 要排得上（否则就成了"自动保存悄悄对所有非 UTF-8 文件失效"）。
+/// P263 + M1/E2：**调度点**必须走统一有效编码解析 `autosave_encoding`。
+/// UTF-16LE/BE 在 E1 成为可写目标后不再跳过——自动保存必须按页面的源编码
+/// + BOM 事实落盘；GBK 标签的页照旧要排得上。
 #[test]
-fn autosave_scheduling_uses_the_encoding_rule_and_skips_unwritable_labels() {
-    // ① 不可写标签 ⇒ 不排自动保存，且保持置脏
+fn autosave_scheduling_uses_effective_encoding_and_includes_utf16() {
+    // ① UTF-16LE 页：必须排得上自动保存，且算出的就是带 BOM 的 UTF-16LE
     let mut app = loaded_txt_app();
     app.settings.autosave_enabled = true;
     app.tabs[0].encoding_label = "UTF-16LE".to_owned();
+    app.tabs[0].source_encoding = Some(editpad_core::TextEncoding::UTF16LE);
     app.tabs[0].save_encoding = None;
     dispatch(&mut app, Message::Edit(EditOp::InsertText("x".into())));
     assert!(
-        !app.tabs[0].autosave_inflight,
-        "UTF-16 的文件不该被自动保存按 UTF-8 覆写——应当跳过这一页"
+        app.tabs[0].autosave_inflight,
+        "UTF-16 页不再是自动保存的例外，必须排得上"
     );
-    assert!(app.tab().dirty, "跳过必须保持置脏，等用户显式保存");
+    assert_eq!(
+        crate::autosave::autosave_encoding(&app.tabs[0]),
+        editpad_core::TextEncoding::UTF16LE,
+        "自动保存必须沿用 UTF-16LE + BOM"
+    );
 
-    // ② 正对照：GBK 标签照旧排得上（改前它排得上、但会写成 UTF-8）
+    // ② GBK 页照旧排得上，且按源编码 GBK 落盘
     let mut app2 = loaded_txt_app();
     app2.settings.autosave_enabled = true;
     app2.tabs[0].encoding_label = "GBK".to_owned();
+    app2.tabs[0].source_encoding = Some(editpad_core::TextEncoding::Gbk);
     app2.tabs[0].save_encoding = None;
     dispatch(&mut app2, Message::Edit(EditOp::InsertText("x".into())));
     assert!(
         app2.tabs[0].autosave_inflight,
         "GBK 页必须仍然享受自动保存，否则这条修复就变成了功能倒退"
+    );
+    assert_eq!(
+        crate::autosave::autosave_encoding(&app2.tabs[0]),
+        editpad_core::TextEncoding::Gbk
     );
 }
 
@@ -956,6 +963,7 @@ fn autosave_label_follows_the_encoding_actually_written() {
     let (mut app, path) = loaded_real_file_app("autosave-label-enc");
     app.settings.autosave_enabled = true;
     app.tabs[0].encoding_label = "GBK".to_owned();
+    app.tabs[0].source_encoding = Some(editpad_core::TextEncoding::Gbk);
     app.tabs[0].save_encoding = Some(editpad_core::SaveEncoding::Utf8);
     dispatch(&mut app, Message::Edit(EditOp::InsertText("中".into())));
     let text = app.tabs[0].editor.borrow().doc.to_text();
@@ -978,6 +986,7 @@ fn autosave_label_follows_the_encoding_actually_written() {
     let (mut app2, path2) = loaded_real_file_app("autosave-label-enc2");
     app2.settings.autosave_enabled = true;
     app2.tabs[0].encoding_label = "GBK".to_owned();
+    app2.tabs[0].source_encoding = Some(editpad_core::TextEncoding::Gbk);
     app2.tabs[0].save_encoding = None;
     dispatch(&mut app2, Message::Edit(EditOp::InsertText("中".into())));
     let text2 = app2.tabs[0].editor.borrow().doc.to_text();
@@ -1004,9 +1013,7 @@ fn drive_reported_autosave(app: &mut Editpad, path: &std::path::Path) -> Message
     use std::sync::atomic::Ordering;
     let (tid, version) = (app.tabs[0].id, app.tabs[0].version);
     let doc = app.tabs[0].editor.borrow().doc.clone();
-    let enc =
-        crate::autosave::autosave_encoding(app.tabs[0].save_encoding, &app.tabs[0].encoding_label)
-            .expect("夹具的标签必须指得到可写编码");
+    let enc = crate::autosave::autosave_encoding(&app.tabs[0]);
     let gen = app.tabs[0].autosave_gen.clone();
     let my_gen = gen.load(Ordering::Relaxed);
     let task = AutosaveTask {
@@ -1055,11 +1062,7 @@ fn reload_voids_the_autosave_still_in_flight_from_the_discarded_buffer() {
         // 与生产调度点同一套取法：带走页 id、代次 Arc 与调度时刻的代次值
         let gen = app.tabs[0].autosave_gen.clone();
         let my_gen = gen.load(Ordering::Relaxed);
-        let enc = crate::autosave::autosave_encoding(
-            app.tabs[0].save_encoding,
-            &app.tabs[0].encoding_label,
-        )
-        .expect("夹具的标签必须指得到可写编码");
+        let enc = crate::autosave::autosave_encoding(&app.tabs[0]);
 
         if reload {
             // 提示条上那颗〔重新加载〕（按发起页 id 落地）
@@ -1290,7 +1293,7 @@ fn p63_written_outcome_clears_dirty_and_mismatched_path_report_is_dropped() {
             tid,
             v,
             PathBuf::from("C:/other/renamed.txt"),
-            AutosaveOutcome::Written(editpad_core::SaveEncoding::Utf8),
+            AutosaveOutcome::Written(editpad_core::TextEncoding::UTF8),
         ),
     );
     assert!(
@@ -1304,7 +1307,7 @@ fn p63_written_outcome_clears_dirty_and_mismatched_path_report_is_dropped() {
             tid,
             v,
             path,
-            AutosaveOutcome::Written(editpad_core::SaveEncoding::Utf8),
+            AutosaveOutcome::Written(editpad_core::TextEncoding::UTF8),
         ),
     );
     assert!(!app.tab().dirty && !app.tabs[0].autosave_inflight);
@@ -1839,15 +1842,32 @@ fn p67_saved_reflects_target_label_and_unmappable_warning() {
         app.status
     );
 
-    // 默认（无偏好）保存 GBK 载入的文件 → 转码提示（P6 语义保持）
+    // M1/E2（有意改判 P6 旧口径）：未显式改码保存 GBK 载入的文件 ⇒ 沿用 GBK、
+    // 不转码也不提示；只有显式改选 UTF-8 才转码并给出知情提示。
     app.tabs[0].save_encoding = None;
     app.tabs[0].encoding_label = "GBK".to_owned();
+    app.tabs[0].source_encoding = Some(editpad_core::TextEncoding::Gbk);
     dispatch(
         &mut app,
         Message::Saved(tid, v, Ok(editpad_core::EncodeNotice::default())),
     );
-    assert_eq!(app.tabs[0].encoding_label, "UTF-8");
-    assert!(app.status.contains("GBK"), "应提示原编码：{:?}", app.status);
+    assert_eq!(app.tabs[0].encoding_label, "GBK", "未改编码必须沿用 GBK");
+    assert!(
+        app.status.is_empty(),
+        "未转码不得提示转码，实际 {:?}",
+        app.status
+    );
+    app.tabs[0].save_encoding = Some(editpad_core::SaveEncoding::Utf8);
+    dispatch(
+        &mut app,
+        Message::Saved(tid, v, Ok(editpad_core::EncodeNotice::default())),
+    );
+    assert_eq!(app.tabs[0].encoding_label, "UTF-8", "显式改码才转成 UTF-8");
+    assert!(
+        app.status.contains("GBK") && app.status.contains("UTF-8"),
+        "显式转码提示必须带原编码与目标：{:?}",
+        app.status
+    );
 }
 
 #[test]
@@ -3287,7 +3307,7 @@ fn autosave_superseded_by_generation_bump_skips_write() {
     let path = dir.join("note.txt");
     let gen = Arc::new(std::sync::atomic::AtomicU64::new(7));
     let task = AutosaveTask {
-        encoding: editpad_core::SaveEncoding::Utf8,
+        encoding: editpad_core::TextEncoding::UTF8,
         expected_stamp: None,
         delay: std::time::Duration::from_millis(50),
         lang: editpad_core::Lang::default(),
@@ -3310,7 +3330,7 @@ fn autosave_superseded_by_generation_bump_skips_write() {
 
     // 对照：代次未变 → 照常落盘
     let task = AutosaveTask {
-        encoding: editpad_core::SaveEncoding::Utf8,
+        encoding: editpad_core::TextEncoding::UTF8,
         expected_stamp: None,
         delay: std::time::Duration::from_millis(50),
         lang: editpad_core::Lang::default(),

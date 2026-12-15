@@ -250,9 +250,13 @@ impl Editpad {
                             .borrow_mut()
                             .set_base_dir(job.path.parent().map(|p| p.to_path_buf()));
                         tab.encoding_label = encoding;
-                        // P67：新载入的文件回到默认 UTF-8 偏好（旧偏好属于
-                        // 上一次打开的会话上下文）
+                        // M1/E2：页面记住源编码 + BOM 事实（标签是模型的显示名，
+                        // 从标签反查即可恢复全部可自动打开编码的完整事实）；
+                        // 旧偏好属于上一次打开的会话上下文，重置。
+                        tab.source_encoding =
+                            editpad_core::TextEncoding::from_label(&tab.encoding_label);
                         tab.save_encoding = None;
+                        tab.pending_save_encoding = None;
                         tab.dirty = false;
                         // P126：.LOG 追加发生在装载链内、上方 dirty=false 之后——
                         // 重新置脏如实反映「磁盘内容与窗口内容已不同」
@@ -528,9 +532,13 @@ impl Editpad {
                     // 队列继续走下一页
                     return self.save_all_next();
                 };
+                // M1/E2：本次落盘实际使用的编码在 start_save 就已定下；回报
+                // 收口时必须用它（而不是此刻重算的有效编码）来更新标签与
+                // 源编码事实，避免在途期间偏好变化导致“标签追不上磁盘”。
+                let written_encoding = self.tabs[idx].take_pending_save_encoding();
                 // P349（池 ⑤）：归属到这一步才落地——磁盘上确实有这个文件了。
                 // 比 `record_recent` 与 `settle_saved_page` 都早，所以最近文件
-                // 记的是新路径、编码标签按「新路径＝默认 UTF-8」对齐、比对戳
+                // 记的是新路径、编码标签按本次实际写出的编码对齐、比对戳
                 // 也重记成新文件的戳（P63 那条按目标重记戳的语义由此承接）。
                 if let Some((_, path)) = save_as {
                     let tab = &mut self.tabs[idx];
@@ -541,7 +549,9 @@ impl Editpad {
                         .set_base_dir(path.parent().map(|p| p.to_path_buf()));
                     // P25：另存为转正后未命名序号使命完成
                     tab.untitled_num = None;
-                    // P67：新路径回到默认 UTF-8 偏好（旧偏好属于旧路径）
+                    // M1/E2：另存为沿用有效编码落盘；成功之后新路径从刚写出
+                    // 的编码重新起算（旧偏好属于旧路径，清掉后 effective 由
+                    // settle_saved_page 写入的新源编码事实接力）。
                     tab.save_encoding = None;
                 }
                 // P18 版本守卫：保存期间又有编辑则保持置脏，防止丢改动标记
@@ -561,7 +571,7 @@ impl Editpad {
                 }
                 // P67：状态栏标签反映实际落盘编码；P50：落盘成功即按磁盘
                 // 现状重记比对戳（见 `settle_saved_page`）
-                let (prev_label, target_label) = self.settle_saved_page(idx);
+                let (prev_label, target_label) = self.settle_saved_page(idx, written_encoding);
                 // P6 编码知情权：发生转码/BOM 丢失/不可映射字符时明确告知；
                 // 无转码时补显暂存的备份提示（备份消息写在异步落盘完成
                 // 之前，直接进状态栏会被本分支立即覆盖/抹掉；取走已提到定位页之前）
@@ -640,6 +650,11 @@ impl Editpad {
             }
             Message::Saved(tab_id, _, Err(error)) => {
                 self.busy = false;
+                // 失败不改路径/标签/源编码/显式偏好；只把在途保存编码账清掉，
+                // 免得下一次无关成功回报认领它。
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                    tab.pending_save_encoding = None;
+                }
                 if self.pending_close_tab_save_as == Some(tab_id) {
                     self.pending_close_tab_save_as = None;
                 }
@@ -657,7 +672,7 @@ impl Editpad {
                 // P402：批量保存里这一页失败——记一笔（原因带进汇总），继续下一页
                 if let Some(batch) = self.save_all.as_mut() {
                     batch.failed += 1;
-                    batch.last_error = Some(reason);
+                    batch.errors.push(reason);
                 }
                 self.save_all_next()
             }
@@ -690,6 +705,9 @@ impl Editpad {
                         // `transcode_notice` 拿 `prev_label` 与目标比，旧标签会让
                         // 「GBK→GBK」看似无转码，而磁盘其实已是 UTF-8。
                         tab.encoding_label = written.label().to_owned();
+                        // M1/E2：自动保存写出的编码就是磁盘现状，源编码 + BOM
+                        // 事实跟着回填（含 UTF-16 页；显式偏好保留不动）。
+                        tab.source_encoding = Some(written);
                         // 版本一致 = 快照之后没有新编辑：可以安全清脏
                         if tab.version == version {
                             tab.dirty = false;
@@ -939,6 +957,12 @@ impl Editpad {
                     self.pending_close_tab = None;
                     return Task::none();
                 };
+                let written_encoding = if result.is_ok() {
+                    Some(self.tabs[idx].take_pending_save_encoding())
+                } else {
+                    self.tabs[idx].pending_save_encoding = None;
+                    None
+                };
                 match result {
                     Ok(()) => {
                         // 版本守卫同款：期间又有编辑则保持置脏、不关闭
@@ -947,7 +971,7 @@ impl Editpad {
                         // `Saved` 共用 `settle_saved_page`。缺了它，留在原位
                         // 没关掉的页（版本不符／关页失败）下一次 Ctrl+S 会
                         // 被 P63 守卫拦下，把自家写盘报成「文件被外部修改」
-                        self.settle_saved_page(idx);
+                        self.settle_saved_page(idx, written_encoding.expect("Ok 已取编码"));
                         if clean {
                             self.tabs[idx].dirty = false;
                             // P38：落盘成功且版本守卫通过——内容即磁盘内容。
@@ -1507,7 +1531,7 @@ impl Editpad {
             failed: 0,
             refused: 0,
             unnamed,
-            last_error: None,
+            errors: Vec::new(),
             notes: Vec::new(),
         });
         self.save_all_next()
@@ -1568,7 +1592,12 @@ impl Editpad {
             batch.failed,
             batch.refused,
             batch.unnamed,
-            batch.last_error.as_deref(),
+            if batch.errors.is_empty() {
+                None
+            } else {
+                Some(batch.errors.join(self.t(editpad_core::Key::ListSeparator)))
+            }
+            .as_deref(),
             &batch.notes,
         );
         if batch.failed > 0 {
@@ -1579,7 +1608,8 @@ impl Editpad {
     }
 
     /// 自家落盘成功之后的页内两步收口（`Saved`／`TabSaved` 共用这一份）：
-    /// 状态栏编码标签对齐**磁盘上真实的编码**（P67/P271）、外部修改比对戳按
+    /// 状态栏编码标签与源编码事实对齐**本次实际写出的编码**（P67/P271/M1-E2）、
+    /// 外部修改比对戳按
     /// 磁盘现状重记（P50）。两步都只描述「磁盘上现在是什么」，与本页此刻
     /// 是否仍置脏无关 ⇒ 版本守卫把页留下的那条路同样要走完。
     ///
@@ -1587,13 +1617,17 @@ impl Editpad {
     /// ⇒ 〔保存并关闭〕落盘成功但期间又编辑过的页，下一次 Ctrl+S 被 P63
     /// 守卫拦下，把自家那次写盘报成「文件被外部修改」，还要用户去裁决一个
     /// 自己造成的冲突。返回改标前的旧标签，供调用方判转码知情权。
-    pub(crate) fn settle_saved_page(&mut self, idx: usize) -> (String, &'static str) {
-        let target_label = self.tabs[idx]
-            .save_encoding
-            .unwrap_or(editpad_core::SaveEncoding::Utf8)
-            .label();
+    pub(crate) fn settle_saved_page(
+        &mut self,
+        idx: usize,
+        written: editpad_core::TextEncoding,
+    ) -> (String, &'static str) {
+        let target_label = written.label();
         let prev_label =
             std::mem::replace(&mut self.tabs[idx].encoding_label, target_label.to_owned());
+        // 写成功之后磁盘上的编码就是下一次“未显式改码”应沿用的源事实，
+        // 包含 UTF-16 字节序与 BOM 事实。
+        self.tabs[idx].source_encoding = Some(written);
         if let Some(path) = self.tabs[idx].path.clone() {
             self.tabs[idx].file_stamp = file_stamp(&path);
         }
@@ -1622,8 +1656,9 @@ impl Editpad {
         let Some(path) = tab.path.clone() else {
             return (Task::none(), false);
         };
-        // 本页常规落盘：目标 = 已归属的路径，编码 = 该页显式选过的偏好（P67）
-        let encoding = tab.save_encoding;
+        // M1/E2：目标 = 已归属的路径，编码 = 统一有效编码解析（显式偏好 >
+        // 源编码事实 > 标签兜底 > UTF-8）
+        let encoding = tab.effective_encoding();
         // issue #8：只读页不许写盘（Ctrl+S 与「保存并关闭」共用这一处闸）。
         // 判据必须按**本页**取：`read_only_blocks_write` 查的是活动页，而
         // `CloseTabSave(idx)` 的 idx 是从页 id 现地解析出来的（切页不清关页
@@ -1637,7 +1672,8 @@ impl Editpad {
     }
 
     /// 「另存为」那一条落盘次序（P349）：目标是对话框里**显式选定**的路径，
-    /// 编码按默认 UTF-8（P67：旧偏好属于旧路径），且不查 P63 外部改动守卫
+    /// 编码沿用统一有效解析（显式偏好 > 源编码事实 > 标签兜底 > UTF-8），
+    /// 且不查 P63 外部改动守卫
     /// ——用户刚在对话框里点过这个目标，覆盖它是被授权的动作。
     ///
     /// 归属字段（`path`／`base_dir`／`untitled_num`／`save_encoding`）这里
@@ -1645,7 +1681,13 @@ impl Editpad {
     /// [`crate::Editpad::pending_save_as`]）。旧实现在此当场改写 ⇒ 写盘失败
     /// 后这一页认领着一个磁盘上不存在的文件，还顺手抹掉了该页的编码偏好。
     pub(crate) fn save_page_as(&mut self, idx: usize, target: &Path) -> (Task<Message>, bool) {
-        self.start_save(idx, target, None, false, false)
+        let Some(tab) = self.tabs.get(idx) else {
+            return (Task::none(), false);
+        };
+        // 另存为同样沿用统一有效编码（显式偏好 > 源编码事实 > UTF-8）；
+        // 成功后才把新路径的源事实改为实际写出的编码。
+        let encoding = tab.effective_encoding();
+        self.start_save(idx, target, encoding, false, false)
     }
 
     /// 落盘次序的唯一实现：busy → [P63 外部改动守卫] → `enter_busy` →
@@ -1657,7 +1699,7 @@ impl Editpad {
         &mut self,
         idx: usize,
         path: &Path,
-        encoding_pref: Option<editpad_core::SaveEncoding>,
+        encoding: editpad_core::TextEncoding,
         check_external: bool,
         as_close_chain: bool,
     ) -> (Task<Message>, bool) {
@@ -1696,8 +1738,9 @@ impl Editpad {
             let lang = self.lang();
             self.pending_backup_notice = Some(note.text(lang));
         }
-        // P67：按页编码偏好落盘（None = 默认 UTF-8，历史行为）
-        let encoding = encoding_pref.unwrap_or(editpad_core::SaveEncoding::Utf8);
+        // M1/E2：编码已由调用方经唯一有效解析定下；记在页上让回报按
+        // 实际落盘编码收口（含 SaveAs 成功后的新源事实）。
+        self.tabs[idx].pending_save_encoding = Some(encoding);
         // P146：手动保存接管本页写盘——先作废在途自动保存（双写者并发
         // 曾可交错写同一目标；且自动保存回报晚于手动保存落地会搅乱账目）
         self.tabs[idx].invalidate_autosave();
@@ -1717,7 +1760,7 @@ impl Editpad {
         let lang = self.lang();
         let task = Task::perform(
             async move {
-                let saved = editpad_core::save_document_encoded(&path, &doc, encoding)
+                let saved = editpad_core::save_document_with_encoding(&path, &doc, encoding)
                     .map_err(|e| e.message(lang));
                 (version, saved)
             },
@@ -1784,18 +1827,10 @@ impl Editpad {
             // （后台线程无 &Settings/&Tab 可用）。**不含备份模式**——自动保存
             // 不做写前备份，见 `autosave::write_to_disk`
             //
-            // P263：编码取自 `autosave_encoding`——自动保存**不许改变文件编码**。
-            // 旧写法 `save_encoding.unwrap_or(Utf8)` 在"刚从磁盘打开的文件"上
-            // 恒等于 UTF-8（那种页的 `save_encoding` 按 P67 就是 None），于是
-            // 打开 GBK 文件敲一个字，两秒后磁盘上就成了 UTF-8，且自动保存路径
-            // 没有任何转码提示（提示只在手动保存的回报里）。指不到可写编码的页
-            // （UTF-16LE/BE 等）在此跳过，保持置脏，把决定权留给显式保存。
-            let Some(enc) = crate::autosave::autosave_encoding(
-                self.tabs[idx].save_encoding,
-                &self.tabs[idx].encoding_label,
-            ) else {
-                continue;
-            };
+            // M1/E2：自动保存与手动保存共用同一份有效编码解析（显式偏好 >
+            // 源编码事实 > 标签兜底 > UTF-8）；UTF-16LE/BE 已是可写目标，
+            // 不再跳过整页。
+            let enc = crate::autosave::autosave_encoding(&self.tabs[idx]);
             let task = AutosaveTask {
                 encoding: enc,
                 expected_stamp: self.tabs[idx].file_stamp,

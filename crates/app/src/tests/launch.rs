@@ -322,11 +322,7 @@ fn locking_a_page_voids_an_autosave_still_in_flight() {
         // 与生产调度点同一套取法：页 id、代次 Arc、调度时刻的代次值
         let gen = app.tabs[0].autosave_gen.clone();
         let my_gen = gen.load(Ordering::Relaxed);
-        let enc = crate::autosave::autosave_encoding(
-            app.tabs[0].save_encoding,
-            &app.tabs[0].encoding_label,
-        )
-        .expect("夹具的标签必须指得到可写编码");
+        let enc = crate::autosave::autosave_encoding(&app.tabs[0]);
 
         if lock {
             dispatch(&mut app, Message::ToggleReadOnly);

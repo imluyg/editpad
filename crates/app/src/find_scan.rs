@@ -297,13 +297,13 @@ pub(crate) struct FifReplaceTarget {
     pub(crate) len: u64,
     /// 预览读到的修改时间；`None` = 该文件系统不提供（那就只比大小）。
     pub(crate) modified: Option<std::time::SystemTime>,
-    /// 预览认出的落盘编码（UTF-16 等没有对应落盘编码的格式早已跳过）。
+    /// 预览认出的落盘编码（M1/E2 起含 UTF-16LE/BE，写盘带 BOM）。
     /// 落盘前再确认一次：编码在预览之后被改过就跳过，不按旧判断写出
     /// 另一种编码。
     pub(crate) encoding: editpad_core::SaveEncoding,
 }
 
-/// 预览结果：只统计，不落盘。skipped 汇总打开页/超大/二进制/不支持编码/
+/// 预览结果：只统计，不落盘。skipped 汇总打开页/超大/二进制/未知编码/
 /// 读取失败；failed 单列正则运行期错误（与 FIF 扫描 N-15 同口径）。
 /// `targets` 是「确认后可以写哪些文件」的唯一依据——「全部替换」只处理它。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -360,8 +360,8 @@ pub(crate) fn fif_replace_preview(payload: &FifReplacePreviewPayload) -> FifRepl
             out.skipped += 1;
             continue;
         }
-        // UTF-16 等 loader 支持、但 SaveEncoding 没有对应落盘编码的格式：
-        // 预览阶段就跳过，免得到落盘阶段写出另一种编码。
+        // M1/E2 起 loader 能自动识别的编码都已进入 SaveEncoding 全集（含
+        // UTF-16LE/BE）；保留反查失败跳过，作为未来未知格式的防线。
         let Some(encoding) = editpad_core::SaveEncoding::from_label(loaded.encoding) else {
             out.skipped += 1;
             continue;

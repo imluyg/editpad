@@ -75,8 +75,9 @@ pub(crate) struct SaveAllBatch {
     pub(crate) refused: usize,
     /// 发起那一刻就有未保存改动的未命名页数（它们只能另存为，跳过并点名）
     pub(crate) unnamed: usize,
-    /// 最近一次失败的原因（避免被批量汇总吞掉）
-    pub(crate) last_error: Option<String>,
+    /// 每一页失败的原因（按发生顺序攒起来；不能只留最后一条，否则前面页的
+    /// 失败原因会被后面的页盖掉）。
+    pub(crate) errors: Vec<String>,
     /// 逐页的知情提示（转码/BOM 丢失/不可映射字符）。这些是**逐页**才有的
     /// 信息，而批量汇总最后只占状态栏一行——不攒起来就会被汇总吞掉，用户
     /// 永远不知道某个 GBK 文件在这次「全部保存」里被改成了 UTF-8。

@@ -366,7 +366,7 @@ fn p338_late_autosave_must_not_clear_dirty_after_replace_current() {
             tid,
             scheduled,
             path.clone(),
-            crate::autosave::AutosaveOutcome::Written(editpad_core::SaveEncoding::Utf8),
+            crate::autosave::AutosaveOutcome::Written(editpad_core::TextEncoding::UTF8),
         ),
     );
     assert!(
@@ -382,7 +382,7 @@ fn p338_late_autosave_must_not_clear_dirty_after_replace_current() {
             tid,
             current,
             path,
-            crate::autosave::AutosaveOutcome::Written(editpad_core::SaveEncoding::Utf8),
+            crate::autosave::AutosaveOutcome::Written(editpad_core::TextEncoding::UTF8),
         ),
     );
     assert!(
@@ -1353,10 +1353,10 @@ fn fif_scan_dir_walks_tree_skips_binary_and_truncates() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// 替换预览（Phase 4 第一半）：只统计不落盘；已打开页与 UTF-16 等
-/// SaveEncoding 不支持的格式在预览阶段就跳过。
+/// 替换预览（Phase 4 第一半）：只统计不落盘；已打开页跳过。M1/E2 起
+/// SaveEncoding 覆盖 UTF-16LE/BE，UTF-16 文件不再被当作不支持格式跳过。
 #[test]
-fn fif_replace_preview_counts_without_writing_and_skips_open_or_unsupported() {
+fn fif_replace_preview_counts_without_writing_and_skips_only_open_files() {
     use crate::find_scan::{fif_replace_preview, FifReplacePreviewPayload};
     let dir = scratch_dir("fif-preview");
     fs_create_dir_all(&dir);
@@ -1365,7 +1365,7 @@ fn fif_replace_preview_counts_without_writing_and_skips_open_or_unsupported() {
     let u = dir.join("utf16.txt");
     std::fs::write(&a, "cat\nconcat\n").unwrap();
     std::fs::write(&b, "cat cat\n").unwrap();
-    // UTF-16LE BOM + "cat"：loader 认，SaveEncoding 没有对应落盘编码
+    // UTF-16LE BOM + "cat"：loader 认，E1 起 core 有 UTF-16 写盘目标
     std::fs::write(&u, [0xFF, 0xFE, b'c', 0, b'a', 0, b't', 0]).unwrap();
 
     let open_paths: std::collections::HashSet<String> =
@@ -1381,17 +1381,26 @@ fn fif_replace_preview_counts_without_writing_and_skips_open_or_unsupported() {
         open_paths,
     };
     let preview = fif_replace_preview(&payload);
-    assert_eq!(preview.files, 1, "只有 a.txt 真正可替换");
-    assert_eq!(preview.replacements, 1, "整词只算独立 cat，concat 不算");
-    assert_eq!(preview.skipped, 2, "b 是已打开页、u 是 UTF-16");
+    assert_eq!(preview.files, 2, "a.txt 与 UTF-16 的 u 都可替换");
+    assert_eq!(
+        preview.replacements, 2,
+        "a 整词只算独立 cat（concat 不算），加 u 的一处"
+    );
+    assert_eq!(preview.skipped, 1, "只跳过已打开页 b");
     assert_eq!(preview.failed, 0);
 
     // 可替换清单是「全部替换」的唯一依据：路径 + 写前快照
-    assert_eq!(preview.targets.len(), 1);
+    assert_eq!(preview.targets.len(), 2);
     assert_eq!(preview.targets[0].path, a);
     assert_eq!(
         preview.targets[0].encoding,
         editpad_core::SaveEncoding::Utf8
+    );
+    assert_eq!(preview.targets[1].path, u);
+    assert_eq!(
+        preview.targets[1].encoding,
+        editpad_core::SaveEncoding::Utf16Le,
+        "预览必须识别 UTF-16 目标（写盘带 BOM）"
     );
     assert_eq!(preview.targets[0].len, std::fs::metadata(&a).unwrap().len());
     assert_eq!(
@@ -1406,6 +1415,11 @@ fn fif_replace_preview_counts_without_writing_and_skips_open_or_unsupported() {
         "预览不许写盘"
     );
     assert!(!dir.join("a.txt.bak").exists(), "预览连备份都不许产生");
+    assert_eq!(
+        std::fs::read(&u).unwrap(),
+        [0xFF, 0xFE, b'c', 0, b'a', 0, b't', 0],
+        "预览不许改写 UTF-16 文件"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 

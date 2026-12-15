@@ -1303,7 +1303,7 @@ impl Editpad {
         .on_press(Message::BarsDismissed)
         .into()
     }
-    /// P67：编码弹出菜单——三种目标编码，未命名页禁用（无路径可写）。
+    /// P67/M1-E2：编码弹出菜单——九种目标编码，未命名页禁用（无路径可写）。
     pub(super) fn encoding_menu_overlay(&self) -> Element<'_, Message> {
         const W: f32 = 200.0;
         const ITEM_H: f32 = 32.0;
@@ -1400,6 +1400,9 @@ pub(crate) const ENCODING_MENU_ITEMS: &[(&str, editpad_core::SaveEncoding)] = &[
     ("Shift_JIS", editpad_core::SaveEncoding::ShiftJis),
     ("EUC-JP", editpad_core::SaveEncoding::EucJp),
     ("EUC-KR", editpad_core::SaveEncoding::EucKr),
+    // M1/E2：UTF-16 宽编码写入目标（均带 BOM；由 E1 的 core 写盘能力支撑）
+    ("UTF-16LE", editpad_core::SaveEncoding::Utf16Le),
+    ("UTF-16BE", editpad_core::SaveEncoding::Utf16Be),
 ];
 
 /// 状态栏弹层卡片的**固定高度**：条目数 × 行高 + (条目数-1) × 间距 + 上下内边距。

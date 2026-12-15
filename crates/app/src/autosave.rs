@@ -10,7 +10,7 @@ use super::*;
 /// 磁盘上真实的字节，否则状态栏报的编码与文件内容不一致。
 #[derive(Debug, Clone)]
 pub(crate) enum AutosaveOutcome {
-    Written(editpad_core::SaveEncoding),
+    Written(editpad_core::TextEncoding),
     SkippedExternalChange,
     Failed(String),
     Superseded,
@@ -20,7 +20,7 @@ pub(crate) enum AutosaveOutcome {
 /// &Tab 可用，调度时刻随任务下发）。
 pub(crate) struct AutosaveTask {
     /// 按标签页保存编码落盘（与手动保存同参，防静默转码）
-    pub(crate) encoding: editpad_core::SaveEncoding,
+    pub(crate) encoding: editpad_core::TextEncoding,
     /// 调度时刻的外部修改比对戳：醒来先校验再写，绝不盲写覆盖外部改动
     pub(crate) expected_stamp: Option<(std::time::SystemTime, u64)>,
     /// 防抖窗时长
@@ -82,27 +82,11 @@ pub(crate) async fn drive_autosave_once(
     Message::TabAutosaved(tab_id, version, thread_path, outcome)
 }
 
-/// 自动保存该用哪个编码落盘（P263）——纯函数，可单测。
-///
-/// 规则：**自动保存不许改变文件的编码**。它没有"用户刚点了一下保存"这个
-/// 知情时机，手动路径那套转码提示在这里根本不会发生。
-/// 1. 用户显式选过的目标编码优先（那是他选过的事，且选完就该一直生效）；
-/// 2. 没选过 ⇒ 沿用该页当前的编码标签（`encoding_label` 与
-///    [`editpad_core::SaveEncoding::label`] 同口径，装载链与手动保存链都写它）；
-/// 3. 标签指不到本编辑器能写出的编码（UTF-16LE/BE、或未知标签）⇒ 返回
-///    `None` = **这一页不做自动保存**，保持置脏，等用户显式保存
-///    （那时手动路径会给转码提示，决定权回到用户手上）。
-///
-/// 改前的形状是 `save_encoding.unwrap_or(Utf8)`，而**刚从磁盘打开的文件
-/// `save_encoding` 恒为 `None`**（P67 既定语义："新载入的文件回到默认 UTF-8
-/// 偏好"）。于是打开一个 GBK 文件、敲一个字，防抖窗睡满后磁盘上就是 UTF-8 了
-/// —— 而调度处那行注释写的是"与手动保存同参，防静默转码"：**代码本身就是那次
-/// 静默转码**。手动路径至少还会说一句话，自动路径连这句都没有。
-pub(crate) fn autosave_encoding(
-    save: Option<editpad_core::SaveEncoding>,
-    label: &str,
-) -> Option<editpad_core::SaveEncoding> {
-    save.or_else(|| editpad_core::SaveEncoding::from_label(label))
+/// 自动保存该用哪个编码落盘（P263 + M1/E2）：直接复用页面的唯一有效编码
+/// 解析，与手动保存逐格同口径（显式偏好 > 源编码事实 > 标签兜底 > UTF-8）。
+/// UTF-16LE/BE 已是可写目标，不再有“跳过该页”的特例。
+pub(crate) fn autosave_encoding(tab: &Tab) -> editpad_core::TextEncoding {
+    tab.effective_encoding()
 }
 
 /// 防抖窗睡满后的实际落盘动作（线程体调用；同步函数便于测试直击磁盘
@@ -116,10 +100,10 @@ pub(crate) fn autosave_encoding(
 pub(crate) fn write_to_disk(
     path: &Path,
     doc: &editpad_core::Document,
-    encoding: editpad_core::SaveEncoding,
+    encoding: editpad_core::TextEncoding,
     lang: editpad_core::Lang,
 ) -> AutosaveOutcome {
-    match editpad_core::save_document_encoded(path, doc, encoding) {
+    match editpad_core::save_document_with_encoding(path, doc, encoding) {
         Ok(_) => AutosaveOutcome::Written(encoding),
         // P377：CoreError 的 `Display` 恒中文，界面那条要用键表（外层前缀已是本地化的，
         // detail 再是中文就是「英文半句 + 中文半句」）
@@ -458,30 +442,39 @@ mod tests {
     /// 两秒后磁盘上就是 UTF-8，且自动保存路径没有任何提示。
     #[test]
     fn autosave_encoding_never_changes_the_files_own_encoding() {
-        use editpad_core::SaveEncoding as SE;
-        // 没显式选过 ⇒ 沿用该页当前的编码标签
-        assert_eq!(autosave_encoding(None, "GBK"), Some(SE::Gbk));
-        assert_eq!(autosave_encoding(None, "Big5"), Some(SE::Big5));
-        assert_eq!(autosave_encoding(None, "UTF-8"), Some(SE::Utf8));
-        assert_eq!(autosave_encoding(None, "UTF-8(BOM)"), Some(SE::Utf8Bom));
-        // 本编辑器写不出的编码 ⇒ None = 这一页不自动保存（保持置脏等显式保存），
-        // 而不是偷偷换成 UTF-8
-        for l in ["UTF-16LE", "UTF-16BE", "", "windows-1252", "Shift-JIS"] {
-            assert_eq!(
-                autosave_encoding(None, l),
-                None,
-                "标签 {l:?} 不该被自动保存改写"
-            );
-        }
+        use editpad_core::{SaveEncoding as SE, TextEncoding as TE};
+        let with = |source: Option<TE>, pref: Option<SE>, label: &str| {
+            let mut tab = Tab::empty();
+            tab.source_encoding = source;
+            tab.save_encoding = pref;
+            tab.encoding_label = label.to_owned();
+            autosave_encoding(&tab)
+        };
+        // 没显式选过 ⇒ 沿用源编码事实（含 BOM 与 UTF-16 字节序）
+        assert_eq!(with(Some(TE::Gbk), None, "GBK"), TE::Gbk);
+        assert_eq!(with(Some(TE::Big5), None, "Big5"), TE::Big5);
+        assert_eq!(with(Some(TE::UTF8), None, "UTF-8"), TE::UTF8);
+        assert_eq!(with(Some(TE::UTF8_BOM), None, "UTF-8(BOM)"), TE::UTF8_BOM);
+        assert_eq!(with(Some(TE::UTF16LE), None, "UTF-16LE"), TE::UTF16LE);
+        assert_eq!(with(Some(TE::UTF16BE), None, "UTF-16BE"), TE::UTF16BE);
+        // 兼容只有标签的旧页/合成状态：标签可反查就沿用，未知/空标签才落 UTF-8
+        assert_eq!(with(None, None, "GBK"), TE::Gbk);
+        assert_eq!(with(None, None, "UTF-16LE"), TE::UTF16LE);
+        assert_eq!(with(None, None, "windows-1252"), TE::UTF8);
+        assert_eq!(with(None, None, ""), TE::UTF8);
         // 用户显式选过的目标优先（那也是他选过的事）
-        assert_eq!(autosave_encoding(Some(SE::Gbk), "UTF-8"), Some(SE::Gbk));
-        assert_eq!(autosave_encoding(Some(SE::Utf8), "GBK"), Some(SE::Utf8));
-        // 全集一致性：凡本编辑器能写的编码，标签都必须反查得回来——否则
-        // "打开→没动过编码→自动保存"会把那种页永久排除在自动保存之外
+        assert_eq!(with(Some(TE::UTF8), Some(SE::Gbk), "UTF-8"), TE::Gbk);
+        assert_eq!(with(Some(TE::Gbk), Some(SE::Utf8), "GBK"), TE::UTF8);
+        // 全集一致性：九种目标的标签都必须反查得回来
         for e in SE::ALL {
             assert_eq!(
-                autosave_encoding(None, e.label()),
-                Some(e),
+                with(None, Some(e), ""),
+                e.text_encoding(),
+                "{e:?} 的目标编码必须落到同一模型"
+            );
+            assert_eq!(
+                with(None, None, e.label()),
+                e.text_encoding(),
                 "{e:?} 的标签反查不回来"
             );
         }
@@ -497,7 +490,10 @@ mod tests {
         std::fs::write(&target, [0xD6u8, 0xD0, 0xCE, 0xC4]).unwrap();
         let doc = editpad_core::Document::from_str("中文X");
 
-        let enc = autosave_encoding(None, "GBK").expect("GBK 必须能反查回来");
+        let mut tab = Tab::empty();
+        tab.source_encoding = Some(editpad_core::TextEncoding::Gbk);
+        tab.encoding_label = "GBK".to_owned();
+        let enc = autosave_encoding(&tab);
         assert!(
             matches!(
                 write_to_disk(&target, &doc, enc, editpad_core::Lang::default()),
@@ -533,7 +529,7 @@ mod tests {
         let outcome = write_to_disk(
             &target,
             &editpad_core::Document::from_str("disk v2"),
-            editpad_core::SaveEncoding::Utf8,
+            editpad_core::TextEncoding::UTF8,
             editpad_core::Lang::default(),
         );
         assert!(

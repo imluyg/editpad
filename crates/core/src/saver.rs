@@ -70,32 +70,16 @@ pub enum SaveEncoding {
     EucKr,
     // ---------- M1/E1：UTF-16 宽编码写入目标 ----------
     /// UTF-16LE，写盘时带 BOM（FF FE）。
-    ///
-    /// E1 先补齐 core 的写盘能力；菜单开放与默认沿用原编码的页面语义归 E2。
     Utf16Le,
     /// UTF-16BE，写盘时带 BOM（FE FF）。
     Utf16Be,
 }
 
 impl SaveEncoding {
-    /// 旧菜单/标签反查暴露的七种编码目标（P260）。
-    ///
-    /// ⚠️ E1 只补写能力，不改 app 编码菜单：这个“菜单全集”保持七种，
-    /// 让「编码弹层是否盖住全集」的既有护栏继续成立。可落盘目标的全集见
-    /// [`Self::ALL_TARGETS`]；共享编码模型见 [`TextEncoding::ALL`]。E2 开放
-    /// UTF-16 菜单时再把这里扩到九种。
-    pub const ALL: [SaveEncoding; 7] = [
-        SaveEncoding::Utf8,
-        SaveEncoding::Utf8Bom,
-        SaveEncoding::Gbk,
-        SaveEncoding::Big5,
-        SaveEncoding::ShiftJis,
-        SaveEncoding::EucJp,
-        SaveEncoding::EucKr,
-    ];
-
-    /// 九种可落盘编码目标：旧七种 + UTF-16LE/BE（写盘均带 BOM）。
-    pub const ALL_TARGETS: [SaveEncoding; 9] = [
+    /// 全部可选编码目标（P260 + M1/E2）：旧七种 + UTF-16LE/BE（写盘带
+    /// BOM）。`label` 反查、会话清单编解码与「编码弹层条目是否覆盖全集」
+    /// 的对拍都从这里取。
+    pub const ALL: [SaveEncoding; 9] = [
         SaveEncoding::Utf8,
         SaveEncoding::Utf8Bom,
         SaveEncoding::Gbk,
@@ -107,13 +91,12 @@ impl SaveEncoding {
         SaveEncoding::Utf16Be,
     ];
 
-    /// 旧七种标签的精确反查（[`Self::ALL`] 的逆）。未知标签返回 `None`——
+    /// 与 [`Self::ALL`] 同值的显式目标全集别名（E1 过渡名保留）。
+    pub const ALL_TARGETS: [SaveEncoding; 9] = Self::ALL;
+
+    /// 九种标签的精确反查（[`Self::ALL`] 的逆）。未知标签返回 `None`——
     /// 会话清单里的编码名可能来自旧版本或手改过的文件，降级成"没有偏好"
     /// 比让整份清单解析失败要好。
-    ///
-    /// ⚠️ UTF-16 标签暂不在此反查：app 的自动保存/查找替换目前靠它判定
-    /// “可写标签”，E1 不提前改变那条路径（E2 再开放）。完整标签模型用
-    /// [`TextEncoding::from_label`]。
     pub fn from_label(label: &str) -> Option<SaveEncoding> {
         Self::ALL.into_iter().find(|e| e.label() == label)
     }
@@ -422,16 +405,15 @@ mod tests {
         crate::test_scratch::dir(&format!("saver-{tag}"))
     }
 
-    /// P260 + M1/E1：旧七种 `SaveEncoding` 的 `from_label` 是 `label` 的
-    /// **exact 逆**，且旧菜单元全集仍为七种；全部九种可落盘目标都与共享
-    /// `TextEncoding` 模型一一对应且标签唯一。
+    /// P260 + M1/E2：九种 `SaveEncoding` 的 `from_label` 是 `label` 的
+    /// **exact 逆**；全部目标都与共享 `TextEncoding` 模型一一对应且标签唯一。
     ///
     /// 会话清单存的是标签字符串（编解码跨版本稳），恢复时靠这个反查把
     /// `"GBK"` 变回 `SaveEncoding::Gbk`。若两个函数各写一份、或两个编码共用
     /// 一个标签，反查就会静默取错编码——所以全集遍历 + 唯一性一起钉。
     #[test]
-    fn save_encoding_legacy_labels_roundtrip_and_targets_cover_the_model() {
-        assert_eq!(SaveEncoding::ALL.len(), 7, "编码全集条目数");
+    fn save_encoding_labels_roundtrip_and_targets_cover_the_model() {
+        assert_eq!(SaveEncoding::ALL.len(), 9, "编码全集条目数");
         assert_eq!(SaveEncoding::ALL_TARGETS.len(), 9, "可落盘目标九种");
         let mut labels: Vec<&str> = Vec::new();
         for e in SaveEncoding::ALL {
@@ -463,12 +445,15 @@ mod tests {
         for bad in ["", "utf-8", "UTF8", "UTF-7", "gbk", "GB2312", "未知编码"] {
             assert_eq!(SaveEncoding::from_label(bad), None, "{bad:?} 不该被认出来");
         }
-        // E1 不改 app 的自动保存/替换边界：UTF-16 虽然是可写目标，但旧标签
-        // 反查仍只认七种（E2 开放菜单与页面默认编码时再统一）。
-        for wide in ["UTF-16LE", "UTF-16BE"] {
-            assert_eq!(SaveEncoding::from_label(wide), None);
-            assert!(TextEncoding::from_label(wide).is_some());
-        }
+        // M1/E2：UTF-16LE/BE 标签现在必须能反查到对应保存目标。
+        assert_eq!(
+            SaveEncoding::from_label("UTF-16LE"),
+            Some(SaveEncoding::Utf16Le)
+        );
+        assert_eq!(
+            SaveEncoding::from_label("UTF-16BE"),
+            Some(SaveEncoding::Utf16Be)
+        );
     }
 
     #[test]

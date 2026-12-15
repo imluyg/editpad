@@ -213,6 +213,7 @@ mod ctx_menu;
 // B12：变更历史行边条的应用层接线（开关下发/新页继承/设置页行与控件/两向落盘）
 mod change_strip;
 mod editor;
+mod encoding_e2;
 mod file;
 mod find;
 // issue #8：启动模式（--read-only / --new-instance / --single-file）

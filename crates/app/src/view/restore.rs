@@ -192,6 +192,12 @@ impl Editpad {
                                 .encoding_label
                                 .clone()
                                 .unwrap_or_else(|| "UTF-8".to_owned());
+                            // M1/E2：从清单里的编码标签重建源编码 + BOM 事实
+                            // （自动可打开的全部编码——含 UTF-8(BOM) 与带 BOM 的
+                            // UTF-16——都能由标签完整反查；无 BOM UTF-16 是 E3
+                            // 强制重开才引入的来源，届时再单独入清单字段）。
+                            tab.source_encoding =
+                                editpad_core::TextEncoding::from_label(&tab.encoding_label);
                             // 用户显式选过的保存目标编码一并存活：恢复后直接按原编码
                             // 存回去，连"提示他要转码"都不需要（什么都没转）。
                             tab.save_encoding = meta

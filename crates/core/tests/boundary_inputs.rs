@@ -755,14 +755,19 @@ fn e1_utf16_cross_chunk_surrogates_and_buffered_writes_are_exact() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// E1 隔离护栏：本轮只补 core 的 write 能力与共享模型；旧 `SaveEncoding`
-/// 菜单/标签反查仍是七种，UTF-16 不借此提前进入 app 的自动保存与替换路径。
+/// M1/E2：菜单/标签反查全集扩到九种；UTF-16LE/BE 带 BOM 写盘目标可反查。
 #[test]
-fn e1_legacy_save_encoding_surface_stays_seven_while_utf16_is_a_write_target() {
-    assert_eq!(SaveEncoding::ALL.len(), 7, "E1 不改 app 编码菜单全集");
-    assert_eq!(SaveEncoding::ALL_TARGETS.len(), 9);
-    assert_eq!(SaveEncoding::from_label("UTF-16LE"), None);
-    assert_eq!(SaveEncoding::from_label("UTF-16BE"), None);
+fn e2_save_encoding_surface_includes_utf16_write_targets() {
+    assert_eq!(SaveEncoding::ALL.len(), 9, "M1/E2 编码菜单全集含 UTF-16");
+    assert_eq!(SaveEncoding::ALL_TARGETS, SaveEncoding::ALL);
+    assert_eq!(
+        SaveEncoding::from_label("UTF-16LE"),
+        Some(SaveEncoding::Utf16Le)
+    );
+    assert_eq!(
+        SaveEncoding::from_label("UTF-16BE"),
+        Some(SaveEncoding::Utf16Be)
+    );
     assert_eq!(
         SaveEncoding::Utf16Le.text_encoding(),
         TextEncoding::Utf16Le { bom: true }
