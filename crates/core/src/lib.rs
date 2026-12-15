@@ -8,6 +8,7 @@ pub mod brackets;
 pub mod case_fold;
 pub mod cjk;
 pub mod document;
+pub mod encoding;
 pub mod error;
 pub mod find_in_files;
 pub mod highlight;
@@ -34,6 +35,7 @@ pub use brackets::{bracket_kind, scan_forward, BRACKET_PAIRS, MAX_BRACKET_SCAN_C
 pub use case_fold::case_fold_eq;
 pub use cjk::{normalize_cjk_punctuation, space_cjk_latin};
 pub use document::{trim_line_breaks, Document, LineEnding};
+pub use encoding::{ByteOrder, TextEncoding};
 pub use error::CoreError;
 pub use find_in_files::{
     filter_whole_word_text, find_in_file, find_in_file_with, walk_files, FifMatcher, WalkOutput,
@@ -75,7 +77,8 @@ pub use paths::{
     normalized_path_key, pending_open_path,
 };
 pub use saver::{
-    save_atomic, save_document_atomic, save_document_encoded, EncodeNotice, SaveEncoding,
+    save_atomic, save_document_atomic, save_document_encoded, save_document_with_encoding,
+    EncodeNotice, SaveEncoding,
 };
 pub use search::{
     compile_regex, expand_regex_at, filter_whole_word, find_all, find_all_document,

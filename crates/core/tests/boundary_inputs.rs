@@ -2,13 +2,15 @@
 //!
 //! 钉住契约：空文档 / 单行无换行 / 超长行 / 4 字节 emoji / CRLF 混合 /
 //! 非法 UTF-8 / 空文件 / 重复加载同一文件 / 保存往返 / 编码 × 行尾的字节级
-//! 往返（UTF-8、UTF-8 BOM、GBK × LF/CRLF，外加 UTF-16LE/BE 的只读口径）
+//! 往返（UTF-8、UTF-8 BOM、GBK × LF/CRLF，外加 UTF-16LE/BE 带 BOM 写盘与
+//! M1/E1 的九编码 × LF/CRLF 矩阵）
 //! ——全程不 panic、度量（字符/字节/行数）一致、行尾与编码判定符合既有语义。
 //! app 层的「超大行号跳转 / 重复打开 / 加载中关窗」见 main.rs 对应测试。
 
 use editpad_core::{
-    find_all_document, load_document_streaming, replace_all_document, save_document_encoded,
-    CoreError, Document, LineEnding, SaveEncoding,
+    decode, find_all_document, load_document_streaming, replace_all_document,
+    save_document_encoded, save_document_with_encoding, ByteOrder, CoreError, Document, LineEnding,
+    SaveEncoding, TextEncoding,
 };
 use std::path::PathBuf;
 
@@ -233,11 +235,9 @@ fn invalid_utf8_falls_back_to_gbk_and_pins_replacement() {
 /// 故这里模拟的是「标签反查成落盘编码、用户没改编码」那条路——自动保存
 /// 走的也是它（`autosave::autosave_encoding` 先认偏好、再认标签）。
 ///
-/// UTF-16LE/BE 单独一组：`SaveEncoding` 没有宽编码目标 ⇒ 打开一个 UTF-16
-/// 文件**按设计不可能**字节级存回，自动保存也会跳过该页（app 侧
-/// `autosave_encoding` 返回 `None`、页保持置脏）。宽编码钉三条：解码逐字
-/// 相等、标签反查不到落盘编码（= 没有静默覆写目标）、显式转 UTF-8 后重开
-/// 文本逐字相等。
+/// UTF-16LE/BE 在 M1/E1 起有了共享编码模型与带 BOM 的写盘目标：宽编码
+/// 单独一组钉住解码逐字相等、模型带 BOM 事实、按模型存回磁盘字节原样
+/// 相等。app 菜单与自动保存是否开放 UTF-16 由 E2 决定；本用例只动 core。
 #[test]
 fn save_reopen_is_byte_identical_per_encoding_and_line_ending() {
     let dir = scratch("d1-byte-roundtrip");
@@ -326,7 +326,7 @@ fn save_reopen_is_byte_identical_per_encoding_and_line_ending() {
         );
     }
 
-    // ---------- 宽编码：解码逐字相等，但没有字节级落盘目标 ----------
+    // ---------- 宽编码：解码逐字相等，并按编码模型带 BOM 原样存回 ----------
     // (档名, 大端?, BOM, 期望标签, 正文)
     let wide: [(&str, bool, [u8; 2], &str, String); 4] = [
         (
@@ -378,24 +378,30 @@ fn save_reopen_is_byte_identical_per_encoding_and_line_ending() {
         let loaded = load_document_streaming(&path, |_| {}).unwrap();
         assert_eq!(loaded.encoding, label, "{tag}：编码标签");
         assert_eq!(loaded.doc.to_text(), text, "{tag}：宽编码解码必须逐字相等");
-        assert!(
-            SaveEncoding::from_label(loaded.encoding).is_none(),
-            "{tag}：宽编码没有落盘目标 ⇒ 自动保存必须跳过该页，不得静默按 UTF-8 覆写"
+        let expected_model = if big_endian {
+            TextEncoding::Utf16Be { bom: true }
+        } else {
+            TextEncoding::Utf16Le { bom: true }
+        };
+        assert_eq!(
+            loaded.encoding_model, expected_model,
+            "{tag}：加载结果必须携带字节序与 BOM 事实"
         );
-
-        // 显式另存为 UTF-8：转码是用户显式选择，文本必须逐字还原。
-        save_document_encoded(&path, &loaded.doc, SaveEncoding::Utf8).unwrap();
-        assert_ne!(
+        let back = TextEncoding::from_label(loaded.encoding)
+            .unwrap_or_else(|| panic!("{tag}：宽编码标签必须能反查模型"));
+        assert_eq!(back, expected_model, "{tag}：标签反查");
+        save_document_with_encoding(&path, &loaded.doc, back).unwrap();
+        assert_eq!(
             std::fs::read(&path).unwrap(),
             source,
-            "{tag}：UTF-8 落盘与 UTF-16 源字节本就不同（转码事实，不是缺陷）"
+            "{tag}：UTF-16 带 BOM 存回后磁盘字节必须与源文件逐个相等"
         );
         let reopened = load_document_streaming(&path, |_| {}).unwrap();
-        assert_eq!(reopened.encoding, "UTF-8", "{tag}：转码后标签");
+        assert_eq!(reopened.encoding_model, expected_model);
         assert_eq!(
             reopened.doc.to_text(),
             text,
-            "{tag}：转码后重开文本必须逐字相等"
+            "{tag}：存回后重开文本逐字相等"
         );
     }
 
@@ -439,4 +445,372 @@ fn save_roundtrip_preserves_content_and_dominant_eol() {
     assert_eq!(reloaded.encoding, "UTF-8");
 
     std::fs::remove_dir_all(&dir).ok();
+}
+
+// ---------- M1/E1：统一编码模型与 UTF-16 写盘 ----------
+
+/// 独立构造 UTF-16 夹具：手写 BOM 与大小端码元，不经过本仓保存管线。
+/// `encoding_rs` 的 `encode()` 对 UTF-16 会退回 UTF-8，不能拿来当夹具。
+fn utf16_fixture(text: &str, big_endian: bool, with_bom: bool) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(text.len() * 2 + 2);
+    if with_bom {
+        bytes.extend_from_slice(if big_endian {
+            &[0xFE, 0xFF]
+        } else {
+            &[0xFF, 0xFE]
+        });
+    }
+    for unit in text.encode_utf16() {
+        bytes.extend_from_slice(&if big_endian {
+            unit.to_be_bytes()
+        } else {
+            unit.to_le_bytes()
+        });
+    }
+    bytes
+}
+
+fn fixture_utf8(text: &str) -> Vec<u8> {
+    text.as_bytes().to_vec()
+}
+
+fn fixture_utf8_bom(text: &str) -> Vec<u8> {
+    let mut bytes = vec![0xEF, 0xBB, 0xBF];
+    bytes.extend_from_slice(text.as_bytes());
+    bytes
+}
+
+fn legacy_fixture(enc: &'static encoding_rs::Encoding, text: &str) -> Vec<u8> {
+    let (bytes, _, had_errors) = enc.encode(text);
+    assert!(!had_errors, "{}：夹具必须可完整编码", enc.name());
+    bytes.into_owned()
+}
+
+fn fixture_gbk(text: &str) -> Vec<u8> {
+    legacy_fixture(encoding_rs::GBK, text)
+}
+
+fn fixture_big5(text: &str) -> Vec<u8> {
+    legacy_fixture(encoding_rs::BIG5, text)
+}
+
+fn fixture_shift_jis(text: &str) -> Vec<u8> {
+    legacy_fixture(encoding_rs::SHIFT_JIS, text)
+}
+
+fn fixture_euc_jp(text: &str) -> Vec<u8> {
+    legacy_fixture(encoding_rs::EUC_JP, text)
+}
+
+fn fixture_euc_kr(text: &str) -> Vec<u8> {
+    legacy_fixture(encoding_rs::EUC_KR, text)
+}
+
+fn fixture_utf16le_bom(text: &str) -> Vec<u8> {
+    utf16_fixture(text, false, true)
+}
+
+fn fixture_utf16be_bom(text: &str) -> Vec<u8> {
+    utf16_fixture(text, true, true)
+}
+
+type FixtureFn = fn(&str) -> Vec<u8>;
+type EncodingCase = (&'static str, &'static str, SaveEncoding, FixtureFn);
+
+/// E1 字节级矩阵：旧七种 + UTF-16LE/BE × LF/CRLF，共 18 格。
+///
+/// 每格的源字节由 `encoding_rs` 或手写 UTF-16 独立构造；流式加载后的标签与
+/// 编码模型必须与夹具一致；按该编码存回后磁盘字节必须逐个等于源字节。
+#[test]
+fn e1_nine_encodings_roundtrip_byte_identical_for_lf_and_crlf() {
+    let dir = scratch("e1-nine-encodings");
+
+    let cases: [EncodingCase; 9] = [
+        (
+            "utf8",
+            "E1 UTF-8 中文 😀\n第二行",
+            SaveEncoding::Utf8,
+            fixture_utf8,
+        ),
+        (
+            "utf8-bom",
+            "E1 UTF-8 BOM 中文 😀\n第二行",
+            SaveEncoding::Utf8Bom,
+            fixture_utf8_bom,
+        ),
+        (
+            "gbk",
+            "简体中文 测试\n第二行",
+            SaveEncoding::Gbk,
+            fixture_gbk,
+        ),
+        (
+            "big5",
+            "繁體中文 測試\n第二行",
+            SaveEncoding::Big5,
+            fixture_big5,
+        ),
+        (
+            "shift-jis",
+            "日本語テスト\n第二行",
+            SaveEncoding::ShiftJis,
+            fixture_shift_jis,
+        ),
+        (
+            "euc-jp",
+            "日本語EUC\n第二行",
+            SaveEncoding::EucJp,
+            fixture_euc_jp,
+        ),
+        (
+            "euc-kr",
+            "한국어 테스트\n第二行",
+            SaveEncoding::EucKr,
+            fixture_euc_kr,
+        ),
+        (
+            "utf16-le",
+            "宽编码 中文 😀 🚀\n第二行",
+            SaveEncoding::Utf16Le,
+            fixture_utf16le_bom,
+        ),
+        (
+            "utf16-be",
+            "宽编码 中文 😀 🚀\n第二行",
+            SaveEncoding::Utf16Be,
+            fixture_utf16be_bom,
+        ),
+    ];
+
+    for (name, lf_text, encoding, fixture) in cases {
+        for (eol, text) in [
+            ("lf", lf_text.to_owned()),
+            ("crlf", lf_text.replace('\n', "\r\n")),
+        ] {
+            let tag = format!("{name}-{eol}");
+            let model = encoding.text_encoding();
+            let source = fixture(&text);
+            let by_label = TextEncoding::from_label(model.label())
+                .unwrap_or_else(|| panic!("{tag}：标签必须能反查模型"));
+            assert_eq!(by_label, model, "{tag}：标签反查");
+            let (decoded, had_errors) = model.decode(&source);
+            assert!(!had_errors, "{tag}：独立夹具必须是合法 {name}");
+            assert_eq!(decoded, text, "{tag}：模型解码逐字还原");
+
+            // 写盘入口：旧 `SaveEncoding` 入口也能写出 UTF-16；E1 新增 write 能力。
+            let out = dir.join(format!("{tag}-saved.txt"));
+            save_document_encoded(&out, &Document::from_str(&text), encoding)
+                .unwrap_or_else(|e| panic!("{tag}：保存失败 {e:?}"));
+            assert_eq!(
+                std::fs::read(&out).unwrap(),
+                source,
+                "{tag}：写出字节必须与独立夹具逐个相等"
+            );
+
+            // 自动嗅探只覆盖 BOM 的 UTF-16/UTF-8 与 GBK 兜底；传统 CJK 编码
+            // 的“指定编码重读”是 E3，不在这里冒充自动路径。
+            if matches!(name, "utf8" | "utf8-bom" | "gbk" | "utf16-le" | "utf16-be") {
+                let path = dir.join(format!("{tag}.txt"));
+                std::fs::write(&path, &source).unwrap();
+                let loaded = load_document_streaming(&path, |_| {})
+                    .unwrap_or_else(|e| panic!("{tag}：加载失败 {e:?}"));
+                assert_eq!(loaded.encoding, model.label(), "{tag}：显示标签");
+                assert_eq!(
+                    loaded.encoding_model, model,
+                    "{tag}：加载结果必须携带完整编码事实（族/字节序/BOM）"
+                );
+                assert_eq!(loaded.doc.to_text(), text, "{tag}：解码逐字还原");
+                assert_eq!(
+                    loaded.doc.line_ending(),
+                    if eol == "crlf" {
+                        LineEnding::CrLf
+                    } else {
+                        LineEnding::Lf
+                    },
+                    "{tag}：LF/CRLF 原样保留"
+                );
+                save_document_encoded(&path, &loaded.doc, encoding)
+                    .unwrap_or_else(|e| panic!("{tag}：保存失败 {e:?}"));
+                assert_eq!(
+                    std::fs::read(&path).unwrap(),
+                    source,
+                    "{tag}：重开再存回后磁盘字节必须与独立夹具逐个相等"
+                );
+            }
+        }
+    }
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// E1 特殊正文：空串、CJK、emoji、代理对与混合行尾全部逐字节往返。
+#[test]
+fn e1_utf16_special_texts_and_no_bom_targets_roundtrip() {
+    let dir = scratch("e1-utf16-specials");
+    let texts = ["", "中文", "😀", "a🚀b𐐷c𤭢d", "行一\n行二\r\n行三\n"];
+
+    for (big_endian, save_encoding, no_bom) in [
+        (
+            false,
+            SaveEncoding::Utf16Le,
+            TextEncoding::Utf16Le { bom: false },
+        ),
+        (
+            true,
+            SaveEncoding::Utf16Be,
+            TextEncoding::Utf16Be { bom: false },
+        ),
+    ] {
+        let with_bom = save_encoding.text_encoding();
+        for (i, text) in texts.iter().enumerate() {
+            let doc = Document::from_str(text);
+            let path = dir.join(format!("{}-{i}.txt", save_encoding.label()));
+
+            let notice = save_document_with_encoding(&path, &doc, with_bom).unwrap();
+            assert_eq!(notice, Default::default(), "{i}：UTF-16 无不可映射字符");
+            let bytes = std::fs::read(&path).unwrap();
+            assert_eq!(
+                bytes,
+                utf16_fixture(text, big_endian, true),
+                "{i}：BOM + 大小端码元必须逐字节相等"
+            );
+            let (decoded, had_errors) = with_bom.decode(&bytes);
+            assert!(!had_errors, "{i}：合法 UTF-16 不得有替换错误");
+            assert_eq!(decoded, *text, "{i}：模型解码还原");
+
+            let loaded = load_document_streaming(&path, |_| {}).unwrap();
+            assert_eq!(loaded.encoding, with_bom.label());
+            assert_eq!(loaded.encoding_model, with_bom);
+            assert_eq!(loaded.doc.to_text(), *text, "{i}：流式加载还原");
+
+            // 模型也能表示并写出无 BOM 的 UTF-16（显式指定时才省略 BOM）。
+            let no_bom_path = dir.join(format!("{}-{i}-nobom.txt", save_encoding.label()));
+            save_document_with_encoding(&no_bom_path, &doc, no_bom).unwrap();
+            let no_bom_bytes = std::fs::read(&no_bom_path).unwrap();
+            assert_eq!(
+                no_bom_bytes,
+                utf16_fixture(text, big_endian, false),
+                "{i}：显式无 BOM 目标不得偷偷加 BOM"
+            );
+            let (decoded_no_bom, had_errors) = no_bom.decode(&no_bom_bytes);
+            assert!(!had_errors);
+            assert_eq!(decoded_no_bom, *text, "{i}：无 BOM 显式解码还原");
+        }
+    }
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// E1 跨块：大文档跨多个 rope 块与 64KB 写缓冲，代理对/emoji/CJK/CRLF 不得截断或错位。
+#[test]
+fn e1_utf16_cross_chunk_surrogates_and_buffered_writes_are_exact() {
+    let dir = scratch("e1-utf16-cross-chunk");
+    let mut text = String::new();
+    for i in 0..3_000 {
+        text.push_str("中文🙂🚀 line ");
+        text.push_str(&i.to_string());
+        text.push_str(if i % 3 == 0 { "\r\n" } else { "\n" });
+    }
+    let doc = Document::from_str(&text);
+    assert!(
+        doc.chunks().count() > 8,
+        "夹具自证：必须跨多个 rope 块，实际 {}",
+        doc.chunks().count()
+    );
+
+    for (encoding, big_endian) in [
+        (TextEncoding::Utf16Le { bom: true }, false),
+        (TextEncoding::Utf16Be { bom: true }, true),
+    ] {
+        let path = dir.join(format!("{}.txt", encoding.label()));
+        save_document_with_encoding(&path, &doc, encoding).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let expected = utf16_fixture(&text, big_endian, true);
+        assert!(
+            expected.len() > 64 * 1024,
+            "夹具自证：UTF-16 字节数须超过 64KB 写缓冲，实际 {}",
+            expected.len()
+        );
+        assert_eq!(bytes, expected, "跨块写盘必须逐字节完整，尾部不得截断");
+
+        // 🚀 = U+1F680 ⇒ UTF-16 代理对 D83D DE80（大小端各自换序）。
+        let surrogates: [u8; 4] = if big_endian {
+            [0xD8, 0x3D, 0xDE, 0x80]
+        } else {
+            [0x3D, 0xD8, 0x80, 0xDE]
+        };
+        assert!(
+            bytes.windows(4).any(|w| w == surrogates),
+            "emoji 必须按完整代理对写入"
+        );
+        let (decoded, had_errors) = encoding.decode(&bytes);
+        assert!(!had_errors);
+        assert_eq!(decoded, text, "模型解码跨块内容还原");
+
+        let loaded = load_document_streaming(&path, |_| {}).unwrap();
+        assert_eq!(loaded.encoding_model, encoding);
+        assert_eq!(loaded.doc.to_text(), text, "流式加载跨块内容还原");
+    }
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// E1 隔离护栏：本轮只补 core 的 write 能力与共享模型；旧 `SaveEncoding`
+/// 菜单/标签反查仍是七种，UTF-16 不借此提前进入 app 的自动保存与替换路径。
+#[test]
+fn e1_legacy_save_encoding_surface_stays_seven_while_utf16_is_a_write_target() {
+    assert_eq!(SaveEncoding::ALL.len(), 7, "E1 不改 app 编码菜单全集");
+    assert_eq!(SaveEncoding::ALL_TARGETS.len(), 9);
+    assert_eq!(SaveEncoding::from_label("UTF-16LE"), None);
+    assert_eq!(SaveEncoding::from_label("UTF-16BE"), None);
+    assert_eq!(
+        SaveEncoding::Utf16Le.text_encoding(),
+        TextEncoding::Utf16Le { bom: true }
+    );
+    assert_eq!(
+        SaveEncoding::Utf16Be.text_encoding(),
+        TextEncoding::Utf16Be { bom: true }
+    );
+    assert_eq!(TextEncoding::ALL.len(), 9);
+    assert_eq!(
+        TextEncoding::Utf16Le { bom: true }.byte_order(),
+        Some(ByteOrder::Little)
+    );
+    assert_eq!(
+        TextEncoding::Utf16Be { bom: true }.byte_order(),
+        Some(ByteOrder::Big)
+    );
+}
+
+/// E1：一次性 `decode()` 与流式加载共用同一编码模型（标签只是模型的显示）。
+#[test]
+fn e1_decode_exposes_model_facts_for_utf16_utf8_bom_and_binary() {
+    let text = "中文😀\r\n尾行";
+
+    let utf16le = utf16_fixture(text, false, true);
+    let loaded = decode(&utf16le);
+    assert!(!loaded.is_binary);
+    assert_eq!(loaded.encoding, "UTF-16LE");
+    assert_eq!(loaded.encoding_model, Some(TextEncoding::UTF16LE));
+    assert_eq!(loaded.text, text);
+
+    let utf16be = utf16_fixture(text, true, true);
+    let loaded = decode(&utf16be);
+    assert_eq!(loaded.encoding_model, Some(TextEncoding::UTF16BE));
+    assert_eq!(loaded.text, text);
+
+    let mut utf8_bom = vec![0xEF, 0xBB, 0xBF];
+    utf8_bom.extend_from_slice("文字\n".as_bytes());
+    let loaded = decode(&utf8_bom);
+    assert_eq!(loaded.encoding_model, Some(TextEncoding::UTF8_BOM));
+    assert_eq!(loaded.text, "文字\n");
+
+    let loaded = decode(&fixture_gbk("简体中文"));
+    assert_eq!(loaded.encoding_model, Some(TextEncoding::Gbk));
+    assert_eq!(loaded.text, "简体中文");
+
+    let binary = decode(b"abc\0def");
+    assert!(binary.is_binary);
+    assert_eq!(binary.encoding, "binary");
+    assert_eq!(binary.encoding_model, None, "二进制没有文本编码身份");
 }

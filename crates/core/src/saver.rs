@@ -9,6 +9,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use crate::document::Document;
+use crate::encoding::{ByteOrder, TextEncoding};
 use crate::error::CoreError;
 
 /// 落盘缓冲大小（O-15）：与 loader 侧读块 `crate::loader::CHUNK_SIZE` 同口径
@@ -67,11 +68,22 @@ pub enum SaveEncoding {
     EucJp,
     /// EUC-KR（韩文）。
     EucKr,
+    // ---------- M1/E1：UTF-16 宽编码写入目标 ----------
+    /// UTF-16LE，写盘时带 BOM（FF FE）。
+    ///
+    /// E1 先补齐 core 的写盘能力；菜单开放与默认沿用原编码的页面语义归 E2。
+    Utf16Le,
+    /// UTF-16BE，写盘时带 BOM（FE FF）。
+    Utf16Be,
 }
 
 impl SaveEncoding {
-    /// 全部可选编码目标（P260）：`label` 的反查、会话清单的编解码、以及
-    /// 「编码弹层条目是否覆盖了全集」的对拍都从这里取，三者不再各写一份。
+    /// 旧菜单/标签反查暴露的七种编码目标（P260）。
+    ///
+    /// ⚠️ E1 只补写能力，不改 app 编码菜单：这个“菜单全集”保持七种，
+    /// 让「编码弹层是否盖住全集」的既有护栏继续成立。可落盘目标的全集见
+    /// [`Self::ALL_TARGETS`]；共享编码模型见 [`TextEncoding::ALL`]。E2 开放
+    /// UTF-16 菜单时再把这里扩到九种。
     pub const ALL: [SaveEncoding; 7] = [
         SaveEncoding::Utf8,
         SaveEncoding::Utf8Bom,
@@ -82,9 +94,26 @@ impl SaveEncoding {
         SaveEncoding::EucKr,
     ];
 
-    /// [`SaveEncoding::label`] 的反查。未知标签返回 `None`——会话清单里的
-    /// 编码名可能来自旧版本或手改过的文件，降级成"没有偏好"比让整份清单
-    /// 解析失败要好（丢的是一次偏好，留的是整个可恢复会话）。
+    /// 九种可落盘编码目标：旧七种 + UTF-16LE/BE（写盘均带 BOM）。
+    pub const ALL_TARGETS: [SaveEncoding; 9] = [
+        SaveEncoding::Utf8,
+        SaveEncoding::Utf8Bom,
+        SaveEncoding::Gbk,
+        SaveEncoding::Big5,
+        SaveEncoding::ShiftJis,
+        SaveEncoding::EucJp,
+        SaveEncoding::EucKr,
+        SaveEncoding::Utf16Le,
+        SaveEncoding::Utf16Be,
+    ];
+
+    /// 旧七种标签的精确反查（[`Self::ALL`] 的逆）。未知标签返回 `None`——
+    /// 会话清单里的编码名可能来自旧版本或手改过的文件，降级成"没有偏好"
+    /// 比让整份清单解析失败要好。
+    ///
+    /// ⚠️ UTF-16 标签暂不在此反查：app 的自动保存/查找替换目前靠它判定
+    /// “可写标签”，E1 不提前改变那条路径（E2 再开放）。完整标签模型用
+    /// [`TextEncoding::from_label`]。
     pub fn from_label(label: &str) -> Option<SaveEncoding> {
         Self::ALL.into_iter().find(|e| e.label() == label)
     }
@@ -99,7 +128,31 @@ impl SaveEncoding {
             SaveEncoding::ShiftJis => "Shift_JIS",
             SaveEncoding::EucJp => "EUC-JP",
             SaveEncoding::EucKr => "EUC-KR",
+            SaveEncoding::Utf16Le => "UTF-16LE",
+            SaveEncoding::Utf16Be => "UTF-16BE",
         }
+    }
+
+    /// 把旧的保存菜单/会话偏好枚举映射成共享编码模型。UTF-16 目标写盘带
+    /// BOM（与 [`TextEncoding::UTF16LE`]/[`TextEncoding::UTF16BE`] 一致）。
+    pub const fn text_encoding(self) -> TextEncoding {
+        match self {
+            SaveEncoding::Utf8 => TextEncoding::UTF8,
+            SaveEncoding::Utf8Bom => TextEncoding::UTF8_BOM,
+            SaveEncoding::Gbk => TextEncoding::Gbk,
+            SaveEncoding::Big5 => TextEncoding::Big5,
+            SaveEncoding::ShiftJis => TextEncoding::ShiftJis,
+            SaveEncoding::EucJp => TextEncoding::EucJp,
+            SaveEncoding::EucKr => TextEncoding::EucKr,
+            SaveEncoding::Utf16Le => TextEncoding::UTF16LE,
+            SaveEncoding::Utf16Be => TextEncoding::UTF16BE,
+        }
+    }
+}
+
+impl From<SaveEncoding> for TextEncoding {
+    fn from(value: SaveEncoding) -> Self {
+        value.text_encoding()
     }
 }
 
@@ -120,10 +173,26 @@ pub fn save_document_encoded(
     doc: &Document,
     encoding: SaveEncoding,
 ) -> Result<EncodeNotice, CoreError> {
+    save_document_with_encoding(path, doc, encoding.text_encoding())
+}
+
+/// 按共享编码模型落盘（M1/E1）：UTF-8 走原有分块快路径；UTF-16LE/BE 按
+/// rope 块写 UTF-16 码元（代理对由 `str::encode_utf16` 完整产出），BOM 是否
+/// 写入由模型的 `bom` 事实决定；传统 CJK 编码仍走有状态编码器。所有分支
+/// 都经过 `write_atomic_with` 的临时文件 + flush + sync + rename。
+pub fn save_document_with_encoding(
+    path: &Path,
+    doc: &Document,
+    encoding: TextEncoding,
+) -> Result<EncodeNotice, CoreError> {
     match encoding {
-        SaveEncoding::Utf8 => save_document_atomic(path, doc).map(|_| EncodeNotice::default()),
-        SaveEncoding::Utf8Bom => write_atomic_with(path, |file| {
-            file.write_all(&[0xEF, 0xBB, 0xBF])?;
+        TextEncoding::Utf8 { bom: false } => {
+            save_document_atomic(path, doc).map(|_| EncodeNotice::default())
+        }
+        TextEncoding::Utf8 { bom: true } => write_atomic_with(path, |file| {
+            if let Some(bom) = encoding.bom_bytes() {
+                file.write_all(bom)?;
+            }
             for chunk in doc.chunks() {
                 file.write_all(chunk.as_bytes())?;
             }
@@ -134,12 +203,50 @@ pub fn save_document_encoded(
             path: path.to_path_buf(),
             source,
         }),
-        SaveEncoding::Gbk => save_with_legacy_encoder(path, doc, encoding_rs::GBK),
-        SaveEncoding::Big5 => save_with_legacy_encoder(path, doc, encoding_rs::BIG5),
-        SaveEncoding::ShiftJis => save_with_legacy_encoder(path, doc, encoding_rs::SHIFT_JIS),
-        SaveEncoding::EucJp => save_with_legacy_encoder(path, doc, encoding_rs::EUC_JP),
-        SaveEncoding::EucKr => save_with_legacy_encoder(path, doc, encoding_rs::EUC_KR),
+        TextEncoding::Utf16Le { .. } | TextEncoding::Utf16Be { .. } => {
+            save_with_utf16(path, doc, encoding)
+        }
+        TextEncoding::Gbk => save_with_legacy_encoder(path, doc, encoding_rs::GBK),
+        TextEncoding::Big5 => save_with_legacy_encoder(path, doc, encoding_rs::BIG5),
+        TextEncoding::ShiftJis => save_with_legacy_encoder(path, doc, encoding_rs::SHIFT_JIS),
+        TextEncoding::EucJp => save_with_legacy_encoder(path, doc, encoding_rs::EUC_JP),
+        TextEncoding::EucKr => save_with_legacy_encoder(path, doc, encoding_rs::EUC_KR),
     }
+}
+
+/// UTF-16 分块写盘：每个 rope 块只编码成一份该块的 UTF-16 码元字节，
+/// 经 BufWriter 落盘，不构造全文编码副本。块边界由 ropey 保证落在字符
+/// 边界上，所以代理对（emoji 等补充平面字符）不会跨块劈开；`encode_utf16`
+/// 逐码元大小为 2 字节，LE/BE 由模型显式字节序决定。
+fn save_with_utf16(
+    path: &Path,
+    doc: &Document,
+    encoding: TextEncoding,
+) -> Result<EncodeNotice, CoreError> {
+    let order = encoding.byte_order().expect("UTF-16 目标必须有字节序");
+    let io = write_atomic_with(path, |file| {
+        if let Some(bom) = encoding.bom_bytes() {
+            file.write_all(bom)?;
+        }
+        let mut buf: Vec<u8> = Vec::new();
+        for chunk in doc.chunks() {
+            buf.clear();
+            buf.reserve(chunk.len() * 2);
+            for unit in chunk.encode_utf16() {
+                match order {
+                    ByteOrder::Little => buf.extend_from_slice(&unit.to_le_bytes()),
+                    ByteOrder::Big => buf.extend_from_slice(&unit.to_be_bytes()),
+                }
+            }
+            file.write_all(&buf)?;
+        }
+        Ok(())
+    });
+    io.map(|_| EncodeNotice::default())
+        .map_err(|source| CoreError::Write {
+            path: path.to_path_buf(),
+            source,
+        })
 }
 
 /// P127：CJK 传统编码的通用落盘路径（GBK 原实现泛化）：有状态编码器
@@ -315,14 +422,17 @@ mod tests {
         crate::test_scratch::dir(&format!("saver-{tag}"))
     }
 
-    /// P260：`from_label` 是 `label` 的**exact 逆**，且标签全集唯一。
+    /// P260 + M1/E1：旧七种 `SaveEncoding` 的 `from_label` 是 `label` 的
+    /// **exact 逆**，且旧菜单元全集仍为七种；全部九种可落盘目标都与共享
+    /// `TextEncoding` 模型一一对应且标签唯一。
     ///
     /// 会话清单存的是标签字符串（编解码跨版本稳），恢复时靠这个反查把
     /// `"GBK"` 变回 `SaveEncoding::Gbk`。若两个函数各写一份、或两个编码共用
     /// 一个标签，反查就会静默取错编码——所以全集遍历 + 唯一性一起钉。
     #[test]
-    fn save_encoding_labels_roundtrip_uniquely_over_the_whole_enum() {
+    fn save_encoding_legacy_labels_roundtrip_and_targets_cover_the_model() {
         assert_eq!(SaveEncoding::ALL.len(), 7, "编码全集条目数");
+        assert_eq!(SaveEncoding::ALL_TARGETS.len(), 9, "可落盘目标九种");
         let mut labels: Vec<&str> = Vec::new();
         for e in SaveEncoding::ALL {
             let l = e.label();
@@ -337,9 +447,27 @@ mod tests {
             );
             labels.push(l);
         }
+        for e in SaveEncoding::ALL_TARGETS {
+            let model = e.text_encoding();
+            assert!(
+                TextEncoding::ALL.contains(&model),
+                "{e:?} 映射出的模型必须属于共享编码全集"
+            );
+            assert_eq!(
+                TextEncoding::from_label(model.label()),
+                Some(model),
+                "{e:?} 的显示标签必须能反查共享模型"
+            );
+        }
         // 未知/损坏的标签降级成 None（不是 panic、也不是悄悄退回 UTF-8）
         for bad in ["", "utf-8", "UTF8", "UTF-7", "gbk", "GB2312", "未知编码"] {
             assert_eq!(SaveEncoding::from_label(bad), None, "{bad:?} 不该被认出来");
+        }
+        // E1 不改 app 的自动保存/替换边界：UTF-16 虽然是可写目标，但旧标签
+        // 反查仍只认七种（E2 开放菜单与页面默认编码时再统一）。
+        for wide in ["UTF-16LE", "UTF-16BE"] {
+            assert_eq!(SaveEncoding::from_label(wide), None);
+            assert!(TextEncoding::from_label(wide).is_some());
         }
     }
 
@@ -682,6 +810,8 @@ mod tests {
         assert_eq!(SaveEncoding::Utf8.label(), "UTF-8");
         assert_eq!(SaveEncoding::Utf8Bom.label(), "UTF-8(BOM)");
         assert_eq!(SaveEncoding::Gbk.label(), "GBK");
+        assert_eq!(SaveEncoding::Utf16Le.label(), "UTF-16LE");
+        assert_eq!(SaveEncoding::Utf16Be.label(), "UTF-16BE");
     }
 
     #[test]
@@ -708,6 +838,55 @@ mod tests {
             "失败的保存不得破坏既有文件"
         );
 
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// E1：UTF-16 分块写盘走同一个原子写收口（produce→flush→sync→rename），
+    /// 跨 64KB 写缓冲不截尾，覆盖写后无临时残留，且字节能由共享模型还原。
+    #[test]
+    fn utf16_save_flushes_before_sync_and_rename_without_truncation() {
+        let dir = scratch_dir("utf16-atomic");
+        let target = dir.join("wide.txt");
+        let text = "中文 😀 🚀 line\r\n第二行\n".repeat(6_000);
+        let doc = Document::from_str(&text);
+        let encoding = TextEncoding::Utf16Le { bom: true };
+
+        clear_write_steps();
+        let notice = save_document_with_encoding(&target, &doc, encoding).unwrap();
+        assert_eq!(notice, EncodeNotice::default());
+        assert_eq!(
+            write_steps(),
+            vec!["produce", "flush", "sync", "rename"],
+            "UTF-16 分块写也必须先落完缓冲、再 sync、再 rename"
+        );
+        let bytes = fs::read(&target).unwrap();
+        assert!(
+            bytes.len() > 64 * 1024 * 2,
+            "夹具自证：UTF-16 字节数须明显超过写缓冲，实际 {}",
+            bytes.len()
+        );
+        let (decoded, had_errors) = encoding.decode(&bytes);
+        assert!(!had_errors);
+        assert_eq!(decoded, text, "跨缓冲 UTF-16 不得截断或错位");
+
+        // 覆盖写成功，且不得残留 .editpad-tmp
+        save_document_with_encoding(
+            &target,
+            &Document::from_str("短内容"),
+            TextEncoding::Utf16Be { bom: true },
+        )
+        .unwrap();
+        let short = fs::read(&target).unwrap();
+        assert_eq!(short, [0xFE, 0xFF, 0x77, 0xED, 0x51, 0x85, 0x5B, 0xB9]);
+        let leftovers: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".editpad-tmp"))
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "UTF-16 保存后不得有临时残留: {leftovers:?}"
+        );
         fs::remove_dir_all(&dir).ok();
     }
 

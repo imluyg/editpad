@@ -13,6 +13,7 @@ use encoding_rs::{Encoding, GBK, UTF_16BE, UTF_16LE, UTF_8};
 use ropey::RopeBuilder;
 
 use crate::document::{Document, EolCounter};
+use crate::encoding::TextEncoding;
 use crate::error::CoreError;
 
 /// 单块读取大小：进度回调的粒度。
@@ -28,6 +29,9 @@ const BINARY_REPLACEMENT_RATIO: f32 = 0.01;
 pub struct LoadedText {
     pub text: String,
     pub encoding: &'static str,
+    /// 与 [`Self::encoding`] 同源的完整编码事实（编码族 + 字节序 + BOM）；
+    /// 二进制内容没有文本编码身份，为 `None`（此时 `encoding == "binary"`）。
+    pub encoding_model: Option<TextEncoding>,
     /// 是否被识别为二进制内容（P1 防护）。`load_file`/`load_file_streaming`
     /// 会把它转成 [`CoreError::BinaryDetected`] 拒绝打开；直接调用 [`decode`]
     /// 的场合需自行检查该标记，避免把乱码写回磁盘损毁原文件。
@@ -118,6 +122,8 @@ where
 pub struct LoadedDocument {
     pub doc: Document,
     pub encoding: &'static str,
+    /// 与 [`Self::encoding`] 同源的完整编码事实（编码族 + 字节序 + BOM）。
+    pub encoding_model: TextEncoding,
     /// 解码后文本头部样本（供语言嗅探）
     pub sample: String,
 }
@@ -186,13 +192,13 @@ where
     // 单调契约——既有 streaming_reports_monotonic_progress_and_decodes 挡着。
     enum Plan {
         /// 单趟：增量解码即装载（进度线性）。P353 起**只剩宽编码两支**
-        Direct(&'static Encoding, &'static str, usize),
+        Direct(&'static Encoding, TextEncoding, usize),
         /// 先全量扫描（NUL + 严格 UTF-8），再按结论二选一装载
         ScanThenBuild {
             /// 首块要剥掉的 BOM 字节数（扫描与解码都不吃它，回卷重读也从它之后起）
             bom_len: usize,
-            /// 严格校验通过时的编码标签
-            label: &'static str,
+            /// 严格校验通过时的编码身份（标签与 BOM 事实都从它派生）
+            encoding: TextEncoding,
         },
     }
 
@@ -206,21 +212,21 @@ where
         // 剥掉几个字节、合法时叫什么标签。
         Plan::ScanThenBuild {
             bom_len: 3,
-            label: "UTF-8(BOM)",
+            encoding: TextEncoding::UTF8_BOM,
         }
     } else if chunk.starts_with(&[0xFF, 0xFE]) {
-        Plan::Direct(UTF_16LE, "UTF-16LE", 2)
+        Plan::Direct(UTF_16LE, TextEncoding::UTF16LE, 2)
     } else if chunk.starts_with(&[0xFE, 0xFF]) {
-        Plan::Direct(UTF_16BE, "UTF-16BE", 2)
+        Plan::Direct(UTF_16BE, TextEncoding::UTF16BE, 2)
     } else {
         Plan::ScanThenBuild {
             bom_len: 0,
-            label: "UTF-8",
+            encoding: TextEncoding::UTF8,
         }
     };
 
     match plan {
-        Plan::Direct(encoding, label, bom_len) => {
+        Plan::Direct(encoding, model, bom_len) => {
             // 宽编码单趟直达：进度线性，首报仍是原始字节数（与改前一致）。
             // 这两支**不判** NUL、也不判 U+FFFD 占比：那里的 0x00 是合法字符
             // 字节，「含 NUL 即二进制」这条判据对宽编码根本不成立（P265 已写明）。
@@ -242,11 +248,15 @@ where
             )?;
             Ok(LoadedDocument {
                 doc,
-                encoding: label,
+                encoding: model.label(),
+                encoding_model: model,
                 sample: head.buf,
             })
         }
-        Plan::ScanThenBuild { bom_len, label } => {
+        Plan::ScanThenBuild {
+            bom_len,
+            encoding: model,
+        } => {
             // O-9：校验遍与装载遍**融成一趟**——同一遍读取里既喂 Utf8Scan
             // （NUL 短路 + 严格 UTF-8 增量校验），又把字节喂进 UTF-8 解码器
             // 推进 rope。校验通过即装载完成：读字节数 = 文件大小（旧写法是
@@ -261,7 +271,7 @@ where
                 path,
                 &chunk[..first_len],
                 bom_len,
-                label,
+                model,
                 total_bytes,
                 utf8_span,
                 &mut on_progress,
@@ -304,7 +314,8 @@ where
                     }
                     Ok(LoadedDocument {
                         doc,
-                        encoding: "GBK",
+                        encoding: TextEncoding::Gbk.label(),
+                        encoding_model: TextEncoding::Gbk,
                         sample: head.buf,
                     })
                 }
@@ -329,7 +340,7 @@ fn scan_and_build_utf8<F>(
     path: &Path,
     first_chunk: &[u8],
     skip: usize,
-    label: &'static str,
+    encoding: TextEncoding,
     total_bytes: u64,
     progress_span: u64,
     on_progress: &mut F,
@@ -436,7 +447,8 @@ where
     report(on_progress, total_bytes, total_bytes);
     Ok(Some(LoadedDocument {
         doc: Document::from_parts(builder.finish(), eol.finish()),
-        encoding: label,
+        encoding: encoding.label(),
+        encoding_model: encoding,
         sample: head.buf,
     }))
 }
@@ -803,18 +815,19 @@ pub fn decode(bytes: &[u8]) -> LoadedText {
         // 决定状态栏、转码知情（P6）与自动保存选码（P263），不能替一坨
         // 解码失败的字节作证。GBK 兜底成功时标签保持 "GBK"（那才是它本来的
         // 编码，存回去也不该再贴 BOM）。
-        if loaded.encoding == "UTF-8" {
-            loaded.encoding = "UTF-8(BOM)";
+        if loaded.encoding_model == Some(TextEncoding::UTF8) {
+            loaded.encoding_model = Some(TextEncoding::UTF8_BOM);
+            loaded.encoding = TextEncoding::UTF8_BOM.label();
         }
         return loaded;
     }
     if bytes.starts_with(&[0xFF, 0xFE]) {
-        let mut loaded = decode_with(UTF_16LE, &bytes[2..], "UTF-16LE");
+        let mut loaded = decode_with(UTF_16LE, &bytes[2..], TextEncoding::UTF16LE);
         loaded.is_binary = false;
         return loaded;
     }
     if bytes.starts_with(&[0xFE, 0xFF]) {
-        let mut loaded = decode_with(UTF_16BE, &bytes[2..], "UTF-16BE");
+        let mut loaded = decode_with(UTF_16BE, &bytes[2..], TextEncoding::UTF16BE);
         loaded.is_binary = false;
         return loaded;
     }
@@ -837,19 +850,21 @@ fn decode_body(bytes: &[u8]) -> LoadedText {
         return LoadedText {
             text: String::new(),
             encoding: "binary",
+            encoding_model: None,
             is_binary: true,
         };
     }
     match str::from_utf8(bytes) {
         Ok(text) => LoadedText {
             text: text.to_owned(),
-            encoding: "UTF-8",
+            encoding: TextEncoding::UTF8.label(),
+            encoding_model: Some(TextEncoding::UTF8),
             is_binary: false,
         },
         // 不是合法 UTF-8，大概率是 GBK/GB18030；GBK 是其子集超集折中，M1 再细化。
         // 兜底解码永不失败（非法序列→U+FFFD），用占比区分「遗留中文文本」与「随机字节」。
         Err(_) => {
-            let mut loaded = decode_with(GBK, bytes, "GBK");
+            let mut loaded = decode_with(GBK, bytes, TextEncoding::Gbk);
             loaded.is_binary = replacement_ratio(&loaded.text) > BINARY_REPLACEMENT_RATIO;
             loaded
         }
@@ -866,12 +881,13 @@ fn replacement_ratio(text: &str) -> f32 {
     bad as f32 / total as f32
 }
 
-fn decode_with(encoding: &'static Encoding, bytes: &[u8], label: &'static str) -> LoadedText {
+fn decode_with(encoding: &'static Encoding, bytes: &[u8], model: TextEncoding) -> LoadedText {
     // decode 返回 (解码文本, 实际使用的编码, 是否有替换错误)
     let (decoded, _, _) = encoding.decode(bytes);
     LoadedText {
         text: decoded.into_owned(),
-        encoding: label,
+        encoding: model.label(),
+        encoding_model: Some(model),
         is_binary: false,
     }
 }
