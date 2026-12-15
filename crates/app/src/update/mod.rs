@@ -847,6 +847,7 @@ impl Editpad {
             Message::MenuToggled(..)
             | Message::MenubarHovered(..)
             | Message::MenubarPressed
+            | Message::MenubarCommand(..)
             | Message::RecentsToggled
             | Message::RecentSelected(..)
             | Message::RecentsCleared
@@ -983,6 +984,13 @@ impl Editpad {
                 };
                 Task::none()
             }
+            // 顶部菜单任何条目：先收起自己，再执行动作。菜单里的动作既有
+            // 浮层开关（打开设置/查找/面板）也有直接编辑，若不先收起，弹窗
+            // 后面会残留展开的菜单、关闭弹窗后还得再点空白收起一次。
+            Message::MenubarCommand(inner) => {
+                self.menu_bar_open = None;
+                self.update(*inner)
+            }
             // ---------- 最近文件 ----------
             Message::RecentsToggled => {
                 self.recents_visible = !self.recents_visible;
@@ -1104,15 +1112,15 @@ impl Editpad {
         had |= std::mem::take(&mut self.find_all_visible);
         had |= std::mem::take(&mut self.fif_visible);
         self.cancel_fif_scan();
-        // 崩溃恢复提示条：Esc 与〔丢弃〕不同义——后者调 `discard_session`（P378 起
-        // 只删崩前那一份会话的页与清单，不碰整个快照目录；旧注释写的 `clear_session`
-        // ＝`remove_dir_all` 是改判前的形状）。这里只收起提示条。
-        // ⚠️ 但「收起」在本仓**没有**「下次启动再问」的兑现：提示条唯一的出现处是
-        // 启动时读到崩前那份清单（`view/restore.rs:66`），本进程此后每一拍心跳都
-        // 写一份新清单覆盖它，而 `keeping` 又只从本字段取（`view/snapshots.rs:107-111`）
-        // ⇒ 崩前那几页的文件在下一拍被回收／配额两把刀一起删掉（`core/src/snapshot.rs:396-411`）。
-        // 要不要真「留着再问」＝机制级决定（新增待决字段＋清单如何共存），已登记等他点单。
-        had |= self.recover_prompt.take().is_some();
+        // 崩溃恢复提示条：Esc 与〔丢弃〕不同义——后者只删崩前那一份会话的页
+        // 与清单，不碰整个快照目录。Esc 只是把提示条**暂时收起**：清单所有权
+        // 仍留在 `recover_prompt`，于是心跳继续冻结、`exit_via_snapshot`
+        // 仍会拒绝覆写清单；下次启动仍从磁盘读到原样的恢复提示。只有
+        // 〔丢弃〕或真正接受恢复才 `take()`。
+        if self.recover_prompt.is_some() && !self.recover_prompt_hidden {
+            self.recover_prompt_hidden = true;
+            had = true;
+        }
         // P364：连带收掉〔恢复〕的「已问过替换未保存改动」记号。留着它 = 一次
         // 误按 Esc 就把护栏永久武装掉，下次弹出的提示条第一下点击直接替换标签页。
         self.recover_overwrite_ok = false;

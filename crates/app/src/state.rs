@@ -434,9 +434,15 @@ pub(crate) struct Editpad {
     /// LoadJob 参与 Hash/Eq 不能携带 f32，故挂在应用状态侧按任务号取用；
     /// 取出即视为恢复任务（普通打开不在此表）。
     pub(crate) restore_views: HashMap<u64, (usize, usize, f32, f32)>,
-    /// 一次性崩溃恢复提示条（clean_exit=false 的异常退出清单）；
-    /// Some = 提示中，等用户裁决恢复或丢弃，数据原封留在磁盘。
+    /// 待裁决的崩溃恢复清单（clean_exit=false 的异常退出清单）。
+    /// Some = 用户尚未裁决恢复或丢弃，数据原封留在磁盘；即使提示条被 Esc
+    /// 暂时收起也保持 Some，由 [`Self::recover_prompt_hidden`] 区分是否显示。
+    /// 这样待裁决期间会冻结心跳写入、退出时也仍能保护崩前会话不被当前标签页
+    /// 覆盖，因而不会因一次「待会儿再说」丢失。
     pub(crate) recover_prompt: Option<editpad_core::snapshot::SessionManifest>,
+    /// 崩溃恢复提示条是否被 Esc 暂时收起。只影响绘制；不改变
+    /// [`Self::recover_prompt`] 的所有权，也不等于「丢弃」。
+    pub(crate) recover_prompt_hidden: bool,
     /// P364：〔恢复〕已起过确认没有。当前标签页有未保存改动时，第一次点击
     /// 只把提示条改成「会替换掉这些改动」的口径，第二次才真替换——本字段就是
     /// 那个「已经问过」的记号。**只跟随提示条的生命周期**：收起/丢弃/替换完成
@@ -661,6 +667,7 @@ impl Default for Editpad {
             restore_queue: Vec::new(),
             restore_views: HashMap::new(),
             recover_prompt: None,
+            recover_prompt_hidden: false,
             recover_overwrite_ok: false,
             restore_failed: 0,
             restore_dropped: 0,

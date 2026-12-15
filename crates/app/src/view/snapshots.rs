@@ -91,6 +91,15 @@ impl Editpad {
 
     /// 心跳提交准备：无变化且清单不过期时返回 None（本轮零 IO）。
     pub(crate) fn prepare_heartbeat_commit(&self, dir: &Path) -> Option<HeartbeatPayload> {
+        // 崩前会话还没裁决（提示条可能显示中，也可能只是被 Esc 收起）：
+        // `session.toml` 是旧页文件与恢复提示之间**唯一**的磁盘索引，不能
+        // 用当前标签页写出的新清单覆盖它。提示条挂在内存里的清单无法跨
+        // 进程存活；一旦覆盖，原崩前会话就只剩无人引用的孤儿页。
+        // 因此待恢复期间冻结心跳；当前未保存页在关窗时走显式的保存/放弃确认，
+        // 裁决完成后再恢复常规心跳。
+        if self.recover_prompt.is_some() {
+            return None;
+        }
         let plan = self.heartbeat_plan();
         if plan.is_empty() && !self.manifest_stale() {
             return None;
@@ -101,14 +110,10 @@ impl Editpad {
             active: self.active_tab,
             next_untitled: self.untitled_next,
             lang: self.lang(),
-            // 恢复提示挂着＝内存里那份旧清单是那些页文件的唯一持有者，而本轮
-            // 写的新清单不引用它们。不带下去，这一拍心跳就把「点恢复时要读的
-            // 内容」删了（GC 与配额各删一次）。
-            keeping: self
-                .recover_prompt
-                .as_ref()
-                .map(|m| m.tabs.iter().filter_map(|t| t.file.clone()).collect())
-                .unwrap_or_default(),
+            // 恢复提示挂着时上方已直接返回 None，不会走到这里。仍传空名单
+            // 提醒调用方：待裁决期间正确的保护是「不覆盖消费旧清单的会话」，
+            // 不是写一份新清单后顺手保住几个旧页文件（磁盘清单仍是单份）。
+            keeping: Vec::new(),
             plan,
             rev: self.manifest_rev,
         })

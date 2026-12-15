@@ -920,6 +920,36 @@ fn menubar_slot_idx_math() {
 }
 
 #[test]
+fn menubar_command_dismisses_menu_before_running_the_action() {
+    let mut app = Editpad::default();
+
+    // 浮层类动作：设置弹窗打开时下拉菜单必须已经收起，关闭弹窗后也不残留。
+    app.menu_bar_open = Some(3);
+    dispatch(
+        &mut app,
+        Message::MenubarCommand(Box::new(Message::SettingsToggled)),
+    );
+    assert_eq!(app.menu_bar_open, None, "选菜单项必须先收起下拉菜单");
+    assert!(app.settings_visible, "内层动作仍要照常执行并打开设置");
+
+    // 直接编辑类动作：既有「菜单已收起」的效果，也不能吞掉正文修改。
+    app.settings_visible = false;
+    app.menu_bar_open = Some(1);
+    dispatch(
+        &mut app,
+        Message::MenubarCommand(Box::new(Message::Edit(EditOp::InsertText(
+            "via-menu".into(),
+        )))),
+    );
+    assert_eq!(app.menu_bar_open, None, "编辑类菜单项同样收起菜单");
+    assert_eq!(
+        app.tabs[0].editor.borrow().doc.to_text(),
+        "via-menu",
+        "包装层只能收起菜单，不能吞掉内层编辑"
+    );
+}
+
+#[test]
 fn menubar_blank_strip_press_closes_menu() {
     // 菜单只有 4 个（0..=3），而旧槽位函数把 x 越右一律钳到 4 —— 点在四个按钮
     // 右侧的空白条带上会弹出「设置」菜单，且没有任何按钮呈高亮态（窗口越宽越

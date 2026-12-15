@@ -323,7 +323,10 @@ impl Editpad {
                 .width(Fill)
                 .padding([5, 10])
                 .style(chrome_menu_item_style)
-                .on_press_maybe(msg)
+                // 统一包一层：先收起菜单再执行。右键菜单早有 EditorCtxCommand
+                // 这个唯一出口，顶部菜单此前把裸消息直接发下去，弹窗后面的
+                // 菜单就留在原处（关闭弹窗后还挡着一次点击）。
+                .on_press_maybe(msg.map(|m| Message::MenubarCommand(Box::new(m))))
         };
         // P155：菜单项文案组装见 [`item_label`]（P308 起正文右键菜单共用）。
         let lang = self.lang();

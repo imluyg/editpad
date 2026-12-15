@@ -64,10 +64,9 @@ fn esc_dismisses_every_transient_prompt() {
         "取消标志置位——否则后台线程继续扫一块看不见的面板"
     );
     assert!(
-        app.recover_prompt.is_none(),
-        "崩溃恢复条随 Esc 收起。注意这只清**提示条**：本出口拿不到快照目录、\
-         也不调 clear_session，所以磁盘快照原样留着，下次启动仍会再问一次\
-         （真删快照的是〔丢弃〕= discard_session_recover）"
+        app.recover_prompt.is_some() && app.recover_prompt_hidden,
+        "Esc 只把恢复条暂时收起，待恢复清单的所有权必须留着——否则下一拍\
+         心跳会把旧页当成孤儿回收，崩前内容永久丢失"
     );
     assert!(
         !app.recover_overwrite_ok,
@@ -940,4 +939,43 @@ fn chrome_styles_are_neutral_and_status_aware() {
             "{label}: × 禁用降灰"
         );
     }
+}
+
+/// 状态栏的窄窗策略：宽窗保留固定路径/选区占位；进入中等宽度先缩短路径、
+/// 去掉空选区的大块固定占位并收紧间距；更窄时隐藏路径，但绝不把右侧的
+/// 行尾/编码/语法按钮挤出窗口。这里钉住分档本身，真实像素布局另由视图树
+/// 与真机复验看着。
+#[test]
+fn status_bar_layout_shrinks_noncritical_items_before_the_right_controls() {
+    use crate::view::{StatusBarLayout, STATUS_BAR_FULL_PATH_WIDTH};
+
+    let wide = StatusBarLayout::for_viewport_width(1280.0);
+    assert_eq!(wide.path_width, Some(STATUS_BAR_FULL_PATH_WIDTH));
+    assert_eq!(wide.selection_width, Some(110.0));
+    assert_eq!(wide.spacing, 12);
+
+    let medium = StatusBarLayout::for_viewport_width(1024.0);
+    assert_eq!(medium.path_width, Some(120.0), "中等宽度先缩短路径");
+    assert_eq!(medium.selection_width, None, "不再给空选区预留 110px");
+    assert_eq!(medium.spacing, 6, "收紧间距给右侧按钮让位");
+
+    let narrow = StatusBarLayout::for_viewport_width(960.0);
+    assert_eq!(
+        narrow.path_width, None,
+        "窄窗隐藏最占位的路径，保留全部统计"
+    );
+    assert_eq!(narrow.selection_width, None);
+    assert_eq!(narrow.spacing, 6);
+
+    // 状态未收到 Resize 的夹具/首帧保持原宽布局，不能被 0 宽误判成最窄档。
+    assert_eq!(StatusBarLayout::for_viewport_width(0.0), wide);
+    assert_eq!(StatusBarLayout::for_viewport_width(f32::NAN), wide);
+
+    // 最小窗口是硬约束：低于它的宽度不会再进入生产。
+    const {
+        assert!(
+            crate::MIN_WINDOW_WIDTH < 1000.0,
+            "最小宽度要落在窄档里，否则中等档的路径仍可能挤掉按钮"
+        )
+    };
 }

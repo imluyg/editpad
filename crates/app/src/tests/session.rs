@@ -1054,61 +1054,71 @@ fn crash_orphan_manifest_prompts_then_restores_or_discards() {
     fs::remove_dir_all(&dir_b).ok();
 }
 
-/// P378（第三路扫描头名）：〔丢弃〕只丢崩前那一份会话，不许把**当前会话**的快照一起删。
+/// P378（第三路扫描头名）：〔丢弃〕只丢崩前那一份会话，不许删掉**当前会话**的快照。
 ///
-/// 恢复提示挂着期间心跳照常提交当前会话（P339 那条），而 `discard_session_recover`
-/// 原本调 `clear_session`＝`remove_dir_all`：那一下把当前会话的页文件与清单一起删掉，
-/// 而内存里各页的 `heartbeat_snap` 仍指着刚被删的文件名 ⇒ 下一次提交写出「清单说有、
-/// 磁盘没有」的记录，当前会话就此没有可用的崩溃保护——用户看到的是〔丢弃〕只针对崩前
-/// 那份，实际丢的是这一轮新敲的内容。
+/// 恢复提示待裁决期间心跳冻结，磁盘上只有崩前那一份；〔丢弃〕核对的是：只删旧清单
+/// 与旧页文件，不碰当前页的内存账目，并且裁决完成后心跳立即恢复、为当前会话写出
+/// 新清单与其引用的页文件。这样既不让旧会话复活，也不让当前编辑失去崩溃保护。
 #[test]
-fn discard_recovery_spares_the_live_session_snapshot() {
+fn discard_recovery_deletes_only_the_crashed_session_and_resumes_heartbeat() {
     let dir = snapshot_scratch_dir("p378-discard-live");
     // 崩前那一份：清单（generation=7）＋它引用的页文件
     plant_orphan_session(&dir);
     let crashed = editpad_core::snapshot::read_manifest(&dir).expect("夹具：崩前清单可读");
+    let old_generation = crashed.generation;
     let pending_page = crashed.tabs[0]
         .file
         .clone()
         .expect("夹具：崩前页有内容文件");
 
-    // 提示挂着期间：敲字 + 一次心跳提交当前会话（新清单 + 新页文件，
-    // 而崩前那页靠 P339 的 `keeping` 名单活着）
+    // 提示挂着期间：当前页可以继续编辑，但心跳必须让路，旧清单不能被覆盖。
     let mut app = heartbeat_app(&dir);
     app.recover_prompt = Some(crashed);
     dispatch(&mut app, Message::Edit(EditOp::InsertText("x".into())));
-    let outcome = app
-        .run_heartbeat_cycle(&dir)
-        .expect("夹具：心跳应提交一次当前会话");
-    let live = outcome.result.as_ref().expect("夹具：提交成功").tabs[0]
-        .file
-        .clone()
-        .expect("夹具：当前页有内容文件");
     assert!(
-        dir.join(&pending_page).exists() && dir.join(&live).exists(),
-        "夹具：丢弃之前两份页文件都在磁盘上（{pending_page} / {live}）"
+        app.run_heartbeat_cycle(&dir).is_none(),
+        "崩前清单待裁决时不得提交心跳（否则旧会话的磁盘索引会被覆盖）"
+    );
+    assert_eq!(
+        editpad_core::snapshot::read_manifest(&dir).map(|m| m.generation),
+        Some(old_generation),
+        "夹具：丢弃之前磁盘上仍是原崩前清单"
+    );
+    assert!(
+        dir.join(&pending_page).exists(),
+        "夹具：待裁决时旧页文件还在（{pending_page}）"
     );
 
-    // 〔丢弃〕
+    // 〔丢弃〕：只清崩前那一份；当前会话的内存状态与后续心跳不受影响。
     let _ = app.discard_session_recover(Some(dir.clone()));
-    assert!(app.recover_prompt.is_none(), "提示条要收起");
+    assert!(
+        app.recover_prompt.is_none() && !app.recover_prompt_hidden,
+        "用户明确丢弃后，待恢复清单与隐藏标记都要清掉"
+    );
     assert!(
         !dir.join(&pending_page).exists(),
         "崩前那一页的内容文件要删掉＝用户确实弃了它（不留下次启动复活的路）"
     );
     assert!(
-        dir.join(&live).exists(),
-        "当前会话的页文件不许被删（改前实测：remove_dir_all 把它一起删了）"
+        editpad_core::snapshot::read_manifest(&dir).is_none(),
+        "旧清单也要删掉，否则下次启动仍会提示恢复已放弃的会话"
     );
-    let still = editpad_core::snapshot::read_manifest(&dir);
-    assert!(
-        still.is_some(),
-        "改前实测：清单也没了 ⇒ 当前会话从此没有崩溃记录"
-    );
+
+    // 裁决完成 ⇒ 心跳恢复。当前页此前已敲入 x，应写出新清单与它自己的页文件。
+    let outcome = app
+        .run_heartbeat_cycle(&dir)
+        .expect("丢弃旧会话后应恢复心跳，提交当前会话");
+    let live = outcome.result.as_ref().expect("夹具：提交成功").tabs[0]
+        .file
+        .clone()
+        .expect("夹具：当前页有内容文件");
+    assert!(dir.join(&live).exists(), "当前会话的页文件必须真实落盘");
+    assert_ne!(live, pending_page, "当前会话不得复用已丢弃的旧页文件名");
+    let fresh = editpad_core::snapshot::read_manifest(&dir).expect("新清单必须存在");
     assert_eq!(
-        still.unwrap().tabs[0].file.as_deref(),
+        fresh.tabs[0].file.as_deref(),
         Some(live.as_str()),
-        "留在磁盘上的清单必须还指得上那个存在的文件"
+        "新清单必须指向当前会话实际存在的页文件"
     );
 
     fs_remove_dir_all(&dir);
@@ -1301,11 +1311,12 @@ fn recover_confirmation_is_not_inherited_by_the_next_prompt() {
 
     dispatch(&mut app, Message::BarsDismissed);
     assert!(
-        app.recover_prompt.is_none(),
-        "夹具：Esc＝这次不裁决，提示条收起"
+        app.recover_prompt.is_some() && app.recover_prompt_hidden,
+        "夹具：Esc＝这次不裁决，提示条只暂时收起，待恢复清单仍归应用持有"
     );
 
-    app.recover_prompt = Some(manifest);
+    // 再次显示原提示（正常生产里是下次启动从磁盘重新读到它）。
+    app.recover_prompt_hidden = false;
     let _ = app.accept_session_recover(Some(dir.clone()));
     assert!(
         app.recover_prompt.is_some(),
@@ -1363,6 +1374,9 @@ fn closing_with_a_pending_recovery_prompt_keeps_the_crash_session() {
 
     let mut app = Editpad::default();
     app.recover_prompt = Some(crashed.clone());
+    // Esc 只收起提示条；隐藏期间退出同样不得覆写崩前清单。
+    dispatch(&mut app, Message::BarsDismissed);
+    assert!(app.recover_prompt.is_some() && app.recover_prompt_hidden);
     dispatch(
         &mut app,
         Message::Edit(EditOp::InsertText("这期间敲的字".into())),
@@ -1497,10 +1511,11 @@ fn external_change_prompt_ignores_survive_a_queued_tab_closing() {
 }
 
 #[test]
-fn heartbeat_while_recover_prompt_is_up_spares_the_crashed_pages() {
-    // core 侧那两条只断"名单传下去就会被保护"；这一格钉的是**应用真的把名单
-    // 传下去了**：提示挂着 → 用户敲一个字 → 心跳写出新清单 → 〔恢复〕仍要能
-    // 把崩前那页读回来（改前：新清单不引用它 ⇒ GC 删掉 ⇒ 恢复按"内容缺失"记账）。
+fn heartbeat_stays_frozen_until_the_crashed_manifest_is_resolved() {
+    // 待恢复期间会话清单是旧页文件的唯一磁盘索引。心跳即使只写「当前会话」
+    // 也会覆盖这份清单；进程一旦退出，内存里的 recover_prompt 消失，原崩前
+    // 会话就再没有入口。冻结心跳才能让旧清单完整活到下次启动。Esc 只收起
+    // 提示条、不等于裁决，因此隐藏态也必须继续冻结。
     let dir = snapshot_scratch_dir("p339-heartbeat-pending");
     let mut crashed = clean_named_tab("C:/w/crash.txt");
     crashed.dirty = true;
@@ -1514,6 +1529,7 @@ fn heartbeat_while_recover_prompt_is_up_spares_the_crashed_pages() {
         1,
     )
     .unwrap();
+    let old_generation = old.generation;
     let pending_tab = old.tabs[0].clone();
     assert!(
         pending_tab.file.is_some(),
@@ -1539,35 +1555,39 @@ fn heartbeat_while_recover_prompt_is_up_spares_the_crashed_pages() {
         ),
     );
     dispatch(&mut app, Message::Edit(EditOp::InsertText("x".into())));
+    assert!(app.any_dirty(), "夹具：当前页有尚未保存的新改动");
 
-    let outcome = app.run_heartbeat_cycle(&dir);
     assert!(
-        outcome.expect("有置脏页就应有一次提交").result.is_ok(),
-        "心跳提交本身必须成功，否则保护与否都无从谈起"
+        app.run_heartbeat_cycle(&dir).is_none(),
+        "崩前清单待裁决时心跳必须让路，否则磁盘里唯一的旧会话索引会被覆盖"
+    );
+    assert_eq!(
+        editpad_core::snapshot::read_manifest(&dir).map(|m| m.generation),
+        Some(old_generation),
+        "心跳跳过后磁盘清单仍必须是原崩前那一份"
     );
     assert_eq!(
         editpad_core::snapshot::read_page(&dir, &pending_tab).map(|d| d.to_text()),
         Some("崩前没存的那段话".to_owned()),
-        "提示挂着时的心跳不许回收要恢复的内容"
+        "旧页文件与其索引都必须保留，供本会话〔恢复〕或下次启动继续读取"
     );
 
-    // 用户此刻才点〔恢复〕：这条链路的"这一页读不读得回来"是最终后果。
-    // ⚠️ P364（池 ①）之后第一下点击只起确认（这一格期间敲过字 ⇒ 有未保存改动），
-    // 要按两次才真替换。只按一次的话 `restore_failed` 恒为 0、这一格就空转了。
-    let _ = app.accept_session_recover(Some(dir.clone()));
-    let _ = app.accept_session_recover(Some(dir.clone()));
+    // Esc 只是暂时收起提示条：所有权未交出，心跳仍不得覆盖旧清单。
+    dispatch(&mut app, Message::BarsDismissed);
+    assert!(app.recover_prompt.is_some() && app.recover_prompt_hidden);
     assert!(
-        app.recover_prompt.is_none(),
-        "夹具自证：两次点击确实走到了替换（否则下面两句都是空的）"
+        app.run_heartbeat_cycle(&dir).is_none(),
+        "按 Esc 收起提示条不等于裁决，心跳不得因此解冻"
     );
     assert_eq!(
-        app.restore_failed, 0,
-        "恢复不得把这页记成内容缺失（改前：GC 删了文件 ⇒ 这里 +1）"
+        editpad_core::snapshot::read_manifest(&dir).map(|m| m.generation),
+        Some(old_generation),
+        "Esc 之后磁盘清单与旧页文件必须仍原封不动"
     );
     assert_eq!(
-        app.tabs[0].editor.borrow().doc.to_text(),
-        "崩前没存的那段话",
-        "内容必须真的落回标签页——restore_failed 单独不足作证"
+        editpad_core::snapshot::read_page(&dir, &pending_tab).map(|d| d.to_text()),
+        Some("崩前没存的那段话".to_owned()),
+        "下一次启动从磁盘读旧清单时仍能得到完整内容"
     );
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -2205,6 +2225,21 @@ fn p102_restore_window_geometry_clamps_bad_values() {
     assert!(
         matches!(pos, Position::Specific(p) if p.x == 120.0 && p.y == -8.0),
         "合法记录必须原样建窗"
+    );
+
+    // 旧版本保存过小于新最小尺寸的窗口：位置保留，宽高抬到下限，
+    // 不让用户因为拖窄过一次，升级后重启就丢掉原来的窗口位置。
+    s.window_width = Some(500.0);
+    s.window_height = Some(320.0);
+    let (size, pos) = restore_window_geometry(&s);
+    assert_eq!(
+        (size.width, size.height),
+        (crate::MIN_WINDOW_WIDTH, crate::MIN_WINDOW_HEIGHT),
+        "过小的合法几何应抬到最小窗口尺寸"
+    );
+    assert!(
+        matches!(pos, Position::Specific(p) if p.x == 120.0 && p.y == -8.0),
+        "抬尺寸不应顺手丢掉原窗口位置"
     );
 
     // 坏值：坐标越界、尺寸过小/非有限 → 回退，不得建出不可用窗口

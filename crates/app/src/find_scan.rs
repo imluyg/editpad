@@ -222,6 +222,13 @@ pub(crate) fn fif_scan_dir(payload: &FifScanPayload) -> (Vec<FileHits>, bool, us
                 continue;
             }
         };
+        // 每文件封顶同样属于截断：命中数只报了前 `max_hits_per_file` 条，
+        // 后面的没有进入结果。以前这里只把「总命中达到 max_total_hits」记为
+        // truncated，单文件超限（且总量不足 5000）就会被当成完整结果展示。
+        // 取满封顶就保守标截断（实际恰好等于上限也会标一次，宁可多提示）。
+        if payload.max_hits_per_file > 0 && hits.len() >= payload.max_hits_per_file {
+            truncated = true;
+        }
         if hits.is_empty() {
             continue;
         }

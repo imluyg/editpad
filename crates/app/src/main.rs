@@ -128,6 +128,7 @@ fn main() -> iced::Result {
     .window(window::Settings {
         icon: window_title_icon(),
         size: window_size,
+        min_size: Some(iced::Size::new(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)),
         position: window_position,
         ..window::Settings::default()
     })
@@ -211,6 +212,11 @@ fn offset_secondary_position(position: window::Position) -> window::Position {
 /// 合法的左侧副屏坐标通常只到 -16384 量级，故 -30000 的底线不会误杀。
 pub(crate) const WINDOW_POS_FLOOR: i32 = -30000;
 
+/// 最小窗口尺寸：状态栏在 1000 以下隐藏路径、780 以上仍留有足够的宽度让
+/// 统计组与行尾/编码/语法按钮单行放下；再窄就只能裁掉可操作入口。
+pub(crate) const MIN_WINDOW_WIDTH: f32 = 780.0;
+pub(crate) const MIN_WINDOW_HEIGHT: f32 = 480.0;
+
 /// 一个窗口位置是否值得记住／可以按它建窗。
 pub(crate) fn window_pos_is_usable(x: i32, y: i32) -> bool {
     x > WINDOW_POS_FLOOR && y > WINDOW_POS_FLOOR && x.abs() < (1 << 20) && y.abs() < (1 << 20)
@@ -222,7 +228,13 @@ fn restore_window_geometry(s: &editpad_core::Settings) -> (iced::Size, window::P
     const MAX_GEOM: f32 = 16384.0;
     let size = match (s.window_width, s.window_height) {
         (Some(w), Some(h)) if w.is_finite() && h.is_finite() && w >= 400.0 && h >= 300.0 => {
-            iced::Size::new(w.min(MAX_GEOM), h.min(MAX_GEOM))
+            // 旧版本可能存过比最小尺寸更小的几何：保留其位置，把不够的宽高
+            // 抬到最小值。直接回退默认尺寸会让用户只因为拖窄过一次，下次
+            // 打开就跳到 1024×768。
+            iced::Size::new(
+                w.clamp(MIN_WINDOW_WIDTH, MAX_GEOM),
+                h.clamp(MIN_WINDOW_HEIGHT, MAX_GEOM),
+            )
         }
         _ => iced::Size::new(1024.0, 768.0),
     };
@@ -513,6 +525,9 @@ enum Message {
     /// 菜单浮层背板被点击：落点在菜单栏条带内 = 切换到该菜单（主流
     /// 横移手感），否则收起（第 70 轮，位置取 MenubarHovered 最近值）
     MenubarPressed,
+    /// 顶部菜单项动作：先收起菜单，再转交内层消息。所有 `menubar_panel`
+    /// 条目统一走这一层，避免某个动作把下拉菜单留在弹窗或正文后面。
+    MenubarCommand(Box<Message>),
 
     /// 可见区高亮缺档超内联预算，请求安排后台分批补建（P12）。
     /// 同代在途时应用层幂等跳过，重复发布无害。

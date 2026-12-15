@@ -6396,9 +6396,25 @@ fn file_menu_new_opens_tab() {
         at,
     ));
     assert!(
-        messages.iter().any(|m| matches!(m, Message::NewTab)),
-        "文件菜单首项应新建标签页，实际 {messages:?}"
+        messages.iter().any(|m| matches!(
+            m,
+            Message::MenubarCommand(inner) if matches!(inner.as_ref(), Message::NewTab)
+        )),
+        "文件菜单首项应经统一收起层转交 NewTab，实际 {messages:?}"
     );
+
+    // 再走一步应用层分发：包装层既收起菜单，也确实新建了标签页。
+    drop(ui);
+    let inner = messages
+        .into_iter()
+        .find_map(|m| match m {
+            Message::MenubarCommand(inner) => Some(*inner),
+            _ => None,
+        })
+        .expect("夹具：点击应产出 MenubarCommand");
+    dispatch(&mut app, Message::MenubarCommand(Box::new(inner)));
+    assert_eq!(app.menu_bar_open, None, "执行后菜单必须收起");
+    assert_eq!(app.tabs.len(), 2, "文件菜单首项应真的打开新标签页");
 }
 
 /// 标签条右端的「+」按钮（生产视图树真实点击）发 NewTab。

@@ -1276,10 +1276,16 @@ fn fif_scan_dir_walks_tree_skips_binary_and_truncates() {
     assert!(truncated, "总命中达封顶即截断");
     assert!(!results.is_empty());
 
-    // 单文件封顶：截断到 max_hits_per_file
-    let (_, _, _) = fif_scan_dir(&mk(100, 1));
-    let (results, _, _) = fif_scan_dir(&mk(100, 1));
+    // 单文件封顶：不仅要把命中截到 max_hits_per_file，还必须把这件事报告为
+    // 截断。总上限这里仍是 100（实际只命中两处）；仅仅修裁切结果而不置位
+    // truncated，正是面板显示「1000 处」却静默少了其余命中的回归来源。
+    let (results, per_file_truncated, _) = fif_scan_dir(&mk(100, 1));
     assert!(results.iter().all(|f| f.hits.len() <= 1));
+    assert_eq!(results[0].hits.len(), 1, "单文件命中应被截到上限");
+    assert!(
+        per_file_truncated,
+        "单文件取满 max_hits_per_file 也必须报告截断，即使总命中远未到上限"
+    );
 
     // 取消标志：直接返回空
     let cancelled = mk(100, 100);

@@ -65,6 +65,7 @@ impl Editpad {
             // 孤儿检测 = 崩溃恢复入口（§3 P30 第 2 条）：弹一次性提示，
             // 数据原封留在磁盘，等用户选择恢复或丢弃
             self.recover_prompt = Some(manifest);
+            self.recover_prompt_hidden = false;
             self.recover_overwrite_ok = false;
             return Task::none();
         }
@@ -449,6 +450,7 @@ impl Editpad {
             // 目录没了：无从恢复；数据仍在磁盘原处，本次空白起步
             // （原语义：提示条就此收起，不做任何替换）
             self.recover_prompt = None;
+            self.recover_prompt_hidden = false;
             self.recover_overwrite_ok = false;
             return Task::none();
         };
@@ -460,6 +462,7 @@ impl Editpad {
         let Some(manifest) = self.recover_prompt.take() else {
             return Task::none();
         };
+        self.recover_prompt_hidden = false;
         let current: Vec<usize> = (0..self.tabs.len()).collect();
         self.close_tabs_now(&current);
         self.restore_from_manifest(&dir, &manifest)
@@ -474,6 +477,7 @@ impl Editpad {
         // 与清单，而各页内存里的 `heartbeat_snap` 仍指着刚被删掉的文件名 ⇒ 下一次
         // 提交写出「清单说有、磁盘没有」的记录，当前会话的崩溃保护静默失效。
         let discarded = self.recover_prompt.take();
+        self.recover_prompt_hidden = false;
         self.recover_overwrite_ok = false;
         if let (Some(dir), Some(manifest)) = (dir, discarded.as_ref()) {
             // P383（池 N6）：删除失败不再被吞。提示条照旧收起（用户已经表过态，

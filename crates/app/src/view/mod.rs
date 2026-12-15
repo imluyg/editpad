@@ -42,6 +42,52 @@ pub(crate) use scans::run_find_scan;
 mod snapshots;
 mod tab_menu;
 
+/// 状态栏自适应断点：按**可用视口宽度**决定保留多少非关键信息。
+/// 右侧的行尾 / 编码 / 语法三个按钮是文件身份与保存入口，任何断点下都必须
+/// 保留；先让位的应是长路径，其次才是固定宽度的选区占位。
+pub(crate) const STATUS_BAR_FULL_MIN_WIDTH: f32 = 1180.0;
+pub(crate) const STATUS_BAR_MEDIUM_MIN_WIDTH: f32 = 1000.0;
+pub(crate) const STATUS_BAR_FULL_PATH_WIDTH: f32 = 280.0;
+pub(crate) const STATUS_BAR_MEDIUM_PATH_WIDTH: f32 = 120.0;
+pub(crate) const STATUS_BAR_FULL_SELECTION_WIDTH: f32 = 110.0;
+
+/// 状态栏布局参数。固定宽度的路径与空选区占位在窄窗里最占地方：中等宽度
+/// 缩路径并让选区按实际文案占宽；小于断点后隐藏路径行，把全部宽度让给
+/// 统计组和右侧身份按钮。`viewport_width <= 0` 是尚未收到 Resize 的测试
+/// 夹具默认值，保持原宽布局以免凭空的零宽改变既有视图树。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct StatusBarLayout {
+    /// `None` = 不绘制路径；`Some(w)` = 定宽 w（超长尾部截断）。
+    pub(crate) path_width: Option<f32>,
+    /// `None` = 不用固定占位容器，有选区时按文案自然宽度占位。
+    pub(crate) selection_width: Option<f32>,
+    pub(crate) spacing: u32,
+}
+
+impl StatusBarLayout {
+    pub(crate) fn for_viewport_width(width: f32) -> Self {
+        if !width.is_finite() || width <= 0.0 || width >= STATUS_BAR_FULL_MIN_WIDTH {
+            Self {
+                path_width: Some(STATUS_BAR_FULL_PATH_WIDTH),
+                selection_width: Some(STATUS_BAR_FULL_SELECTION_WIDTH),
+                spacing: 12,
+            }
+        } else if width >= STATUS_BAR_MEDIUM_MIN_WIDTH {
+            Self {
+                path_width: Some(STATUS_BAR_MEDIUM_PATH_WIDTH),
+                selection_width: None,
+                spacing: 6,
+            }
+        } else {
+            Self {
+                path_width: None,
+                selection_width: None,
+                spacing: 6,
+            }
+        }
+    }
+}
+
 pub(crate) use super::chrome_styles::{
     chrome_button_style, chrome_menu_item_style, menubar_text_style, tab_close_style,
     tab_label_style, tab_pill_style,
@@ -812,7 +858,7 @@ impl Editpad {
         // P364（池 ①）：当前标签页有未保存改动时，「恢复」会把它们整体换掉，
         // 所以第一下点击只把这一条改写成「会替换掉这些改动」的口径＋加重按钮
         // 文案，第二下才真替换（`accept_session_recover` 里判）。
-        if self.recover_prompt.is_some() {
+        if self.recover_prompt.is_some() && !self.recover_prompt_hidden {
             let (title_key, restore_key) = if self.recover_overwrite_ok {
                 (
                     editpad_core::Key::RestoreOverwriteWarn,
@@ -925,86 +971,129 @@ impl Editpad {
                 path_full.clone()
             }
         };
-        let status_bar = row![
-            text(path_show).size(uipx).font(uifont).width(280),
-            sep_v(),
-            text(format!(
-                "{}: {doc_chars}",
-                self.t(editpad_core::Key::StatusLength)
-            ))
-            .size(uipx)
-            .font(uifont),
-            text(format!(
-                "{}: {line_count}",
-                self.t(editpad_core::Key::StatusLines)
-            ))
-            .size(uipx)
-            .font(uifont),
-            text(format!(
-                "{}: {}",
-                self.t(editpad_core::Key::StatusLine),
-                cursor.line + 1
-            ))
-            .size(uipx)
-            .font(uifont),
-            text(format!(
-                "{}: {}",
-                self.t(editpad_core::Key::StatusColumn),
-                cursor.col + 1
-            ))
-            .size(uipx)
-            .font(uifont),
-            text(format!(
-                "{}: {cur_off}",
-                self.t(editpad_core::Key::StatusPosition)
-            ))
-            .size(uipx)
-            .font(uifont),
-            // 弹性段吸收中部余量：左右两组竖线位置恒定
-            text("").width(Fill),
-            sep_v(),
-            // 选区段：定宽占位（无选区显示占位空白），保证右侧组零推移
-            container(
-                text(match sel_chars {
-                    Some(n) => editpad_core::fmt_selection(self.lang(), n),
-                    None => String::new(),
-                })
+        let status_layout = StatusBarLayout::for_viewport_width(self.viewport_size.0);
+        let mut status_bar = row![];
+        if let Some(path_w) = status_layout.path_width {
+            // 中等宽度只放得下 120px：固定截尾 40 字符的串再被裁掉右端，
+            // 会把最有用的文件名裁没。这里改显 basename；宽窗仍沿用带完整
+            // 尾部路径的「…」串。
+            let path_text = if path_w < STATUS_BAR_FULL_PATH_WIDTH {
+                self.tab()
+                    .path
+                    .as_deref()
+                    .and_then(|p| p.file_name())
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path_show.clone())
+            } else {
+                path_show.clone()
+            };
+            status_bar = status_bar.push(text(path_text).size(uipx).font(uifont).width(path_w));
+            status_bar = status_bar.push(sep_v());
+        }
+        status_bar = status_bar
+            .push(
+                text(format!(
+                    "{}: {doc_chars}",
+                    self.t(editpad_core::Key::StatusLength)
+                ))
                 .size(uipx)
-                .font(uifont)
+                .font(uifont),
             )
-            .width(110)
-            .align_x(iced::alignment::Horizontal::Right),
-            button(text(eol).size(uipx).font(uifont))
+            .push(
+                text(format!(
+                    "{}: {line_count}",
+                    self.t(editpad_core::Key::StatusLines)
+                ))
+                .size(uipx)
+                .font(uifont),
+            )
+            .push(
+                text(format!(
+                    "{}: {}",
+                    self.t(editpad_core::Key::StatusLine),
+                    cursor.line + 1
+                ))
+                .size(uipx)
+                .font(uifont),
+            )
+            .push(
+                text(format!(
+                    "{}: {}",
+                    self.t(editpad_core::Key::StatusColumn),
+                    cursor.col + 1
+                ))
+                .size(uipx)
+                .font(uifont),
+            )
+            .push(
+                text(format!(
+                    "{}: {cur_off}",
+                    self.t(editpad_core::Key::StatusPosition)
+                ))
+                .size(uipx)
+                .font(uifont),
+            )
+            // 弹性段吸收中部余量：左右两组竖线位置恒定
+            .push(text("").width(Fill))
+            .push(sep_v());
+        if let Some(sel_w) = status_layout.selection_width {
+            // 宽窗保留固定选区占位：选与不选都不推动右侧按钮。
+            status_bar = status_bar.push(
+                container(
+                    text(match sel_chars {
+                        Some(n) => editpad_core::fmt_selection(self.lang(), n),
+                        None => String::new(),
+                    })
+                    .size(uipx)
+                    .font(uifont),
+                )
+                .width(sel_w)
+                .align_x(iced::alignment::Horizontal::Right),
+            );
+        } else if let Some(n) = sel_chars {
+            // 窄窗不预留空选区的大块空白：有选区才按文案自然宽占位。
+            status_bar = status_bar.push(
+                text(editpad_core::fmt_selection(self.lang(), n))
+                    .size(uipx)
+                    .font(uifont),
+            );
+        }
+        status_bar = status_bar
+            .push(
+                button(text(eol).size(uipx).font(uifont))
+                    .padding([1, 6])
+                    .style(chrome_button_style)
+                    .on_press_maybe((!self.busy).then_some(Message::ToggleEolMenu)),
+            )
+            .push(
+                button(
+                    text(if self.tab().encoding_label.is_empty() {
+                        "—".to_owned()
+                    } else {
+                        self.tab().encoding_label.clone()
+                    })
+                    .size(uipx)
+                    .font(uifont),
+                )
                 .padding([1, 6])
                 .style(chrome_button_style)
-                .on_press_maybe((!self.busy).then_some(Message::ToggleEolMenu)),
-            button(
-                text(if self.tab().encoding_label.is_empty() {
-                    "—".to_owned()
-                } else {
-                    self.tab().encoding_label.clone()
-                })
-                .size(uipx)
-                .font(uifont)
+                .on_press_maybe((!self.busy).then_some(Message::ToggleEncodingMenu)),
             )
-            .padding([1, 6])
-            .style(chrome_button_style)
-            .on_press_maybe((!self.busy).then_some(Message::ToggleEncodingMenu)),
             // 档3：本页语法（点它 = 打开「切换语法」面板）。与 EOL/编码同族——
             // 都是「这个文件是什么」的身份位。名字自然宽：它只在换语言那一格变宽窄，
             // 不在打字/选区的每一帧变，所以不会让右组抖动。
-            button(text(self.status_syntax_label()).size(uipx).font(uifont))
-                .padding([1, 6])
-                .style(chrome_button_style)
-                .on_press_maybe(
-                    (!self.busy)
-                        .then_some(Message::PaletteToggled(crate::state::PaletteMode::Syntax,)),
-                ),
-        ]
-        .spacing(12)
-        .align_y(Alignment::Center)
-        .padding([1, 8]);
-
+            .push(
+                button(text(self.status_syntax_label()).size(uipx).font(uifont))
+                    .padding([1, 6])
+                    .style(chrome_button_style)
+                    .on_press_maybe(
+                        (!self.busy)
+                            .then_some(Message::PaletteToggled(crate::state::PaletteMode::Syntax)),
+                    ),
+            )
+            .spacing(status_layout.spacing)
+            .align_y(Alignment::Center)
+            .padding([1, 8]);
         body = body.push(rule::horizontal(1)).push(status_bar);
 
         // P39/P40：浮层经 Stack 叠加——首层（正文）定尺寸，顶层浮在
