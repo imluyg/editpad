@@ -7,7 +7,8 @@
 //! 2. 字符数一致；
 //! 3. 行数一致（按 ropey 的换行语义：`\n`、`\r\n`、孤立 `\r` 都算行界）;
 //! 4. 抽样行内容一致；
-//! 5. 「全部替换」操作与 `str::replacen` 参照逐字节一致。
+//! 5. 「全部替换」操作与独立的换行单元贪心参照逐字节一致（跨行查询可命中
+//!    任意形态的换行，而不只是字面同形行尾）。
 //!
 //! 说明：原计划引入 proptest，但本构建环境网络受限无法拉取新依赖；
 //! 改为等价的确定性模糊对拍——固定种子保证失败可复现，覆盖面
@@ -118,6 +119,63 @@ fn rope_style_lines(s: &str) -> Vec<String> {
     lines
 }
 
+/// 参照模型的一格：普通字符，或一个任意形态的换行单元（CRLF 算一格）。
+/// 与产品 token 化独立实现，用来对拍跨行替换的命中选择与原文保留。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RefAtom {
+    Char(char),
+    Newline,
+}
+
+/// 把文本切成 (原子, 原文半开字节区间)。只给 fuzz 文本池用（\r\n/\r/\n）。
+fn ref_atoms(s: &str) -> Vec<(RefAtom, usize, usize)> {
+    let mut out = Vec::new();
+    let mut chars = s.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '\r' if matches!(chars.peek(), Some((_, '\n'))) => {
+                chars.next();
+                out.push((RefAtom::Newline, i, i + 2));
+            }
+            '\r' | '\n' => out.push((RefAtom::Newline, i, i + 1)),
+            other => out.push((RefAtom::Char(other), i, i + other.len_utf8())),
+        }
+    }
+    out
+}
+
+/// 独立的字面全部替换参照：任意换行单元互等（查询与文本同一套原子），
+/// 最左非重叠贪心，未命中字节原样保留。仅实现 fuzz 用的大小写敏感档。
+fn ref_replace_all(text: &str, query: &str, replacement: &str) -> (String, usize) {
+    let q: Vec<RefAtom> = ref_atoms(query).into_iter().map(|x| x.0).collect();
+    if q.is_empty() {
+        return (text.to_owned(), 0);
+    }
+    let t = ref_atoms(text);
+    let mut out = String::new();
+    let mut pos = 0usize;
+    let mut count = 0usize;
+    let mut i = 0usize;
+    while i + q.len() <= t.len() {
+        if q.iter()
+            .zip(&t[i..i + q.len()])
+            .all(|(want, got)| *want == got.0)
+        {
+            let start = t[i].1;
+            let end = t[i + q.len() - 1].2;
+            out.push_str(&text[pos..start]);
+            out.push_str(replacement);
+            pos = end;
+            count += 1;
+            i += q.len();
+        } else {
+            i += 1;
+        }
+    }
+    out.push_str(&text[pos..]);
+    (out, count)
+}
+
 /// 生成一条随机编辑序列并同步驱动 Document 与 String 模型，
 /// 每步做全量一致性断言。`rounds` 为操作数。
 ///
@@ -168,18 +226,15 @@ fn fuzz_one(seed: u64, rounds: usize) {
                 let query: String = (0..rng.below(4) + 1).map(|_| *rng.pick(TOKENS)).collect();
                 let replacement: String =
                     (0..rng.below(4) + 1).map(|_| *rng.pick(TOKENS)).collect();
-                // 参照口径：Document 路径的既定语义含行尾归一（P26「替换
-                // 当前」同口径）——查询与替换文本按主导行尾改写后比对，
-                // EOL 无关 token 归一为恒等，不影响覆盖
+                // 参照口径：查询与文本都按换行单元 token 比较（一个 \r\n /
+                // 孤立 \r / \n 互等），替换文本仍按文档主导行尾归一后写入。
                 let eol = doc.line_ending();
-                let nq = eol.normalize(&query);
                 let nr = eol.normalize(&replacement);
-                let expected = model.replacen(&nq, &nr, usize::MAX);
+                let (expected, expected_count) = ref_replace_all(&model, &query, &nr);
                 let (new_text, count) = replace_all_document(&doc, &query, &replacement, true);
                 assert_eq!(new_text, expected, "seed={seed} step={step} 替换正文不一致");
                 assert_eq!(
-                    count,
-                    model.matches(&nq).count(),
+                    count, expected_count,
                     "seed={seed} step={step} 替换计数不一致"
                 );
                 past.push(model.clone());
@@ -328,14 +383,12 @@ fn fuzz_bounded(seed: u64, rounds: usize, cap: usize) {
                 let replacement: String =
                     (0..rng.below(4) + 1).map(|_| *rng.pick(TOKENS)).collect();
                 let eol = doc.line_ending();
-                let nq = eol.normalize(&query);
                 let nr = eol.normalize(&replacement);
-                let expected = model.replacen(&nq, &nr, usize::MAX);
+                let (expected, expected_count) = ref_replace_all(&model, &query, &nr);
                 let (new_text, count) = replace_all_document(&doc, &query, &replacement, true);
                 assert_eq!(new_text, expected, "seed={seed} step={step} 替换正文不一致");
                 assert_eq!(
-                    count,
-                    model.matches(&nq).count(),
+                    count, expected_count,
                     "seed={seed} step={step} 替换计数不一致"
                 );
                 past.push(model.clone());

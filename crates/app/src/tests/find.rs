@@ -98,7 +98,7 @@ fn p397_literal_find_folds_unicode_like_the_regex_mode() {
 /// ⇒ 现在也走 `case_fold_eq`。这一格是本仓第一次直接盯这条判据（改前无人看守）。
 #[test]
 fn p397_selection_equals_query_uses_the_same_folding_as_find() {
-    use crate::find_scan::strings_equal;
+    use editpad_core::literal_matches_whole_text as strings_equal;
     assert!(
         strings_equal("Käln", "KÄLN", false),
         "不敏感：变音大小写算同一个词"
@@ -1090,6 +1090,62 @@ fn replace_current_replaces_multiline_match_in_crlf_document() {
         app.cur_handle.borrow().doc.to_text(),
         "first\r\nsecond\r\nthird"
     );
+}
+
+/// 查询里的 `\n` 能通过 token 口径命中文档实际的 LS/PS/VT 等异体行界；
+/// 跳到命中后按「替换当前」必须真的替掉，不能因行尾归一后的字符串不等而跳过。
+#[test]
+fn replace_current_replaces_multiline_match_across_exotic_break() {
+    let original = "first\u{2028}second\u{2029}third";
+    let mut app = Editpad::default();
+    app.cur_handle
+        .borrow_mut()
+        .reset_document(editpad_core::Document::from_str(original));
+    app.find_visible = true;
+    dispatch(&mut app, Message::FindQueryChanged("st\\nse".into()));
+    let query = unescape_query("st\\nse");
+    let seq = app.find_scan.expect("查询变化应排队扫描");
+    let hits = editpad_core::find_all_document(&app.cur_handle.borrow().doc, &query, true);
+    assert_eq!(hits.len(), 1, "夹具：跨 LS 的命中必须存在");
+    dispatch(&mut app, Message::FindScanDone(seq, scanned(hits)));
+    dispatch(&mut app, Message::FindNext);
+    assert_eq!(
+        app.cur_handle.borrow().selected_text().as_deref(),
+        Some("st\u{2028}se"),
+        "选区应覆盖原文真实的 LS 行界"
+    );
+    dispatch(&mut app, Message::ReplaceQueryChanged("-".into()));
+
+    dispatch(&mut app, Message::ReplaceCurrent);
+    assert_eq!(
+        app.cur_handle.borrow().doc.to_text(),
+        "fir-cond\u{2029}third",
+        "替换当前应消化真实选区，未命中的 PS 行界原样保留"
+    );
+    assert!(app.tab().dirty);
+    dispatch(&mut app, Message::Edit(EditOp::Undo));
+    assert_eq!(app.cur_handle.borrow().doc.to_text(), original);
+}
+
+/// 全部替换与查找面板共用换行单元口径：跨 LS 的查询确实替换一处，不再
+/// 「面板一处、替换零件」。
+#[test]
+fn replace_all_replaces_multiline_match_across_exotic_break() {
+    let mut app = Editpad::default();
+    app.cur_handle
+        .borrow_mut()
+        .reset_document(editpad_core::Document::from_str(
+            "first\u{2028}second\u{2029}third",
+        ));
+    app.find_query = "st\nse".into();
+    app.replace_query = "-".into();
+    let _ = app.update(Message::ReplaceAll);
+    assert_eq!(
+        app.cur_handle.borrow().doc.to_text(),
+        "fir-cond\u{2029}third"
+    );
+    assert_eq!(app.status, "已替换 1 处");
+    assert!(app.tab().dirty);
 }
 
 // ---------- P11 全部替换（rope 流式路径） ----------

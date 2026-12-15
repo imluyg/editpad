@@ -652,11 +652,10 @@ fn scan_line(
 /// 归一（`\r\n` 并成一个单元、孤立 `\r` 与 `\n` 各算一个），故含换行的查询
 /// 能命中任何形态的文本换行。
 ///
-/// ⚠️ 除 `\r`/`\n` 之外的单字符行界（VT/FF/NEL/LS/PS）在查询侧仍按普通字符
-/// 处理（＝匹配不到任何 token）。这是**有意**的：文本侧把它们折成 Newline
-/// 单元，若查询侧也映射成 Newline，则「含 NEL 的查询」在显示侧会命中**任意**
-/// 换行、在替换侧（`replace_all*` 按字节扫）只命中那一个 NEL 字节——两侧又
-/// 分叉。留作已知残余口径，见台账 §2 的 mixed-EOL 一条。
+/// 除 `\r`/`\n` 之外的单字符行界（VT/FF/NEL/LS/PS）在查询侧仍按普通字符
+/// 处理（＝匹配不到任何 token），所以含这类字符的查询在查找侧结构性 0 命中。
+/// 替换侧也遵守同一结论：先由 [`query_has_exotic_line_break`] 判成 no-op；
+/// 正常换行查询的替换则使用同一份 token 扫描器，不再另按原始字节解释。
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum ScanToken {
     Char(char),
@@ -667,9 +666,8 @@ enum ScanToken {
 /// 行界归一口径（P257）。
 ///
 /// 必须**成对判** `\r\n`：若拆成两个 Newline token，查询 `"a\r\nb"` 就只能
-/// 匹配「a + 两个换行 + b」（空行），而替换侧 `LineEnding::normalize` 之后
-/// 按一个 CRLF 匹配 ⇒ 显示与替换再次背离。孤立 `\r` 与 `\n` 各算一个单元，
-/// 与文本侧逐字对齐。
+/// 匹配「a + 两个换行 + b」（空行），与文本侧把 CRLF 计成一个单元的 token
+/// 不等。孤立 `\r` 与 `\n` 各算一个单元，与文本侧逐字对齐。
 fn query_tokens(q: &[char]) -> Vec<ScanToken> {
     let mut out = Vec::with_capacity(q.len());
     let mut i = 0usize;
@@ -697,18 +695,10 @@ fn query_tokens(q: &[char]) -> Vec<ScanToken> {
 /// `find_all_limited`、`find_all_document`、`replace_all_word` 的「跨行命中一律
 /// 保留」与测试侧 oracle 共用，防止五份副本各自漂移）。
 ///
-/// 判据不能只认 `\n`：字面 `\r` 在文本侧同样是换行单元，替换侧
-/// （`replace_all_document` 内部的 `eol.normalize(query)`，P26 钉住的既定
-/// 语义）也早把 `\r` 当换行处理。此前只认 `\n`，于是查找框输入 `\r` 时
-/// 显示侧结构性 0 命中、全部替换却报告并执行 N 处——实测 LF 文档
-/// `a\nb\nc\na\nb\n` 以 Find=`\r`/Replace=`X` 得 `aXbXcXaXbX`（整篇行尾被
-/// 改掉），而面板写着「无匹配」。
-///
-/// ⚠️ 判据是**两种**而不是行界全集，这与 [`query_tokens`] 那条有意裁决成套：
-/// 异体行界（VT/FF/NEL/LS/PS）在查询侧按普通字符处理，文本侧却把它们折成
-/// Newline 单元 ⇒ 含异体行界的查询在显示侧结构性 0 命中。P335 把全集做成
-/// [`LINE_BREAK_CHARS`] 之后，`replace_all_word` 那半改用 `line_break_byte_len`
-/// 判跨行＝凭空把整词边界检查跳过了（池 ⑧＝P372 修回同一个判据）。
+/// 判据不能只认 `\n`：字面 `\r` 在文本侧同样是换行单元，查询 `"a\rb"` 应能
+/// 跨任意换行命中。字面替换的各入口也共用这一问：普通档与整词档对多行查询
+/// 直接走上方的 token 跨度内核；查询自身含异体行界时则在更早处由
+/// [`query_has_exotic_line_break`] 统一 no-op（查找侧对同查询也是 0 命中）。
 fn query_is_multiline(mut q: impl Iterator<Item = char>) -> bool {
     q.any(|c| c == '\n' || c == '\r')
 }
@@ -716,10 +706,10 @@ fn query_is_multiline(mut q: impl Iterator<Item = char>) -> bool {
 /// token 判等：普通字符走 [`case_fold_eq`]（Unicode 简单折叠，全仓唯一判据）；
 /// 换行单元只与换行单元相等。
 ///
-/// ⚠️ 这里**不存在**「字面 `\r` 恒失配」：`query_tokens` 早在 P257 改判时就把查询里的
-/// `\r` / `\n` / `\r\n` 归一成 `Newline` 单元，与文本侧同一套。真正恒不相等的是
-/// 异体行界（VT/FF/NEL/LS/PS）——查询侧仍按 `Char` 出 token、文本侧折成 `Newline`，
-/// 那是有意裁决，见 `query_is_multiline` 头上那段。
+/// 这里不存在「字面 `\r` 恒失配」：`query_tokens` 把查询里的 `\r` / `\n` / `\r\n`
+/// 归一成 `Newline` 单元，与文本侧同一套。真正恒不相等的是查询侧的异体行界
+/// （按 `Char`）与文本侧（折成 `Newline`）——所以含这类字符的查询匹配不到，
+/// 替换入口也必须先守 [`query_has_exotic_line_break`]。
 fn token_matches(qt: ScanToken, tt: ScanToken, case_sensitive: bool) -> bool {
     match (qt, tt) {
         (ScanToken::Char(a), ScanToken::Char(b)) => case_fold_eq(a, b, case_sensitive),
@@ -738,6 +728,10 @@ struct WindowSlot {
     token: ScanToken,
     line: usize,
     col: usize,
+    /// 产生这个 token 的原文半开字节区间 `[start_byte, end_byte)`。
+    /// 查找只读坐标；替换内核靠它把命中原样切回原文字节（含 CRLF / 异体行界）。
+    start_byte: usize,
+    end_byte: usize,
 }
 
 /// 跨行滑动窗口扫描器——[`find_all`] 与 [`find_all_document`] 共用，
@@ -757,9 +751,14 @@ struct MultiLineScanner {
     cur_col: usize,
     /// 上一推送片段以 `\r` 结尾且尚未裁决是否 CRLF
     pending_cr: bool,
+    /// 已推送片段的累计字节数；`pending_cr` 对应 `byte_pos - 1`。
+    byte_pos: usize,
     /// 命中数上限（`usize::MAX` = 不收工）；到点后不再吃 token
     limit: usize,
     done: bool,
+    /// 替换内核开启：每个命中另存一份原文半开字节跨度，供非重叠贪心改写。
+    /// 查找路径为 `None`，不额外分配这一列。
+    match_spans: Option<Vec<(usize, usize)>>,
 }
 
 impl MultiLineScanner {
@@ -771,9 +770,18 @@ impl MultiLineScanner {
             cur_line: 0,
             cur_col: 0,
             pending_cr: false,
+            byte_pos: 0,
             limit,
             done: false,
+            match_spans: None,
         }
+    }
+
+    /// 供字面替换使用的扫描器：命中时记录原文半开字节区间。
+    fn new_for_replacement(q: &[char], case_sensitive: bool) -> Self {
+        let mut scanner = Self::new(q, case_sensitive, usize::MAX);
+        scanner.match_spans = Some(Vec::new());
+        scanner
     }
 
     /// 推送一段任意长度的文本片段。
@@ -784,42 +792,53 @@ impl MultiLineScanner {
         if self.done {
             return;
         }
-        let mut chars = text.chars().peekable();
+        let base = self.byte_pos;
+        let mut chars = text.char_indices().peekable();
         // 先裁决上一片段悬置的 `\r`（片段边界切在 `\r\n` 中间的情况）
         if self.pending_cr {
-            match chars.peek() {
-                Some('\n') => {
+            match chars.peek().copied() {
+                Some((_, '\n')) => {
                     chars.next();
                     self.pending_cr = false;
-                    self.push_token(ScanToken::Newline, out);
+                    self.push_token(ScanToken::Newline, base.saturating_sub(1), base + 1, out);
                 }
                 Some(_) => {
                     // 孤立 `\r` 定案；当前字符留给下方常规循环处理
                     self.pending_cr = false;
-                    self.push_token(ScanToken::Newline, out);
+                    self.push_token(ScanToken::Newline, base.saturating_sub(1), base, out);
                 }
                 None => return, // 空片段：继续悬置
             }
         }
-        while let Some(c) = chars.next() {
+        if self.done {
+            self.byte_pos = base + text.len();
+            return;
+        }
+        while let Some((i, c)) = chars.next() {
             if self.done {
-                return;
+                break;
             }
+            let start = base + i;
             match c {
-                '\r' => match chars.peek() {
-                    Some('\n') => {
+                '\r' => match chars.peek().copied() {
+                    Some((_, '\n')) => {
                         chars.next();
-                        self.push_token(ScanToken::Newline, out);
+                        self.push_token(ScanToken::Newline, start, start + 2, out);
                     }
-                    Some(_) => self.push_token(ScanToken::Newline, out), // 孤立 `\r`
+                    Some(_) => self.push_token(ScanToken::Newline, start, start + 1, out), // 孤立 `\r`
                     None => self.pending_cr = true, // 片段末尾：悬置待下片段裁决
                 },
                 // 行界全集（除 `\r\n` 外的单字符行界，`\r` 已由上面那支裁决）：
                 // 与编辑器行号同源，判据只有 [`is_line_break`] 这一份
-                c if is_line_break(c) => self.push_token(ScanToken::Newline, out),
-                other => self.push_token(ScanToken::Char(other), out),
+                c if is_line_break(c) => {
+                    self.push_token(ScanToken::Newline, start, start + c.len_utf8(), out)
+                }
+                other => {
+                    self.push_token(ScanToken::Char(other), start, start + other.len_utf8(), out)
+                }
             }
         }
+        self.byte_pos = base + text.len();
     }
 
     /// 文本推送完毕：悬置的 `\r` 以孤立换行定案并做最后一次窗口检查。
@@ -829,7 +848,8 @@ impl MultiLineScanner {
         }
         if self.pending_cr {
             self.pending_cr = false;
-            self.push_token(ScanToken::Newline, out);
+            let end = self.byte_pos;
+            self.push_token(ScanToken::Newline, end.saturating_sub(1), end, out);
         }
     }
 
@@ -837,7 +857,13 @@ impl MultiLineScanner {
     ///
     /// 命中跨度 = 窗口内 token 数——正是「选区显示跨度」口径：
     /// 普通字符计 1、每次跨行计 1（`\r\n` 整体计 1）。
-    fn push_token(&mut self, token: ScanToken, out: &mut Vec<MatchPos>) {
+    fn push_token(
+        &mut self,
+        token: ScanToken,
+        start_byte: usize,
+        end_byte: usize,
+        out: &mut Vec<MatchPos>,
+    ) {
         #[cfg(test)]
         MULTILINE_TOKENS.with(|c| c.set(c.get() + 1));
         let qlen = self.q.len();
@@ -848,6 +874,8 @@ impl MultiLineScanner {
             token,
             line: self.cur_line,
             col: self.cur_col,
+            start_byte,
+            end_byte,
         };
         if slot.token == ScanToken::Newline {
             self.cur_line += 1;
@@ -862,18 +890,23 @@ impl MultiLineScanner {
         self.buf.push_back(slot);
 
         if may_complete && self.buf.len() == qlen && self.window_matches() {
-            let front = &self.buf[0];
+            let front_line = self.buf[0].line;
+            let front_col = self.buf[0].col;
+            let hit_start = self.buf[0].start_byte;
+            let hit_end = self.buf[self.buf.len() - 1].end_byte;
             out.push(MatchPos {
-                line: front.line,
-                col: front.col,
+                line: front_line,
+                col: front_col,
                 len_chars: qlen,
             });
+            if let Some(spans) = self.match_spans.as_mut() {
+                spans.push((hit_start, hit_end));
+            }
             if out.len() >= self.limit {
                 self.done = true;
             }
         }
     }
-
     fn window_matches(&self) -> bool {
         self.buf
             .iter()
@@ -923,6 +956,91 @@ fn scan_multiline_chunks(
         scanner.push_str(chunk, out);
     }
     scanner.finish(out);
+}
+
+/// 查询里是否含非 `\r`/`\n` 的行界字符。
+///
+/// 文本侧这些字符被折成 `Newline`，而查询侧按 [`query_tokens`] 只把 `\r`/`\n`
+/// 当换行——于是查询本身含这种字符时，显示侧结构性 0 命中。替换必须沿用
+/// 同一判据提前 no-op，否则 `replace_all*` 的原始字节窗口会把它当成普通字面量
+/// 替换掉（「面板无匹配，文档却被改了」）。
+fn query_has_exotic_line_break(q: &[char]) -> bool {
+    q.iter()
+        .any(|&c| is_line_break(c) && c != '\r' && c != '\n')
+}
+
+/// 用与 [`find_all`] 相同的 token 窗口扫描查询，只收集原文半开字节跨度。
+///
+/// 行界按文本实际形态保留（CRLF / 孤立 CR / 异体行界都能被查询里的一个换行
+/// 单元命中）；重叠窗口由贪心替换阶段过滤。
+fn multiline_match_spans(text: &str, q: &[char], case_sensitive: bool) -> Vec<(usize, usize)> {
+    let mut scanner = MultiLineScanner::new_for_replacement(q, case_sensitive);
+    let mut matches = Vec::new();
+    scanner.push_str(text, &mut matches);
+    scanner.finish(&mut matches);
+    scanner.match_spans.unwrap_or_default()
+}
+
+/// 把扫描器报出的命中跨度按**非重叠贪心**写进结果串。
+///
+/// 与旧字面替换的最左优先口径一致：前一处替换消费到 `end`，下一个 `start`
+/// 落在 `pos` 之前的重叠命中跳过；原文里没被命中的部分（包括 CRLF 与异体
+/// 行界）逐字节原样保留。
+fn replace_spans(
+    text: &str,
+    spans: &[(usize, usize)],
+    replacement: &str,
+    cap_hint: usize,
+) -> (String, usize) {
+    let mut out = String::with_capacity(cap_hint);
+    let mut pos = 0usize;
+    let mut count = 0usize;
+    for &(start, end) in spans {
+        if start < pos {
+            continue;
+        }
+        out.push_str(&text[pos..start]);
+        out.push_str(replacement);
+        pos = end;
+        count += 1;
+    }
+    out.push_str(&text[pos..]);
+    (out, count)
+}
+
+/// 「替换当前」的选区核验：选区是否**恰好等于**面板查询经查找内核认定的
+/// 一处命中。
+///
+/// 不能只把两边按文档主导行尾归一后做字符串比较：查询里的 `\n` 可以命中
+/// 文档中的异体行界（U+2028 等），选区取到的是原字符，归一后仍不相等；直接
+/// 字符串比会让「替换当前」把这样的命中当成未选中而跳过。这里复用与
+/// [`find_all`] 同源的 token 内核，要求命中的原文字节恰为整段。
+pub fn literal_matches_whole_text(text: &str, query: &str, case_sensitive: bool) -> bool {
+    if query.is_empty() {
+        return false;
+    }
+    let q: Vec<char> = query.chars().collect();
+    if query_has_exotic_line_break(&q) {
+        return false;
+    }
+    if query_is_multiline(q.iter().copied()) {
+        return multiline_match_spans(text, &q, case_sensitive)
+            .iter()
+            .any(|&(start, end)| start == 0 && end == text.len());
+    }
+    // 单行查询不跨任何行界，故待核验的选区也必须不含行界。
+    if text.chars().any(is_line_break) {
+        return false;
+    }
+    let mut a = text.chars();
+    let mut b = query.chars();
+    loop {
+        match (a.next(), b.next()) {
+            (Some(x), Some(y)) if case_fold_eq(x, y, case_sensitive) => {}
+            (None, None) => return true,
+            _ => return false,
+        }
+    }
 }
 
 /// 光标 (line, col) 处（含该位置命中）之后的第一个匹配下标；
@@ -1007,6 +1125,14 @@ pub fn replace_all(
     if query.is_empty() {
         return (text.to_owned(), 0);
     }
+    let q: Vec<char> = query.chars().collect();
+    if query_has_exotic_line_break(&q) {
+        return (text.to_owned(), 0);
+    }
+    if query_is_multiline(q.iter().copied()) {
+        let spans = multiline_match_spans(text, &q, case_sensitive);
+        return replace_spans(text, &spans, replacement, text.len());
+    }
     let lq = LiteralQuery::new(query, case_sensitive);
     let mut out = String::with_capacity(text.len());
     let mut count = 0usize;
@@ -1038,16 +1164,17 @@ pub fn replace_all_word(
     if query.is_empty() {
         return (text.to_owned(), 0);
     }
+    let q: Vec<char> = query.chars().collect();
+    if query_has_exotic_line_break(&q) {
+        return (text.to_owned(), 0);
+    }
+    if query_is_multiline(q.iter().copied()) {
+        let spans = multiline_match_spans(text, &q, case_sensitive);
+        return replace_spans(text, &spans, replacement, text.len());
+    }
     let lq = LiteralQuery::new(query, case_sensitive);
-    // 整词边界规则的行内口径由 [`whole_word_bounds_ok`] 钉住：**跨行命中一律
-    // 保留**（行内边界语义不成立）。字面查询是否跨行只取决于查询自身含不含
-    // 行界字符，故在此提前判定——P222 之前这里无条件按「命中两侧字符」判界，
-    // 于是含换行的查询出现「条上显示 N 处命中、按全部替换报 0 处」的单向分叉。
-    // ⚠️ 这一问句的答案必须来自显示侧那份 [`query_is_multiline`]：P335 之后这里
-    // 写的是行界**全集**，于是含异体行界（VT 等）的查询被当成跨行、整词边界
-    // 一并跳过，而显示侧对这类查询结构性 0 命中＝「面板无匹配／已替换 N 处」
-    // 的反向分叉（池 ⑧＝P372，判据收回同一个入口）。
-    let crosses_line = query_is_multiline(query.chars());
+    // 多行查询已由同一个 token 内核按跨度直接替换（跨行命中一律不清边界，
+    // 与显示侧口径一致）；走到这里的只有单行查询，按命中两侧字符判整词界。
     let mut out = String::with_capacity(text.len());
     let mut count = 0usize;
     let mut pos = 0usize; // 已确认写出的原文边界
@@ -1057,7 +1184,7 @@ pub fn replace_all_word(
         // [`next_match_in`] 两条扫描路都只从字符边界起命中 ⇒ hit 与 end 恒为字符边界
         let before_ok = hit == 0 || !text[..hit].chars().next_back().is_some_and(is_word_char);
         let after_ok = !text[end..].chars().next().is_some_and(is_word_char);
-        if crosses_line || (before_ok && after_ok) {
+        if before_ok && after_ok {
             out.push_str(&text[pos..hit]);
             out.push_str(replacement);
             pos = end;
@@ -1097,20 +1224,32 @@ pub fn replace_all_document(
         return (whole, 0);
     }
     let eol = doc.line_ending();
-    let query = eol.normalize(query);
     let replacement = eol.normalize(replacement);
-    let lq = LiteralQuery::new(&query, case_sensitive);
+    let q: Vec<char> = query.chars().collect();
+    let cap_hint = if replacement.len() >= query.len() {
+        doc.text_len_bytes()
+    } else {
+        0
+    };
+    if query_has_exotic_line_break(&q) {
+        return (doc.to_text(), 0);
+    }
+    if query_is_multiline(q.iter().copied()) {
+        // 含换行的查询：用与 `find_all` 同源的 token 窗口找出原文跨度，
+        // 再替换**原文字节**。旧实现先把查询归一成文档主导行尾再按字节扫，
+        // 于是查询里的换行能命中文本中的 U+2028/000B 等异体行界（显示侧 token
+        // 相等）却在替换侧按字节不等而报 0 处；统一走同一份 token 判据。
+        let text = doc.to_text();
+        let spans = multiline_match_spans(&text, &q, case_sensitive);
+        return replace_spans(&text, &spans, &replacement, cap_hint);
+    }
+    let lq = LiteralQuery::new(query, case_sensitive);
     // 输出容量提示（O-15b）：原状 `String::new()` 从 0 翻倍长到全文大小，
     // 50MB 即 20+ 次 realloc、等量 memcpy，峰值还多一倍。
     // ⚠️ 只在**替换不短于查询**时预容量——那时输出长度 ≥ 输入长度，按文档
     // 字节数预置恰好是下界；替换更短（尤其整篇删空）时输出可能远小于输入，
     // 照抄全文预容量会凭空多占一个全文大小的缓冲，比翻倍增长更糟 → 交给
     // String 自身的增长策略。`with_capacity(0)` 不分配，等价于 new()。
-    let cap_hint = if replacement.len() >= query.len() {
-        doc.text_len_bytes()
-    } else {
-        0
-    };
     let mut out = String::with_capacity(cap_hint);
     // 跨块残段：块边界可能落在任意位置，末尾不足一个查询长度的尾巴
     // 先攒着，与下一块拼接后再扫（复用分配，峰值 ≈ 存储块 + 查询长度）
@@ -2943,9 +3082,10 @@ mod tests {
             "needleatstartneedleatend",
         ];
         for text in fixtures {
-            for query in [
-                "a", "aa", "ab", "中", "中文", "🚀", "\r", "\r\n", "needle", "zz",
-            ] {
+            // 含 `\r`/`\n` 的查询自 P257 起按换行单元跨行匹配（可命中 CRLF/异体
+            // 行界），不再是下面这份逐字符原始字节参照能描述的语义；多行档的
+            // 同源对拍见 `replace_all_follows_find_all_across_every_eol_form`。
+            for query in ["a", "aa", "ab", "中", "中文", "🚀", "needle", "zz"] {
                 for replacement in ["", "X", "XY长", "ab"] {
                     for cs in [true, false] {
                         assert_eq!(
@@ -2957,6 +3097,112 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// 字面替换的命中必须是查找命中表的**非重叠贪心子集**：查询里的换行
+    /// 单元可命中 CRLF/孤立 CR/异体行界；原文里没被替换的行界逐字节保留。
+    #[test]
+    fn replace_all_follows_find_all_across_every_eol_form() {
+        let line_breaks = [
+            "\n", "\r", "\r\n", "\u{000B}", "\u{000C}", "\u{0085}", "\u{2028}", "\u{2029}",
+        ];
+        for sep in line_breaks {
+            let text = format!("left{sep}right");
+            for query in ["\n", "\r", "\r\n"] {
+                let hits = find_all(&text, query, true);
+                assert_eq!(hits.len(), 1, "查找先命中：sep={sep:?} query={query:?}");
+                let (out, n) = replace_all(&text, query, "X", true);
+                assert_eq!(
+                    n, 1,
+                    "替换数必须等于查找命中数：sep={sep:?} query={query:?}"
+                );
+                assert_eq!(
+                    out, "leftXright",
+                    "只换命中的换行单元，不动两侧：sep={sep:?}"
+                );
+            }
+        }
+
+        // 不重叠贪心：查询 `a\nb` 在 `a\nb\na\nb` 有两处，替换后得到 `X\nX`。
+        let text = "a\nb\na\nb";
+        let hits = find_all(text, "a\nb", true);
+        assert_eq!(hits.len(), 2);
+        assert_eq!(replace_all(text, "a\nb", "X", true), ("X\nX".to_owned(), 2));
+    }
+
+    /// 反方向：查询自身含异体行界时，显示侧结构性 0 命中；替换（普通/整词/文档）
+    /// 也必须一个字节都不改，不得让原始字节窗口替用户改掉文档。
+    #[test]
+    fn exotic_break_in_query_never_replaces_when_find_is_empty() {
+        for sep in ["\u{000B}", "\u{000C}", "\u{0085}", "\u{2028}", "\u{2029}"] {
+            for wrap in [("", ""), ("(", ")")] {
+                let text = format!("{}a{sep}b{}", wrap.0, wrap.1);
+                let query = format!("a{sep}b");
+                let doc = Document::from_str(&text);
+                assert!(
+                    find_all(&text, &query, true).is_empty(),
+                    "夹具：查询含异体行界在显示侧应 0 命中：sep={sep:?}"
+                );
+                assert_eq!(replace_all(&text, &query, "X", true), (text.clone(), 0));
+                assert_eq!(
+                    replace_all_word(&text, &query, "X", true),
+                    (text.clone(), 0)
+                );
+                assert_eq!(
+                    replace_all_document(&doc, &query, "X", true),
+                    (text.clone(), 0)
+                );
+            }
+        }
+    }
+
+    /// 文档路径对拍：跨异体行界的查询能被 `replace_all_document` 真正换掉，
+    /// 未命中的异体行界保留原字节；整词档沿用相同 token 口径。
+    #[test]
+    fn document_replace_handles_exotic_breaks_like_find_all() {
+        let text = "a\u{2028}X\u{2029}Y\u{000B}Z";
+        let query = "X\nY";
+        let doc = Document::from_str(text);
+        assert_eq!(
+            find_all_document(&doc, query, true).len(),
+            1,
+            "夹具：显示侧应命中"
+        );
+        assert_eq!(
+            replace_all_document(&doc, query, "Q\nR", true),
+            ("a\u{2028}Q\nR\u{000B}Z".to_owned(), 1),
+            "只替换命中的 X+PS+Y，前后其他异体行界保持原字节"
+        );
+        assert_eq!(
+            replace_all_word(text, query, "Q", true),
+            ("a\u{2028}Q\u{000B}Z".to_owned(), 1),
+            "整词档跨行命中同样保留并替换"
+        );
+    }
+
+    /// 「替换当前」的整段核验：选区含真实异体行界、查询用 `\n` 书写时，
+    /// 查找可命中；核验必须复用 token 口径认定它确实是整段命中。
+    #[test]
+    fn literal_matches_whole_text_accepts_token_equal_exotic_separator() {
+        for sep in ["\u{000B}", "\u{2028}", "\u{2029}", "\r\n", "\n"] {
+            let selected = format!("left{sep}right");
+            assert!(
+                literal_matches_whole_text(&selected, "left\nright", true),
+                "真实选区 {sep:?} 应由换行查询整段匹配"
+            );
+            assert!(literal_matches_whole_text(&selected, "LEFT\nRIGHT", false));
+        }
+        assert!(!literal_matches_whole_text(
+            "left\nright",
+            "left\nright ",
+            true
+        ));
+        assert!(!literal_matches_whole_text("left\nright", "left", true));
+        assert!(!literal_matches_whole_text(
+            "a\u{2028}b",
+            "a\u{2028}b",
+            true
+        ));
     }
 
     #[test]

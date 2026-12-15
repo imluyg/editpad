@@ -144,14 +144,14 @@ impl Editpad {
         let effective_replacement = unescape_query(&self.replace_query);
         let hit_selected = {
             let editor = self.cur_handle.borrow();
-            let eol = editor.doc.line_ending();
             editor.selected_text().is_some_and(|selected| {
-                // P26：两侧行尾归一后再比（复用 P9 口径）——CRLF 文档上
-                // 跨行命中的选区文本含 \r\n，而查询是 \n；不归一会让
-                // 「替换当前」永远判不等、退化为「跳下一个」
-                strings_equal(
-                    &eol.normalize(&selected),
-                    &eol.normalize(&effective_query),
+                // 不能只看「按主导行尾归一后的字符串是否相等」：查询里的 `\n`
+                // 能命中选区里实际的 U+2028 / VT 等异体行界，归一后仍不相等，
+                // 旧判据会把真实命中当成未选中而跳过。直接复用查找内核的 token
+                // 口径核验整段选区，与面板是否高亮完全同源。
+                editpad_core::literal_matches_whole_text(
+                    &selected,
+                    &effective_query,
                     self.case_sensitive,
                 )
             })
