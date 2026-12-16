@@ -28,6 +28,8 @@
 /// 「一个制表符，否则至多 4 个空格」剥，兜底取 4 才不至于让加/退两边各说各话。
 pub const FALLBACK_INDENT_COLS: usize = 4;
 
+use crate::settings::TabBehavior;
+
 /// 一档的长度。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IndentUnit {
@@ -413,6 +415,57 @@ where
         return IndentUnit::Tab;
     }
     dominant_indent(doc_lines).unwrap_or(IndentUnit::Spaces(FALLBACK_INDENT_COLS))
+}
+
+// ---------- M2/I1：显式接收宽度/形态的缩进纯函数 ----------
+//
+// 下面的接口只有一个目的：把「宽度」「形态」从常数与隐含推断里抽出来，
+// 由调用方显式传入。I1 仅提供接口与真值表，不把这些参数接到编辑/渲染；
+// 既有调用点仍传历史上的 4 列 / 自动档，因此默认输出逐字节不变。
+
+/// 制表位列推进：从显示列 `col` 跳到下一个宽度为 `tab_width` 的制表位，
+/// 返回**推进的列数**（1..=width）。宽度 0 视作非法输入，安全退到 1 列。
+pub fn tab_stop_advance(col: usize, tab_width: usize) -> usize {
+    let width = tab_width.max(1);
+    width - (col % width)
+}
+
+/// 制表位列推进后的绝对显示列（`col + tab_stop_advance`）。
+pub fn tab_stop_after(col: usize, tab_width: usize) -> usize {
+    col + tab_stop_advance(col, tab_width)
+}
+
+/// 手动按 Tab（无选区）要写入的缩进单位：
+/// 自动档与显式制表符档都是真实 `\t`（与现状逐字节相同）；
+/// 显式空格档写入 `tab_width` 个空格。
+pub fn manual_indent_unit(tab_behavior: TabBehavior, tab_width: usize) -> IndentUnit {
+    match tab_behavior {
+        TabBehavior::Auto | TabBehavior::Tabs => IndentUnit::Tab,
+        TabBehavior::Spaces => IndentUnit::spaces(tab_width),
+    }
+}
+
+/// 带全局缩进设置的档位解析：
+/// - 自动：完整沿用 [`indent_unit_for`]（当前行风格 → 文档主导步长 → 兜底 4）；
+/// - 制表符：固定一个 `\t`；
+/// - 空格：固定 `tab_width` 个空格（显式设置压过文档推断）。
+///
+/// 只做纯解析；I1 不改任何调用它的编辑路径。
+pub fn indent_unit_with<I, S>(
+    current_indent: &str,
+    doc_lines: I,
+    tab_behavior: TabBehavior,
+    tab_width: usize,
+) -> IndentUnit
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    match tab_behavior {
+        TabBehavior::Auto => indent_unit_for(current_indent, doc_lines),
+        TabBehavior::Tabs => IndentUnit::Tab,
+        TabBehavior::Spaces => IndentUnit::spaces(tab_width),
+    }
 }
 
 #[cfg(test)]

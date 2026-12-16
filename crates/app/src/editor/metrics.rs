@@ -64,8 +64,17 @@ pub(crate) fn is_wide(c: char) -> bool {
 /// 字符 `c` 位于显示列 `col` 时占据的宽度（列数）。
 /// Tab 推进到下一个 [`TAB_STOP_COLS`] 制表位，至少占 1 列。
 pub(crate) fn char_cols(c: char, col: usize) -> f32 {
+    char_cols_with_width(c, col, TAB_STOP_COLS)
+}
+
+/// M2/I1：显式给定制表位宽度的字符宽度纯函数。
+///
+/// 非 Tab 字符仍按既有等宽假设（CJK/全角 2 列、其余 1 列），与宽度无关；
+/// Tab 的列推进统一走 core 的 [`editpad_core::indent::tab_stop_advance`]。
+/// [`char_cols`] 只是传 `TAB_STOP_COLS` 的旧入口，默认结果不变。
+pub(crate) fn char_cols_with_width(c: char, col: usize, tab_width: usize) -> f32 {
     match c {
-        '\t' => (TAB_STOP_COLS - (col % TAB_STOP_COLS)).max(1) as f32,
+        '\t' => editpad_core::indent::tab_stop_advance(col, tab_width) as f32,
         _ => {
             if is_wide(c) {
                 2.0

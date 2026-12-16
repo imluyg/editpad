@@ -578,7 +578,7 @@ impl EditorCore {
         let mut deltas: Vec<isize> = Vec::with_capacity(bodies.len());
         for body in &bodies {
             if outdent {
-                let stripped = strip_one_indent_unit(body, step);
+                let stripped = strip_one_indent_unit(body, step.unwrap_or(TAB_STOP_COLS));
                 // ⚠️ `deltas` 被下面的 `shifted` 当**字符列**增量消费，这里算的却是
                 // **字节**差。两者相等的前提＝[`strip_one_indent_unit`] 只会吃掉 ASCII
                 // 的 `\t` 与空格（一个字节＝一列）——该集合一旦放宽（例如把全角空格
@@ -921,9 +921,9 @@ impl EditorCore {
             .iter()
             .map(|s| {
                 let t = match kind {
-                    TabSpaceKind::LeadingTabsToSpaces => expand_tabs_in(s, true),
-                    TabSpaceKind::AllTabsToSpaces => expand_tabs_in(s, false),
-                    TabSpaceKind::LeadingSpacesToTabs => entab_leading_ws(s),
+                    TabSpaceKind::LeadingTabsToSpaces => expand_tabs_in(s, true, TAB_STOP_COLS),
+                    TabSpaceKind::AllTabsToSpaces => expand_tabs_in(s, false, TAB_STOP_COLS),
+                    TabSpaceKind::LeadingSpacesToTabs => entab_leading_ws(s, TAB_STOP_COLS),
                 };
                 // 长度可能碰巧相等（列 3 处的 1 个 Tab ↔ 1 空格），必须按值比对
                 changed |= t != *s;
@@ -1924,10 +1924,13 @@ impl EditorCore {
 }
 
 /// P121：反缩进时剥掉一层行首缩进——优先剥一个 `\t`，否则至多剥
-/// `step` 个行首空格（`None`＝[`TAB_STOP_COLS`]，多年的默认口径；不足一格的零星空格
-/// 一并收掉）。行首非空白开头时原样返回。行首若为空白必然是 ASCII（ropey 口径
-/// `\r`/`\n` 是换行单元，不会出现在行体内），字节切片安全。
-fn strip_one_indent_unit(body: &str, step: Option<usize>) -> String {
+/// `tab_width` 个行首空格（不足一格的零星空格一并收掉）。行首非空白开头时
+/// 原样返回。行首若为空白必然是 ASCII（ropey 口径 `\r`/`\n` 是换行单元，
+/// 不会出现在行体内），字节切片安全。
+///
+/// M2/I1：宽度由调用方显式传入；现有唯一调用点传 `step.unwrap_or(TAB_STOP_COLS)`，
+/// 与改前 `Option` 的内部判据逐格相同。
+pub(crate) fn strip_one_indent_unit(body: &str, tab_width: usize) -> String {
     if let Some(rest) = body.strip_prefix('\t') {
         return rest.to_owned();
     }
@@ -1935,7 +1938,7 @@ fn strip_one_indent_unit(body: &str, step: Option<usize>) -> String {
     if spaces == 0 {
         return body.to_owned();
     }
-    body[spaces.min(step.unwrap_or(TAB_STOP_COLS))..].to_owned()
+    body[spaces.min(tab_width)..].to_owned()
 }
 
 /// P124：抽行内第一个带符号十进制整数（跳过前置的非数字字符；

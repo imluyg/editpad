@@ -44,6 +44,9 @@ mod wrap;
 
 pub use core::*;
 pub use view::*;
+// M2/I1：反缩进纯函数改为显式宽度后，供 crate 内护栏直接做真值表（仅测试用）。
+#[cfg(test)]
+pub(crate) use block::strip_one_indent_unit;
 // B10 Phase 2：同步编辑操作种类（update.rs apply_edit 分流消费）；
 // B10 二期：鼠标落点粒度（view 的 Alt 分支消费）
 pub(crate) use cursors::{ExtraTap, MultiEditKind};

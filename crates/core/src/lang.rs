@@ -130,6 +130,10 @@ pub const ROW_SHOW_WHITESPACE: &str = "show_whitespace";
 pub const ROW_SHOW_LINE_ENDINGS: &str = "show_line_endings";
 pub const ROW_WORD_WRAP: &str = "word_wrap";
 pub const ROW_INDENT_GUIDES: &str = "indent_guides";
+/// M2/I1：制表符宽度档（自动或显式 1–16 列）。
+pub const ROW_TAB_WIDTH: &str = "tab_width";
+/// M2/I1：Tab 行为（自动 / 制表符 / 空格）。
+pub const ROW_TAB_BEHAVIOR: &str = "tab_behavior";
 pub const ROW_EDGE_COLUMN: &str = "edge_column";
 /// P322：粘贴缩进对齐开关（行键与设置字段同名，控件匹配按它判等）
 pub const ROW_PASTE_ALIGN_INDENT: &str = "paste_align_indent";
@@ -283,6 +287,15 @@ key_table! {
                             the horizontal scrollbar is hidden while wrapping." },
     { RowIndentGuides => "缩进参考线", "Indent Guides" },
     { RowIndentGuidesDesc => "在行首缩进的每个制表位层级画淡竖线，辅助对齐嵌套层级。", "Draw a faint vertical line at every indent level for easier alignment." },
+    { RowTabWidth => "制表符宽度", "Tab Width" },
+    { RowTabWidthDesc => "自动（默认）沿用现有的 4 列制表位；也可显式设为 1–16 列。宽度供显示与缩进共用，修改只保存偏好，不改写文档内容。", "Auto (the default) keeps today's 4-column tab stops; an explicit setting can be 1–16 columns. Display and indentation share the width; changing it only saves a preference and never edits the document." },
+    { RowTabBehavior => "Tab 行为", "Tab Behavior" },
+    { RowTabBehaviorDesc => "自动（默认）保持现有行为；「制表符」或「空格」指定新写入的缩进形态，空格数取上面的制表符宽度。只影响之后写入的缩进，不改已有空白。", "Auto (the default) keeps the current behavior; Tabs or Spaces chooses the form of newly written indentation, with Spaces using the Tab width above. It affects new indentation only and leaves existing whitespace alone." },
+    { TabBehaviorAuto => "自动", "Auto" },
+    { TabBehaviorTabs => "制表符", "Tabs" },
+    { TabBehaviorSpaces => "空格", "Spaces" },
+    { HkCycleTabWidth => "切换制表符宽度（自动 / 2 / 4 / 8）", "Cycle Tab Width (Auto / 2 / 4 / 8)" },
+    { HkCycleTabBehavior => "切换 Tab 行为（自动 / 制表符 / 空格）", "Cycle Tab Behavior (Auto / Tabs / Spaces)" },
     { RowEdgeColumn => "右缘标尺列", "Right Edge Column" },
     { RowEdgeColumnDesc => "在指定显示列处画一条纵向辅助线（如 80 列限宽提醒）；0 = 关闭。", "Draw a vertical guide at a given display column (e.g. an 80-column reminder); 0 = off." },
     // P322（功能队列①）：粘贴缩进对齐。文案把「默认关」与「改的是粘贴内容」两点写明白
@@ -1452,6 +1465,8 @@ mod tests {
             ROW_SHOW_LINE_ENDINGS,
             ROW_WORD_WRAP,
             ROW_INDENT_GUIDES,
+            ROW_TAB_WIDTH,
+            ROW_TAB_BEHAVIOR,
             ROW_EDGE_COLUMN,
             ROW_PASTE_ALIGN_INDENT,
             ROW_AUTO_PAIR,

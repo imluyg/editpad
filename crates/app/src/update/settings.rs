@@ -117,6 +117,29 @@ impl Editpad {
                 self.persist_settings();
                 Task::none()
             }
+            // M2/I1：缩进偏好——只改配置并落盘；I1 不改文档、撤销栈或渲染。
+            Message::SettingsTabWidthDelta(delta) => {
+                use editpad_core::settings::{MAX_TAB_WIDTH, TAB_WIDTH_AUTO};
+                let next = (self.settings.tab_width as i32 + delta)
+                    .clamp(TAB_WIDTH_AUTO as i32, MAX_TAB_WIDTH as i32)
+                    as u8;
+                self.settings.tab_width = next;
+                self.persist_settings();
+                Task::none()
+            }
+            Message::SettingsTabBehaviorCycled => {
+                self.settings.tab_behavior = self.settings.tab_behavior.next();
+                self.persist_settings();
+                Task::none()
+            }
+            // P316 同款包装：命令只做「取下一档」再交回既有设置臂，
+            // 落盘与范围规则只有一处实现。
+            Message::CycleTabWidth => {
+                let next = editpad_core::settings::next_common_tab_width(self.settings.tab_width);
+                let delta = next as i32 - self.settings.tab_width as i32;
+                self.update(Message::SettingsTabWidthDelta(delta))
+            }
+            Message::CycleTabBehavior => self.update(Message::SettingsTabBehaviorCycled),
             Message::HotkeyCaptureStarted(id) => {
                 self.hotkey_capture = Some(id);
                 let lang = self.lang();

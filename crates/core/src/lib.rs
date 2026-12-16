@@ -47,7 +47,8 @@ pub use highlight::{
     syntax_override_lookup, syntax_override_write_key, LazyHighlighter, StyledRun,
 };
 pub use indent::{
-    dominant_indent, enter_action, enter_plan, indent_unit_for, strip_one_indent, EnterAction,
+    dominant_indent, enter_action, enter_plan, indent_unit_for, indent_unit_with,
+    manual_indent_unit, strip_one_indent, tab_stop_advance, tab_stop_after, EnterAction,
     EnterFacts, EnterPlan, EnterProbe, IndentUnit, FALLBACK_INDENT_COLS, INDENT_SAMPLE_LINES,
     MAX_INDENT_STEP,
 };

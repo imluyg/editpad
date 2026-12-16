@@ -788,6 +788,10 @@ impl Editpad {
             | Message::SettingsSmartIndentToggled(..)
             | Message::SettingsChangeStripToggled(..)
             | Message::SettingsEdgeColumnDelta(..)
+            | Message::SettingsTabWidthDelta(..)
+            | Message::SettingsTabBehaviorCycled
+            | Message::CycleTabWidth
+            | Message::CycleTabBehavior
             | Message::HotkeyCaptureStarted(..)
             | Message::HotkeyCaptureKey(..)
             | Message::HotkeyCaptureCancel

@@ -1167,42 +1167,85 @@ fn bookmark_gutter_reserves_strip_without_moving_line_numbers() {
 #[test]
 fn tab_space_pure_helpers_match_render_tab_stops() {
     // detab：与渲染同源（TAB_STOP_COLS=4、宽字符计 2 显示列）
-    assert_eq!(expand_tabs_in("\t\tX", true), "        X");
+    assert_eq!(expand_tabs_in("\t\tX", true, TAB_STOP_COLS), "        X");
     assert_eq!(
-        expand_tabs_in(" \tX", true),
+        expand_tabs_in(" \tX", true, TAB_STOP_COLS),
         "    X",
         "悬置空格后的 Tab 补齐到下一制表位"
     );
-    assert_eq!(expand_tabs_in("a\tb", true), "a\tb", "行首模式不碰行中 Tab");
     assert_eq!(
-        expand_tabs_in("a\tb", false),
+        expand_tabs_in("a\tb", true, TAB_STOP_COLS),
+        "a\tb",
+        "行首模式不碰行中 Tab"
+    );
+    assert_eq!(
+        expand_tabs_in("a\tb", false, TAB_STOP_COLS),
         "a   b",
         "全部模式按显示列展开"
     );
     assert_eq!(
-        expand_tabs_in("中\tX", false),
+        expand_tabs_in("中\tX", false, TAB_STOP_COLS),
         "中  X",
         "宽字符占 2 列，Tab 只需补 2 格到列 4"
     );
     // entab：只有「恰好到制表位且攒够 ≥2 格」才收拢成 Tab
-    assert_eq!(entab_leading_ws("    X"), "\tX");
-    assert_eq!(entab_leading_ws("   X"), "   X", "不足一档保持原样（幂等）");
+    assert_eq!(entab_leading_ws("    X", TAB_STOP_COLS), "\tX");
     assert_eq!(
-        entab_leading_ws("      X"),
+        entab_leading_ws("   X", TAB_STOP_COLS),
+        "   X",
+        "不足一档保持原样（幂等）"
+    );
+    assert_eq!(
+        entab_leading_ws("      X", TAB_STOP_COLS),
         "\t  X",
         "收一档、余两格悬置保留"
     );
     assert_eq!(
-        entab_leading_ws(" \t X"),
+        entab_leading_ws(" \t X", TAB_STOP_COLS),
         " \t X",
         "既有 Tab 前后的零星空格不收拢（不破坏既有对齐）"
     );
     assert_eq!(
-        entab_leading_ws("\u{3000}X"),
+        entab_leading_ws("\u{3000}X", TAB_STOP_COLS),
         "\u{3000}X",
         "全角空格等其他空白不参与收拢"
     );
-    assert_eq!(entab_leading_ws("  "), "  ", "整行短空白原样");
+    assert_eq!(
+        entab_leading_ws("  ", TAB_STOP_COLS),
+        "  ",
+        "整行短空白原样"
+    );
+}
+
+#[test]
+fn i1_strip_one_indent_unit_takes_an_explicit_width() {
+    for width in [1usize, 2, 3, 4, 8] {
+        assert_eq!(
+            crate::editor::strip_one_indent_unit("\tx", width),
+            "x",
+            "既有制表符仍按一档去除：宽度 {width}"
+        );
+        assert_eq!(
+            crate::editor::strip_one_indent_unit(&format!("{}x", " ".repeat(width)), width),
+            "x",
+            "恰好一档空格：宽度 {width}"
+        );
+        assert_eq!(
+            crate::editor::strip_one_indent_unit(&format!("{}x", " ".repeat(width + 2)), width,),
+            "  x",
+            "只有一档宽度被去掉、余下空格保留：宽度 {width}"
+        );
+        assert_eq!(
+            crate::editor::strip_one_indent_unit("x", width),
+            "x",
+            "无空白不动"
+        );
+        assert_eq!(
+            crate::editor::strip_one_indent_unit("\u{3000}x", width),
+            "\u{3000}x",
+            "全角空格不是缩进档，任何宽度都不剥"
+        );
+    }
 }
 
 #[test]

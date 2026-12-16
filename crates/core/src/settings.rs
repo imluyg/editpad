@@ -61,6 +61,116 @@ pub const MIN_FONT_SIZE: f32 = 10.0;
 pub const MAX_FONT_SIZE: f32 = 48.0;
 const DEFAULT_FONT_SIZE: f32 = 16.0;
 
+// ---------- M2/I1：可配置缩进（全局设置；逐页覆盖留给 I3） ----------
+
+/// 制表符宽度的「自动」档：只用于显示，实际列数等于 [`DEFAULT_TAB_WIDTH`]。
+pub const TAB_WIDTH_AUTO: u8 = 0;
+/// 自动档的显示宽度，也是引入配置前的历史制表位宽度（4 列）。
+pub const DEFAULT_TAB_WIDTH: u8 = 4;
+/// 显式制表符宽度上限（UI 步进与手改配置共用同一范围）。
+pub const MIN_TAB_WIDTH: u8 = 1;
+pub const MAX_TAB_WIDTH: u8 = 16;
+
+/// Tab 行为（形态）：自动保持历史行为；制表符/空格显式决定新写入的缩进形态。
+///
+/// 持久化短码与旧配置兼容走 [`Self::code`] / [`Self::from_code`]：缺字段由
+/// `Settings::default` 给出 `Auto`；未知短码回落到 `Auto` 而不阻断配置读取。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum TabBehavior {
+    /// 默认：手动 Tab 插真实制表符，智能缩进沿用既有文档风格推断。
+    #[default]
+    Auto,
+    /// 显式按制表符缩进。
+    Tabs,
+    /// 显式按空格缩进（宽度取生效的制表符宽度）。
+    Spaces,
+}
+
+impl TabBehavior {
+    /// 全部取值（顺序 = 设置按钮循环顺序）。
+    pub const ALL: [TabBehavior; 3] = [Self::Auto, Self::Tabs, Self::Spaces];
+
+    /// 持久化短码（也是循环切换的次序来源）。
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Tabs => "tabs",
+            Self::Spaces => "spaces",
+        }
+    }
+
+    /// 宽松读取短码；未知/空白回落到 [`TabBehavior::Auto`]。
+    pub fn from_code(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "tabs" | "tab" => Self::Tabs,
+            "spaces" | "space" => Self::Spaces,
+            _ => Self::Auto,
+        }
+    }
+
+    /// 循环下一档：自动 → 制表符 → 空格 → 自动。
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Auto => Self::Tabs,
+            Self::Tabs => Self::Spaces,
+            Self::Spaces => Self::Auto,
+        }
+    }
+}
+
+impl Serialize for TabBehavior {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.code())
+    }
+}
+
+impl<'de> Deserialize<'de> for TabBehavior {
+    /// 与界面语言同一宽松口径：手改坏的形态串只让本字段回自动，不连坐整份配置。
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        Ok(Self::from_code(&raw))
+    }
+}
+
+/// 制表符宽度归一：0 保留为自动；1..=16 原值；超过上限钳到 16。
+pub fn normalize_tab_width(value: u8) -> u8 {
+    if value == TAB_WIDTH_AUTO {
+        TAB_WIDTH_AUTO
+    } else {
+        value.clamp(MIN_TAB_WIDTH, MAX_TAB_WIDTH)
+    }
+}
+
+/// 实际使用的列数：自动档落 4 列；显式值按归一后的 1..=16。
+pub const fn resolved_tab_width(tab_width: u8) -> usize {
+    if tab_width == TAB_WIDTH_AUTO {
+        DEFAULT_TAB_WIDTH as usize
+    } else if tab_width > MAX_TAB_WIDTH {
+        MAX_TAB_WIDTH as usize
+    } else {
+        tab_width as usize
+    }
+}
+
+/// 命令面板/热键的常用档循环：自动 → 2 → 4 → 8 → 自动。
+///
+/// 手改或设置步进得到的其它显式值不在这四档里，下一次循环回到自动档；
+/// 设置步进器仍可逐列调整 1..=16，不会被迫经过这个循环。
+pub const fn next_common_tab_width(current: u8) -> u8 {
+    match current {
+        TAB_WIDTH_AUTO => 2,
+        2 => 4,
+        4 => 8,
+        _ => TAB_WIDTH_AUTO,
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 // P352：缺字段取什么值，只有这一个来源＝下面那份手写 `Default`。
 // 旧形状是每个字段各写一句 `#[serde(default = "…")]`——同一件事写两份，
@@ -130,6 +240,12 @@ pub struct Settings {
     /// P132（路线图 C4）：缩进参考线——行首缩进制表位倍数处的淡竖线。
     /// 默认开（主流编辑器同款初始态）。
     pub indent_guides: bool,
+    /// M2/I1：制表符宽度档。0 = 自动（显示 4 列，默认，保持现状）；
+    /// 1..=16 = 显式列数。加载时越界正值钳到 16，缺失字段走 [`Self::default`]。
+    /// I1 只落配置与纯函数接口，显示与编辑接线留 I2/I3。
+    pub tab_width: u8,
+    /// M2/I1：Tab 行为（自动 / 制表符 / 空格）。默认自动，保持现有行为。
+    pub tab_behavior: TabBehavior,
     /// P132（路线图 C5）：右缘标尺列——固定显示列处的纵向辅助线。
     /// 0 = 关闭（默认）。加载归一钳到 [`MAX_EDGE_COLUMN`]。
     pub edge_column: u32,
@@ -257,6 +373,9 @@ impl Default for Settings {
             word_wrap: false,
             // P132：参考线默认开（主流同款），右缘标尺默认关（0）
             indent_guides: true,
+            // M2/I1：默认「自动 / 自动」＝保持现有显示与编辑行为
+            tab_width: TAB_WIDTH_AUTO,
+            tab_behavior: TabBehavior::Auto,
             edge_column: 0,
             // P322：粘贴缩进对齐默认关（关着＝与引入前逐字节相同）
             paste_align_indent: false,
@@ -675,6 +794,9 @@ impl Settings {
             .clamp(MIN_AUTOSAVE_DELAY_SECS, MAX_AUTOSAVE_DELAY_SECS);
         // P132：右缘标尺列钳到合法区间（0 = 关闭）
         self.edge_column = self.edge_column.min(MAX_EDGE_COLUMN);
+        // M2/I1：制表符宽度归一（0=自动；1..=16；越界正值钳到 16）。
+        // Tab 形态的未知短码已在反序列化时回落自动，不需要第二处归一。
+        self.tab_width = normalize_tab_width(self.tab_width);
         // P29：关窗模式只认两个规范值，手改/旧文件非法值归一为快照直退
         if self.exit_mode != EXIT_MODE_SNAPSHOT && self.exit_mode != EXIT_MODE_ASK {
             self.exit_mode = EXIT_MODE_SNAPSHOT.to_string();
@@ -740,6 +862,11 @@ impl Settings {
     /// 当前是否为深色主题（仅规范值 `"dark"` 视为深色）。
     pub fn is_dark(&self) -> bool {
         self.theme == THEME_DARK
+    }
+
+    /// M2/I1：生效制表符宽度（列）；自动档按历史值显示 4 列。
+    pub fn effective_tab_width(&self) -> usize {
+        resolved_tab_width(self.tab_width)
     }
 
     /// 切换主题，写回的总是规范字符串 `"light"` / `"dark"`。

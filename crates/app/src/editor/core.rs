@@ -15,10 +15,13 @@ pub(crate) use editpad_core::{
 
 pub(crate) use super::change_strip::ChangeMemo;
 pub(crate) use super::metrics::{
-    char_cols, display_cols_chars, measure_insertion, patch_row_layout, prefix_width,
-    shape_row_xs_covering, validate_measured_char_width, visible_window_of_xs, H_CLIP_MARGIN_CHARS,
-    RECOMPUTE_MAX_COLS_COOLDOWN, TAB_STOP_COLS, WRAP_RECONCILE_STEP,
+    char_cols, char_cols_with_width, display_cols_chars, measure_insertion, patch_row_layout,
+    prefix_width, shape_row_xs_covering, validate_measured_char_width, visible_window_of_xs,
+    H_CLIP_MARGIN_CHARS, RECOMPUTE_MAX_COLS_COOLDOWN, WRAP_RECONCILE_STEP,
 };
+// 常数本身只由渲染/编辑实现与测试引用；不让非测试构建留下未使用导入。
+#[cfg(test)]
+pub(crate) use super::metrics::TAB_STOP_COLS;
 pub(crate) use super::scrollbars::VERTICAL_SCROLLBAR_RESERVE;
 pub(crate) use super::wrap::{segment_index, WrapCache};
 pub(crate) use super::{FONT_SIZE_DEFAULT, GUTTER_FONT_SCALE, GUTTER_NUM_SLACK};
@@ -1930,23 +1933,27 @@ impl EditorHandle {
 
 /// Tab → 空格展开。`leading_only=true` 只展开首个非空白字符之前的部分；
 /// 其余字符（含宽字符）按真实显示宽度推进制表位列。
-pub(crate) fn expand_tabs_in(s: &str, leading_only: bool) -> String {
+///
+/// M2/I1：`tab_width` 显式传入制表位宽度；I1 的调用点仍一律传
+/// `TAB_STOP_COLS`（4），所以现有转换结果逐字节不变。
+pub(crate) fn expand_tabs_in(s: &str, leading_only: bool, tab_width: usize) -> String {
     let mut out = String::with_capacity(s.len() + 8);
     let mut col: usize = 0;
     let mut in_leading = true;
+    let tab_width = tab_width.max(1);
     for c in s.chars() {
         if leading_only && in_leading && !c.is_whitespace() {
             in_leading = false; // 首个非空白之后不再展开
         }
         if c == '\t' && (in_leading || !leading_only) {
-            let adv = char_cols(c, col) as usize; // 1..=TAB_STOP_COLS，至少 1 列
+            let adv = char_cols_with_width(c, col, tab_width) as usize; // 1..=tab_width
             for _ in 0..adv {
                 out.push(' ');
             }
             col += adv;
         } else {
             out.push(c);
-            col += char_cols(c, col) as usize;
+            col += char_cols_with_width(c, col, tab_width) as usize;
         }
     }
     out
@@ -1955,11 +1962,16 @@ pub(crate) fn expand_tabs_in(s: &str, leading_only: bool) -> String {
 /// 行首空白段中的空格收拢为制表符（detab/entab）：只有当累积空格恰好
 /// 到达制表位且 ≥2 个时才换成 Tab；既有 Tab 原样保留（其前悬置的零星
 /// 空格不收拢，避免改变既有对齐）；首个非空白之后的空格一律不动。
-pub(crate) fn entab_leading_ws(s: &str) -> String {
+///
+/// M2/I1：`tab_width` 显式传入制表位宽度；现有调用点仍传 `TAB_STOP_COLS`。
+/// 是否收拢还核验「从 run 段起点打一个 Tab 恰好到当前列」：宽度 1 时
+/// 一个 Tab 只占 1 列，绝不能拿它吞掉 2 个空格（那会改变对齐）。
+pub(crate) fn entab_leading_ws(s: &str, tab_width: usize) -> String {
     let mut out = String::with_capacity(s.len());
     let mut col: usize = 0;
     let mut run: usize = 0; // 自上次输出以来悬置的空格数
     let mut in_leading = true;
+    let tab_width = tab_width.max(1);
     for c in s.chars() {
         if !in_leading {
             out.push(c);
@@ -1971,7 +1983,10 @@ pub(crate) fn entab_leading_ws(s: &str) -> String {
                 col += 1;
                 // 恰到制表位且攒够 2 个才值得换（1 空格 ↔ 1 Tab 不划算，
                 // 也保证幂等：输出里不会再出现可收拢段）
-                if run >= 2 && col.is_multiple_of(TAB_STOP_COLS) {
+                if run >= 2
+                    && col.is_multiple_of(tab_width)
+                    && editpad_core::indent::tab_stop_after(col - run, tab_width) == col
+                {
                     out.push('\t');
                     run = 0;
                 }
@@ -1984,7 +1999,7 @@ pub(crate) fn entab_leading_ws(s: &str) -> String {
                 out.push('\t');
                 // 与 char_cols 的 Tab 推进同式：跳到下一制表位（整倍数
                 // 时推进满一档，不是原地不动）
-                col += TAB_STOP_COLS - col % TAB_STOP_COLS;
+                col = editpad_core::indent::tab_stop_after(col, tab_width);
             }
             ws if ws.is_whitespace() => {
                 // 全角空格等其他空白：不参与收拢，原样保留并按显示宽推进
@@ -1993,7 +2008,7 @@ pub(crate) fn entab_leading_ws(s: &str) -> String {
                 }
                 run = 0;
                 out.push(ws);
-                col += char_cols(ws, col) as usize;
+                col += char_cols_with_width(ws, col, tab_width) as usize;
             }
             other => {
                 in_leading = false;
@@ -2002,7 +2017,7 @@ pub(crate) fn entab_leading_ws(s: &str) -> String {
                 }
                 run = 0;
                 out.push(other);
-                col += char_cols(other, col) as usize;
+                col += char_cols_with_width(other, col, tab_width) as usize;
             }
         }
     }

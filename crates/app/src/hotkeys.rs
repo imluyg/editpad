@@ -351,6 +351,18 @@ pub(crate) const HOTKEY_ACTIONS: &[HotkeyAction] = &[
         default_combos: &[],
         desc: MenuBackupMode,
     },
+    // M2/I1：可配置缩进的快捷入口。无默认键（同 P316 一档），
+    // 命令面板可见、设置热键页可赋键；执行走缩进改设置的唯一链路。
+    HotkeyAction {
+        id: "cycle_tab_width",
+        default_combos: &[],
+        desc: HkCycleTabWidth,
+    },
+    HotkeyAction {
+        id: "cycle_tab_behavior",
+        default_combos: &[],
+        desc: HkCycleTabBehavior,
+    },
     HotkeyAction {
         id: "tab_wrap_override",
         default_combos: &[],
@@ -946,6 +958,9 @@ pub(crate) fn dispatch_action(id: &str, mods: keyboard::Modifiers) -> Option<Mes
         "markdown_preview" => Some(Message::PreviewToggled),
         "open_settings" => Some(Message::SettingsToggled),
         "toggle_backup_mode" => Some(Message::SettingsBackupModeToggled),
+        // M2/I1：可配置缩进的循环命令（无默认键，命令面板/用户赋键入口）
+        "cycle_tab_width" => Some(Message::CycleTabWidth),
+        "cycle_tab_behavior" => Some(Message::CycleTabBehavior),
         "tab_wrap_override" => Some(Message::TabWrapOverrideToggled),
         "tab_font_reset" => Some(Message::TabFontSizeReset),
         "mark_hit_lines" => edit(EditOp::MarkHitLinesAsBookmarks),

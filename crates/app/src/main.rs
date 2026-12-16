@@ -491,6 +491,15 @@ enum Message {
     /// 设置：右缘标尺列步进（P132，外观页；0 = 关，±4 步进，上限
     /// core::settings::MAX_EDGE_COLUMN）
     SettingsEdgeColumnDelta(i32),
+    /// M2/I1：设置 → 外观「制表符宽度」步进（0 = 自动，1..=16 显式列数）。
+    /// I1 只保存/落盘偏好，不改动现有编辑与渲染。
+    SettingsTabWidthDelta(i32),
+    /// M2/I1：设置 → 外观「Tab 行为」循环：自动 → 制表符 → 空格。
+    SettingsTabBehaviorCycled,
+    /// M2/I1：命令面板/热键用的常用宽度循环：自动 → 2 → 4 → 8。
+    CycleTabWidth,
+    /// M2/I1：命令面板/热键用的 Tab 行为循环（与设置按钮同一链路）。
+    CycleTabBehavior,
     // ---------- P134：每页显示覆盖（路线图 C7） ----------
     /// Ctrl+滚轮：当前页字号覆盖步进（不动全局默认、不落盘；随会话快照）
     TabFontSizeDelta(f32),

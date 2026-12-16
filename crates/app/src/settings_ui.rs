@@ -12,7 +12,8 @@ pub(crate) use editpad_core::lang::{
     ROW_CHANGE_STRIP, ROW_EDGE_COLUMN, ROW_EXIT_MODE, ROW_FONT_FAMILY, ROW_FONT_SIZE,
     ROW_INDENT_GUIDES, ROW_LANGUAGE, ROW_PASTE_ALIGN_INDENT, ROW_REMEMBER_RECENT,
     ROW_REMEMBER_SESSION, ROW_SHOW_LINE_ENDINGS, ROW_SHOW_WHITESPACE, ROW_SMART_INDENT,
-    ROW_SNAPSHOTS, ROW_SNAPSHOT_INTERVAL, ROW_THEME, ROW_WORD_WRAP,
+    ROW_SNAPSHOTS, ROW_SNAPSHOT_INTERVAL, ROW_TAB_BEHAVIOR, ROW_TAB_WIDTH, ROW_THEME,
+    ROW_WORD_WRAP,
 };
 
 /// 「正文字体」行的行键（控件匹配与字体挑选块挂载点共用同一常量）。
@@ -153,6 +154,19 @@ pub(crate) const SETTINGS_ROWS: &[StaticRow] = &[
         key: ROW_INDENT_GUIDES,
         title: editpad_core::Key::RowIndentGuides,
         desc: editpad_core::Key::RowIndentGuidesDesc,
+    },
+    // M2/I1：可配置缩进——宽度与 Tab 形态紧挨参考线，同属排版辅助。
+    StaticRow {
+        page: SettingsPage::Appearance,
+        key: ROW_TAB_WIDTH,
+        title: editpad_core::Key::RowTabWidth,
+        desc: editpad_core::Key::RowTabWidthDesc,
+    },
+    StaticRow {
+        page: SettingsPage::Appearance,
+        key: ROW_TAB_BEHAVIOR,
+        title: editpad_core::Key::RowTabBehavior,
+        desc: editpad_core::Key::RowTabBehaviorDesc,
     },
     StaticRow {
         page: SettingsPage::Appearance,
@@ -1035,6 +1049,37 @@ impl Editpad {
                 .style(settings_checkbox_style)
                 .on_toggle(Message::SettingsIndentGuidesToggled)
                 .into(),
+            // M2/I1：制表符宽度步进（0 = 自动；1..=16）。只写设置，
+            // I1 不向编辑器下发宽度，避免在这一卡提前改变渲染/编辑行为。
+            ROW_TAB_WIDTH => {
+                use editpad_core::settings::{MAX_TAB_WIDTH, TAB_WIDTH_AUTO};
+                let label = if s.tab_width == TAB_WIDTH_AUTO {
+                    self.t(editpad_core::Key::TabBehaviorAuto).to_owned()
+                } else {
+                    format!("{}", s.tab_width)
+                };
+                self.settings_stepper(
+                    label,
+                    (s.tab_width > TAB_WIDTH_AUTO).then_some(Message::SettingsTabWidthDelta(-1)),
+                    (s.tab_width < MAX_TAB_WIDTH).then_some(Message::SettingsTabWidthDelta(1)),
+                )
+            }
+            // M2/I1：Tab 行为三态按钮（自动 → 制表符 → 空格）。
+            ROW_TAB_BEHAVIOR => button(
+                text(self.t(match s.tab_behavior {
+                    editpad_core::settings::TabBehavior::Auto => editpad_core::Key::TabBehaviorAuto,
+                    editpad_core::settings::TabBehavior::Tabs => editpad_core::Key::TabBehaviorTabs,
+                    editpad_core::settings::TabBehavior::Spaces => {
+                        editpad_core::Key::TabBehaviorSpaces
+                    }
+                }))
+                .size(uipx)
+                .font(uifont),
+            )
+            .padding([3, 12])
+            .style(chrome_button_style)
+            .on_press(Message::SettingsTabBehaviorCycled)
+            .into(),
             // P322：粘贴缩进对齐（纯偏好，不碰渲染层，故无需通知各页编辑器）
             ROW_PASTE_ALIGN_INDENT => checkbox(s.paste_align_indent)
                 .style(settings_checkbox_style)
