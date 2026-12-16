@@ -125,6 +125,7 @@ impl Editpad {
                 if job.id != job_id {
                     return Task::none();
                 }
+                let is_reopen = job.encoding.is_some();
                 self.active_load = None;
                 self.progress = None;
                 // P21/P145：结果路由回发起加载的标签页——按登记时记下的
@@ -177,6 +178,7 @@ impl Editpad {
                         let tab = &mut self.tabs[target];
                         {
                             let mut ed = tab.editor.borrow_mut();
+                            let reopen_cursor = is_reopen.then_some(ed.cursor);
                             // P19：rope 直入，不再有 from_str 的二次全文拷贝
                             ed.reset_document(doc);
                             ed.set_language_by_name(language.as_deref());
@@ -186,10 +188,14 @@ impl Editpad {
                             // 上次退出时的位置（无副作用定位入口）
                             if let Some((line, col, scroll_top, scroll_left)) = pending_view {
                                 ed.restore_view(line, col, scroll_top, scroll_left);
+                            } else if let Some(old) = reopen_cursor {
+                                // M1/E3：强制重开后旧光标可能越出新文范围，按正常
+                                // 定位口径钳到新文档内，同时不恢复旧选区/滚动/撤销链。
+                                ed.restore_view(old.line, old.col, 0.0, 0.0);
                             }
                             // P32：普通打开命中最近文件记忆 → 光标/滚动就位。
                             // 恢复任务以会话清单视图为准（上方已应用），不覆盖。
-                            if !is_restore {
+                            if !is_restore && !is_reopen {
                                 if let Some(view) = self.settings.recent_view(&job.path) {
                                     ed.restore_view(view.line, view.col, view.scroll_top, 0.0);
                                 }
@@ -249,12 +255,16 @@ impl Editpad {
                         tab.editor
                             .borrow_mut()
                             .set_base_dir(job.path.parent().map(|p| p.to_path_buf()));
-                        tab.encoding_label = encoding;
-                        // M1/E2：页面记住源编码 + BOM 事实（标签是模型的显示名，
-                        // 从标签反查即可恢复全部可自动打开编码的完整事实）；
-                        // 旧偏好属于上一次打开的会话上下文，重置。
-                        tab.source_encoding =
-                            editpad_core::TextEncoding::from_label(&tab.encoding_label);
+                        // M1/E3：强制重开任务带着用户显式选的目标编码，成功时直接
+                        // 以它为页面源事实（含字节序/BOM）；自动打开仍从结果标签
+                        // 反查。目标编码优先，避免标签无法表达无 BOM UTF-16 的事实。
+                        let encoding_model = job
+                            .encoding
+                            .or_else(|| editpad_core::TextEncoding::from_label(&encoding));
+                        tab.encoding_label = encoding_model
+                            .map(|m| m.label().to_owned())
+                            .unwrap_or(encoding);
+                        tab.source_encoding = encoding_model;
                         tab.save_encoding = None;
                         tab.pending_save_encoding = None;
                         tab.dirty = false;
@@ -302,6 +312,7 @@ impl Editpad {
                         // 新文档已就位：旧文档的关闭确认语义过期
                         self.confirm_visible = false;
                         self.pending_close = false;
+                        self.reopen_encoding_confirm = None;
                         self.status.clear();
                         // 打开即聚焦：接收页就是活动页、且没有文本框/浮层占着
                         // 焦点时，把焦点还给正文（中文输入法首键落在正文）。
@@ -377,9 +388,12 @@ impl Editpad {
                                     }
                                 }
                             }
-                            self.set_status_error(
-                                self.t_suffix(editpad_core::Key::StOpenFailed, &error.to_string()),
-                            );
+                            let failed_key = if is_reopen {
+                                editpad_core::Key::StReopenFailed
+                            } else {
+                                editpad_core::Key::StOpenFailed
+                            };
+                            self.set_status_error(self.t_suffix(failed_key, &error.to_string()));
                         }
                     }
                 }
@@ -861,6 +875,46 @@ impl Editpad {
                 }
                 Task::none()
             }
+            // ---------- M1/E3：按编码重新打开 ----------
+            Message::ReopenEncodingMenu => {
+                if self.io_channel_busy() {
+                    return Task::none();
+                }
+                if self.tab().path.is_none() {
+                    self.set_status_error(
+                        self.t(editpad_core::Key::StUntitledReopenEncoding)
+                            .to_owned(),
+                    );
+                    return Task::none();
+                }
+                self.close_encoding_menu();
+                self.update(Message::PaletteToggled(
+                    crate::state::PaletteMode::ReopenEncoding,
+                ))
+            }
+            Message::ReopenEncodingWith(encoding) => {
+                if self.io_channel_busy() {
+                    return Task::none();
+                }
+                self.close_encoding_menu();
+                let tab_id = self.tab().id;
+                self.request_encoding_reopen(tab_id, encoding)
+            }
+            Message::ConfirmEncodingReopen => {
+                // 忙时不消费确认意图：其余加载/对话框收口后用户仍可继续确认，
+                // 更不能抢占已经在途的别的加载任务。
+                if self.io_channel_busy() {
+                    return Task::none();
+                }
+                let Some((tab_id, encoding)) = self.reopen_encoding_confirm.take() else {
+                    return Task::none();
+                };
+                self.begin_encoding_reopen(tab_id, encoding)
+            }
+            Message::CancelEncodingReopen => {
+                self.reopen_encoding_confirm = None;
+                Task::none()
+            }
             Message::SaveWithEncoding(encoding) => {
                 self.close_encoding_menu();
                 if self.busy {
@@ -1009,6 +1063,55 @@ impl Editpad {
         }
     }
 
+    /// M1/E3：请求某页按指定编码重开。只有命名页可做；脏页只登记确认，
+    /// 不读盘也不改任何文档/编码/撤销/自动保存代次；取消确认时原样保留。
+    pub(crate) fn request_encoding_reopen(
+        &mut self,
+        tab_id: u64,
+        encoding: editpad_core::TextEncoding,
+    ) -> Task<Message> {
+        if self.io_channel_busy() {
+            return Task::none();
+        }
+        let Some(idx) = self.tabs.iter().position(|t| t.id == tab_id) else {
+            return Task::none();
+        };
+        if self.tabs[idx].path.is_none() {
+            self.set_status_error(
+                self.t(editpad_core::Key::StUntitledReopenEncoding)
+                    .to_owned(),
+            );
+            return Task::none();
+        }
+        if self.tabs[idx].dirty {
+            self.reopen_encoding_confirm = Some((tab_id, encoding));
+            return Task::none();
+        }
+        self.begin_encoding_reopen(tab_id, encoding)
+    }
+
+    /// 真正起强制加载：按页 id 现取下标与路径，复用唯一加载管线。
+    fn begin_encoding_reopen(
+        &mut self,
+        tab_id: u64,
+        encoding: editpad_core::TextEncoding,
+    ) -> Task<Message> {
+        if self.io_channel_busy() {
+            return Task::none();
+        }
+        let Some(idx) = self.tabs.iter().position(|t| t.id == tab_id) else {
+            return Task::none();
+        };
+        let Some(path) = self.tabs[idx].path.clone() else {
+            self.set_status_error(
+                self.t(editpad_core::Key::StUntitledReopenEncoding)
+                    .to_owned(),
+            );
+            return Task::none();
+        };
+        self.start_loading_with_encoding(path, idx, Some(encoding))
+    }
+
     /// 全部页当前正文的**实际 UTF-8 字节量**（P300，内存护栏的加数）。
     ///
     /// 单拆出来是为了让"记的是字节不是字符"这件事有一处能廉价钉住的口子：
@@ -1081,6 +1184,16 @@ impl Editpad {
     }
 
     pub(crate) fn start_loading(&mut self, path: PathBuf, tab: usize) -> Task<Message> {
+        self.start_loading_with_encoding(path, tab, None)
+    }
+
+    /// M1/E3：带可选强制编码目标的统一加载入口；`None` 与普通打开/重载完全同路。
+    pub(crate) fn start_loading_with_encoding(
+        &mut self,
+        path: PathBuf,
+        tab: usize,
+        encoding: Option<editpad_core::TextEncoding>,
+    ) -> Task<Message> {
         if !self.load_channel_available() {
             return Task::none();
         }
@@ -1117,7 +1230,7 @@ impl Editpad {
         // 排在两道早退（busy／内存护栏）之后＝被拒的装载什么都不替换，也就不该取消什么。
         // 落新页时这句是无害空转：那一页的 gen Arc 刚建、没有任何在途任务引用它。
         self.tabs[tab].invalidate_autosave();
-        self.register_load_job(path, tab, created_placeholder);
+        self.register_load_job_with_encoding(path, tab, created_placeholder, encoding);
         // P21：加载落在新页时直接切过去（符合「打开即聚焦」直觉）。
         // ⚠️ 必须经 set_active_tab 同步 cur_handle 长期别名——直接赋值
         // active_tab 会造成「下标指向新页、别名仍指旧页」的失步：
@@ -1136,6 +1249,17 @@ impl Editpad {
         path: PathBuf,
         tab: usize,
         created_placeholder: bool,
+    ) -> u64 {
+        self.register_load_job_with_encoding(path, tab, created_placeholder, None)
+    }
+
+    /// M1/E3：登记任务时把目标编码一并带入；迟到结果仍只按任务号/页 id 归账。
+    pub(crate) fn register_load_job_with_encoding(
+        &mut self,
+        path: PathBuf,
+        tab: usize,
+        created_placeholder: bool,
+        encoding: Option<editpad_core::TextEncoding>,
     ) -> u64 {
         // 页路径在这一道漏斗里一次锚成绝对路径：本仓下游都按「页路径可自解释」
         // 使用它——「在文件中查找」的默认目录取 `parent()`（裸文件名 `notes.txt`
@@ -1160,6 +1284,7 @@ impl Editpad {
             lang: self.settings.language,
             cancel: Arc::new(AtomicBool::new(false)),
             created_placeholder,
+            encoding,
         });
         self.progress = Some((0, 0));
         self.enter_busy();

@@ -324,6 +324,94 @@ where
     }
 }
 
+/// 按指定编码身份**强制**流式解码为文档（M1/E3）。
+///
+/// 与自动入口不同：不嗅探 BOM 之外的编码、不走严格 UTF-8 → GBK 兜底、
+/// 也不做二进制占比拒绝——调用方已经让用户显式选定编码，解码结果必须
+/// 忠实反映该选择（非法序列按编码器的替换语义产出 U+FFFD）。所选身份
+/// 带 BOM 且输入以该 BOM 开头时剥掉前缀；否则正文原样保留，返回的
+/// [`LoadedDocument::encoding_model`] 就是所选身份，含字节序与 BOM 事实。
+/// 与自动入口共用分块读取、回调和可取消检查，内存峰值仍近似只有 rope。
+pub fn load_document_streaming_with_encoding<F>(
+    path: &Path,
+    encoding: TextEncoding,
+    on_progress: F,
+) -> Result<LoadedDocument, CoreError>
+where
+    F: FnMut(LoadProgress),
+{
+    load_document_streaming_with_encoding_cancelable(path, encoding, None, on_progress)
+}
+
+/// 同 [`load_document_streaming_with_encoding`]，但可在块边界取消。
+///
+/// 取消返回 [`CoreError::Cancelled`]；文件读取失败仍返回 `CoreError::Read`。
+pub fn load_document_streaming_with_encoding_cancelable<F>(
+    path: &Path,
+    encoding: TextEncoding,
+    cancel: Option<&AtomicBool>,
+    mut on_progress: F,
+) -> Result<LoadedDocument, CoreError>
+where
+    F: FnMut(LoadProgress),
+{
+    if cancel_is_set(cancel) {
+        return Err(CoreError::Cancelled);
+    }
+    let file = fs::File::open(path).map_err(|source| CoreError::Read {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let total_bytes = file
+        .metadata()
+        .map_err(|source| CoreError::Read {
+            path: path.to_path_buf(),
+            source,
+        })?
+        .len();
+
+    let mut reader = BufReader::with_capacity(CHUNK_SIZE, file);
+    let mut chunk = vec![0u8; CHUNK_SIZE];
+    let mut first_len = 0usize;
+    while first_len < CHUNK_SIZE {
+        if cancel_is_set(cancel) {
+            return Err(CoreError::Cancelled);
+        }
+        let n = reader.read(&mut chunk[first_len..]).map_err(io_err(path))?;
+        if n == 0 {
+            break;
+        }
+        first_len += n;
+    }
+
+    // 强制入口只剥“所选身份声明并实际存在”的 BOM；不因字节内容改选编码。
+    let skip = match encoding.bom_bytes() {
+        Some(bom) if chunk[..first_len].starts_with(bom) => bom.len(),
+        _ => 0,
+    };
+    let mut head = HeadSample::default();
+    let doc = build_pass(
+        &mut reader,
+        path,
+        &chunk[..first_len],
+        skip,
+        encoding.codec(),
+        total_bytes,
+        0,
+        total_bytes,
+        &mut on_progress,
+        None,
+        &mut head,
+        cancel,
+    )?;
+    Ok(LoadedDocument {
+        doc,
+        encoding: encoding.label(),
+        encoding_model: encoding,
+        sample: head.buf,
+    })
+}
+
 /// 单趟「边扫边装」：字节流同时喂 [`Utf8Scan`] 与 UTF-8 增量解码器。
 ///
 /// 返回 `Some(loaded)` 表示全文严格 UTF-8 合法、rope 已就地建成；返回 `None`

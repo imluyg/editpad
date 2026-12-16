@@ -371,6 +371,14 @@ enum Message {
     ToggleEolMenu,
     /// P67：以指定编码保存当前页（记住偏好并立即走保存管线）
     SaveWithEncoding(editpad_core::SaveEncoding),
+    /// M1/E3：打开「按编码重新打开」的九编码选择器（编码菜单/文件菜单/命令面板共用）
+    ReopenEncodingMenu,
+    /// M1/E3：当前页按指定编码强制重开；脏页先登记确认，干净页直接起后台加载
+    ReopenEncodingWith(editpad_core::TextEncoding),
+    /// M1/E3：确认放弃未保存改动并按已记录的目标编码重新打开
+    ConfirmEncodingReopen,
+    /// M1/E3：取消重开确认（不读盘、不改正文/编码/撤销状态）
+    CancelEncodingReopen,
     /// P67：把当前页行尾统一转换为目标风格（可撤销的文档编辑）
     ConvertEol(editpad_core::LineEnding),
 

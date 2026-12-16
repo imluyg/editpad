@@ -33,6 +33,9 @@ pub(crate) struct LoadJob {
     /// 这次装载是否为「打开」新建的空占位页。失败/取消时只移除自己造的那一页，
     /// 复用活动空白页（`created_placeholder=false`）原样保留。
     pub(crate) created_placeholder: bool,
+    /// M1/E3：`Some` = 用户显式指定的强制解码目标；`None` = 自动判定。
+    /// 随任务走，迟到/过期的结果仍按任务号丢弃，不读 UI 当前选择。
+    pub(crate) encoding: Option<editpad_core::TextEncoding>,
 }
 
 /// `Subscription::run_with` 用 `LoadJob` 作身份：**只认任务号**。
@@ -56,6 +59,7 @@ impl Hash for LoadJob {
 pub(crate) fn build_load_stream(job: &LoadJob) -> impl iced::futures::Stream<Item = Message> {
     let job = job.clone();
     let cancel = job.cancel.clone();
+    let forced_encoding = job.encoding;
     stream::channel(
         64,
         move |mut output: iced::futures::channel::mpsc::Sender<Message>| async move {
@@ -63,12 +67,20 @@ pub(crate) fn build_load_stream(job: &LoadJob) -> impl iced::futures::Stream<Ite
                 job.id,
                 job.lang,
                 job.path,
-                move |path, on_progress| {
-                    editpad_core::load_document_streaming_cancelable(
+                move |path, on_progress| match forced_encoding {
+                    Some(encoding) => {
+                        editpad_core::load_document_streaming_with_encoding_cancelable(
+                            path,
+                            encoding,
+                            Some(&cancel),
+                            on_progress,
+                        )
+                    }
+                    None => editpad_core::load_document_streaming_cancelable(
                         path,
                         Some(&cancel),
                         on_progress,
-                    )
+                    ),
                 },
                 &mut output,
             )

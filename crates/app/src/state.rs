@@ -168,6 +168,9 @@ pub(crate) struct Editpad {
     pub(crate) rename_input: String,
     /// P67：状态栏「编码」弹出菜单可见。
     pub(crate) encoding_menu: bool,
+    /// M1/E3：脏页按编码重开确认 = (目标页 id, 目标编码)。按页 id 记账，
+    /// 切页/关页后不落到别的页；取消只撤此确认。
+    pub(crate) reopen_encoding_confirm: Option<(u64, editpad_core::TextEncoding)>,
     /// 编码菜单开在哪一页上（页 **id**）。菜单项按「当下这一页」执行
     /// （`SaveWithEncoding` 写的是 `tab_mut()`），所以这份在场标记必须带上
     /// 所属页——否则换页/关页后留着它，点一下动的是另一页的文件：改编码保存
@@ -559,6 +562,7 @@ impl Default for Editpad {
             rename_input: String::new(),
             encoding_menu: false,
             encoding_menu_tab: None,
+            reopen_encoding_confirm: None,
             eol_menu: false,
             eol_menu_tab: None,
             regex_enabled: false,
@@ -723,6 +727,9 @@ pub(crate) enum PaletteMode {
     /// [`crate::hotkeys`] 里 `switch_syntax` 那条：扩展名判错、或内容看不出语言时，
     /// 用户得有一个能自己选的地方。
     Syntax,
+    /// M1/E3：按编码重新打开（数据源 = [`editpad_core::TextEncoding::ALL`]，
+    /// 条目执行 = [`crate::Message::ReopenEncodingWith`]）。
+    ReopenEncoding,
 }
 
 /// P209：查找浮层的拖动态（[`Editpad::find_drag`]）。

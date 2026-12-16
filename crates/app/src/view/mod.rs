@@ -786,6 +786,45 @@ impl Editpad {
             );
         }
 
+        // M1/E3：脏页按编码重开确认。确认前不读盘；取消只撤确认，保留原状态。
+        if let Some((tab_id, encoding)) = self.reopen_encoding_confirm {
+            if let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id) {
+                body = body.push(rule::horizontal(1)).push(
+                    row![
+                        text(format!(
+                            "{}{}{}{}{}",
+                            self.t(editpad_core::Key::ReopenEncodingConfirmPrefix),
+                            tab.display_name_in(self.lang()),
+                            self.t(editpad_core::Key::ReopenEncodingConfirmMiddle),
+                            encoding.label(),
+                            self.t(editpad_core::Key::ReopenEncodingConfirmSuffix),
+                        ))
+                        .size(uipx)
+                        .font(uifont),
+                        button(
+                            text(self.t(editpad_core::Key::ButtonDiscardAndReopen))
+                                .size(uipx)
+                                .font(uifont)
+                        )
+                        .padding([4, 12])
+                        .style(chrome_button_style)
+                        .on_press_maybe((!self.busy).then_some(Message::ConfirmEncodingReopen)),
+                        button(
+                            text(self.t(editpad_core::Key::ButtonCancel))
+                                .size(uipx)
+                                .font(uifont)
+                        )
+                        .padding([4, 12])
+                        .style(chrome_button_style)
+                        .on_press(Message::CancelEncodingReopen),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center)
+                    .padding([6, 10]),
+                );
+            }
+        }
+
         // P50/P52 外部修改提示条：队列首页展示，聚合时带总数与「全部忽略」。
         // P220：队列里是页 id，按 id 找页——关掉任意一页只会让**下标**左移，
         // 按 id 才能继续指当初那一页；id 解析不到（页已关）才跳过。
@@ -1294,6 +1333,8 @@ pub(crate) struct PaletteEntry {
     pub(crate) tab_index: Option<usize>,
     pub(crate) clip_index: Option<usize>,
     pub(crate) syntax_index: Option<usize>,
+    /// M1/E3：按编码重开模式下指向 `TextEncoding::ALL` 的稳定下标。
+    pub(crate) encoding_index: Option<usize>,
     /// 档3b：语法模式表头那一条「自动判定」——它不带任何下标，
     /// 也不借 `command_id`（那条路会被 P321 的「面板内赋键」当成注册表动作）。
     pub(crate) clears_syntax: bool,

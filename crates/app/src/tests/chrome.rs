@@ -22,6 +22,7 @@ fn esc_dismisses_every_transient_prompt() {
     app.tab_context_menu = Some(0);
     app.editor_context_menu = true;
     app.batch_close_confirm = Some(vec![id0]);
+    app.reopen_encoding_confirm = Some((id0, editpad_core::TextEncoding::BIG5));
     app.menu_bar_open = Some(1);
     app.external_change = Some(vec![id0]);
     app.renaming_tab = Some(id0);
@@ -91,6 +92,7 @@ fn esc_dismisses_every_transient_prompt() {
     assert_eq!(app.tab_context_menu, None, "标签右键菜单");
     assert!(!app.editor_context_menu, "正文右键菜单（P308）");
     assert_eq!(app.batch_close_confirm, None, "批量关闭确认");
+    assert_eq!(app.reopen_encoding_confirm, None, "按编码重开确认");
     assert_eq!(app.menu_bar_open, None, "顶部菜单栏浮层");
     assert_eq!(app.external_change, None, "外部修改提示条");
     assert_eq!(app.renaming_tab, None, "就地重命名态");
@@ -713,7 +715,9 @@ fn p153_clicking_editor_body_emits_press_message_through_view_tree() {
 /// 判据（每项 bounds 都在卡片内）留待接进本文件已有的 `ui` 布局夹具。
 #[test]
 fn status_menu_card_height_covers_every_encoding_item() {
-    use crate::view::overlays::{status_menu_card_h, ENCODING_MENU_ITEMS, STATUS_MENU_CARD_PAD};
+    use crate::view::overlays::{
+        status_menu_card_h, ENCODING_MENU_EXTRA_ROWS, ENCODING_MENU_ITEMS, STATUS_MENU_CARD_PAD,
+    };
     // 与 encoding_menu_overlay 内的两个常数同值（改了那边不改这里会红）
     const ITEM_H: f32 = 32.0;
     const SPACING: f32 = 2.0;
@@ -723,9 +727,10 @@ fn status_menu_card_height_covers_every_encoding_item() {
         n >= 4,
         "自检：编码表只剩 {n} 项，本用例已失去判别力（P127 扩展被删了？）"
     );
-    let h = status_menu_card_h(n, ITEM_H, SPACING);
+    let rows = n + ENCODING_MENU_EXTRA_ROWS;
+    let h = status_menu_card_h(rows, ITEM_H, SPACING);
     // 每一项都必须占满一个行高，外加条目间距与上下内边距
-    let need = n as f32 * ITEM_H + (n as f32 - 1.0) * SPACING + STATUS_MENU_CARD_PAD * 2.0;
+    let need = rows as f32 * ITEM_H + (rows as f32 - 1.0) * SPACING + STATUS_MENU_CARD_PAD * 2.0;
     assert!(
         (h - need).abs() < 1e-4,
         "卡片高 {h} 与按条目算出的 {need} 不符"
@@ -734,11 +739,11 @@ fn status_menu_card_height_covers_every_encoding_item() {
     assert!(h > 108.0, "{n} 项的卡片高只有 {h}，回到写死 3 项的老形状了");
     // 条目增减必须带着高度走（结构上同源，这里再钉一次单调性）
     assert!(
-        status_menu_card_h(n + 1, ITEM_H, SPACING) > h,
+        status_menu_card_h(rows + 1, ITEM_H, SPACING) > h,
         "多一项高度不长"
     );
     assert!(
-        status_menu_card_h(n - 1, ITEM_H, SPACING) < h,
+        status_menu_card_h(rows - 1, ITEM_H, SPACING) < h,
         "少一项高度不降"
     );
     // 退化入参：0 项也要给出一个正的高度（防 (n-1) 下溢成巨大浮点数）

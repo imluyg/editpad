@@ -362,6 +362,11 @@ impl Editpad {
                         (interactive && self.tabs.iter().any(|t| t.dirty))
                             .then_some(Message::SaveAllRequested),
                     ))
+                    .push(item(
+                        item_label(lang, editpad_core::Key::MenuReopenWithEncoding, false, None),
+                        (interactive && self.tab().path.is_some())
+                            .then_some(Message::ReopenEncodingMenu),
+                    ))
                     .push(sep())
                     .push(item(
                         format!(
@@ -641,6 +646,7 @@ impl Editpad {
                     tab_index: None,
                     clip_index: None,
                     syntax_index: None,
+                    encoding_index: None,
                     clears_syntax: false,
                     title: c.title.to_owned(),
                     detail: self.palette_combo_detail(c.id),
@@ -655,6 +661,7 @@ impl Editpad {
                     tab_index: Some(i),
                     clip_index: None,
                     syntax_index: None,
+                    encoding_index: None,
                     clears_syntax: false,
                     title: t.display_name_in(self.lang()),
                     detail: t
@@ -675,6 +682,7 @@ impl Editpad {
                     tab_index: None,
                     clip_index: Some(i),
                     syntax_index: None,
+                    encoding_index: None,
                     clears_syntax: false,
                     title: self.clip_preview(t),
                     detail: self.clip_meta(t),
@@ -689,6 +697,7 @@ impl Editpad {
                     tab_index: None,
                     clip_index: None,
                     syntax_index: None,
+                    encoding_index: None,
                     clears_syntax: true,
                     detail: self.syntax_override_key_note(),
                     title: self.t(editpad_core::Key::PaletteAutoSyntax).to_owned(),
@@ -702,12 +711,36 @@ impl Editpad {
                             tab_index: None,
                             clip_index: None,
                             syntax_index: Some(i),
+                            encoding_index: None,
                             clears_syntax: false,
                             detail: self.current_syntax_note(&name),
                             title: name,
                         }),
                 );
                 entries
+            }
+            // M1/E3：九种「按编码重新打开」目标。下标取自公开稳定表，
+            // 跨帧一致；当前页有效编码标一句「当前」。
+            crate::state::PaletteMode::ReopenEncoding => {
+                let current = self.tab().effective_encoding();
+                editpad_core::TextEncoding::ALL
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, enc)| PaletteEntry {
+                        command_id: None,
+                        tab_index: None,
+                        clip_index: None,
+                        syntax_index: None,
+                        encoding_index: Some(i),
+                        clears_syntax: false,
+                        title: enc.label().to_owned(),
+                        detail: if enc == current {
+                            self.t(editpad_core::Key::PaletteCurrentSyntax).to_owned()
+                        } else {
+                            String::new()
+                        },
+                    })
+                    .collect()
             }
         }
     }
@@ -860,11 +893,17 @@ impl Editpad {
                 entry.tab_index,
                 entry.clip_index,
                 entry.syntax_index,
+                entry.encoding_index,
             ) {
                 (Some(id), ..) => dispatch_action(id, keyboard::Modifiers::empty()),
-                (_, Some(i), _, _) => Some(Message::SwitchTab(i)),
-                (_, _, Some(i), _) => Some(Message::ClipPick(i)),
-                _ => entry.syntax_index.map(Message::SyntaxPick),
+                (_, Some(i), ..) => Some(Message::SwitchTab(i)),
+                (_, _, Some(i), ..) => Some(Message::ClipPick(i)),
+                (_, _, _, Some(i), _) => Some(Message::SyntaxPick(i)),
+                (_, _, _, None, Some(i)) => editpad_core::TextEncoding::ALL
+                    .get(i)
+                    .copied()
+                    .map(Message::ReopenEncodingWith),
+                _ => None,
             }
         };
         self.palette_visible = false;
@@ -1325,10 +1364,24 @@ impl Editpad {
             .iter()
             .map(|(label, enc)| item(&enc_label(self.lang(), label), *enc).into())
             .collect();
-        let panel = column(items).spacing(SPACING);
+        let reopen = button(
+            text(self.t(editpad_core::Key::MenuReopenWithEncoding))
+                .size(uipx)
+                .font(uifont)
+                .width(Fill),
+        )
+        .width(Fill)
+        .padding([6, 10])
+        .style(chrome_menu_item_style)
+        .on_press_maybe((named && !self.busy).then_some(Message::ReopenEncodingMenu));
+        let panel = column(items).spacing(SPACING).push(reopen);
         self.status_menu_overlay(
             W,
-            status_menu_card_h(ENCODING_MENU_ITEMS.len(), ITEM_H, SPACING),
+            status_menu_card_h(
+                ENCODING_MENU_ITEMS.len() + ENCODING_MENU_EXTRA_ROWS,
+                ITEM_H,
+                SPACING,
+            ),
             panel.into(),
         )
     }
@@ -1404,6 +1457,10 @@ pub(crate) const ENCODING_MENU_ITEMS: &[(&str, editpad_core::SaveEncoding)] = &[
     ("UTF-16LE", editpad_core::SaveEncoding::Utf16Le),
     ("UTF-16BE", editpad_core::SaveEncoding::Utf16Be),
 ];
+
+/// 编码菜单里除九个“以该编码保存”条目之外的行数：末尾一条
+///「按编码重新打开…」入口。卡片高度必须把它算进去，避免像 P259 那样被剪掉。
+pub(crate) const ENCODING_MENU_EXTRA_ROWS: usize = 1;
 
 /// 状态栏弹层卡片的**固定高度**：条目数 × 行高 + (条目数-1) × 间距 + 上下内边距。
 ///

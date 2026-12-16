@@ -88,6 +88,14 @@ impl Editpad {
         if self.eol_menu_tab.is_some_and(|id| !alive.contains(&id)) {
             self.close_eol_menu();
         }
+        // M1/E3：按编码重开确认绑在发起页上；发起的页被移除就不能等到
+        // 下一次误点把别的页内容换掉。
+        if self
+            .reopen_encoding_confirm
+            .is_some_and(|(id, _)| !alive.contains(&id))
+        {
+            self.reopen_encoding_confirm = None;
+        }
         // ⑥ 文档统计卡片：读数是所属页的正文 ⇒ 那一页被移除就收起
         if self.stats_tab.is_some_and(|id| !alive.contains(&id)) {
             self.close_stats();

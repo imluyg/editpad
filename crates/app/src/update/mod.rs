@@ -841,6 +841,10 @@ impl Editpad {
             | Message::ToggleEncodingMenu
             | Message::ToggleEolMenu
             | Message::SaveWithEncoding(..)
+            | Message::ReopenEncodingMenu
+            | Message::ReopenEncodingWith(..)
+            | Message::ConfirmEncodingReopen
+            | Message::CancelEncodingReopen
             | Message::ConvertEol(..)
             | Message::TabSaved(..) => self.update_file(message),
             // ---------- 菜单栏/最近文件/面板 ----------
@@ -1093,6 +1097,8 @@ impl Editpad {
         // P67：Esc 一并收起状态栏编码/行尾菜单
         had |= std::mem::take(&mut self.encoding_menu);
         self.close_encoding_menu();
+        // M1/E3：脏页重开确认同样是一次性裁决，Esc/背板收起不得顺手读盘。
+        had |= self.reopen_encoding_confirm.take().is_some();
         had |= std::mem::take(&mut self.eol_menu);
         self.close_eol_menu();
         // P10：取消在途扫描 + 清结果（含序号失效）

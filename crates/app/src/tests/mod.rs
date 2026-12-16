@@ -214,6 +214,7 @@ mod ctx_menu;
 mod change_strip;
 mod editor;
 mod encoding_e2;
+mod encoding_e3;
 mod file;
 mod find;
 // issue #8：启动模式（--read-only / --new-instance / --single-file）
