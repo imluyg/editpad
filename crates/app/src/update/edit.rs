@@ -538,8 +538,20 @@ impl Editpad {
                         return Task::none();
                     }
                 }
+                // 2026-12-17：一次性裁决/浮层（重开确认、关窗/批量关闭/外部修改
+                // 等提示、查找栏/面板/菜单…）必须先于多光标折叠与列块清除消费 Esc。
+                // 原顺序先折叠多光标/清块并 return，导致确认条仍在、原集合却已丢；
+                // 与 `dismiss_all_prompts` 的「有浮层＝只收起、空场才关窗」两段语义
+                // 同一优先级。热键录制/命令面板/列编辑器/IME 组字仍按上方各自的
+                // 顶层语义先行；此处只在它们之后、多光标/列块之前收其余提示。
+                // 无提示时返回 false，继续走原多光标/列块/关窗路径。
+                if let keyboard::Key::Named(Named::Escape) = &key {
+                    if self.dismiss_all_prompts() {
+                        return Task::none();
+                    }
+                }
                 // B10 多光标：Esc = 折叠为单光标（设计 §3.3），先于列块
-                // Esc 清块分支消费按键
+                // Esc 清块分支消费按键（在场提示已在上一段优先消费）
                 if let keyboard::Key::Named(Named::Escape) = &key {
                     if self.cur_handle.borrow().has_multi() {
                         self.cur_handle.borrow_mut().collapse_multi();
