@@ -947,6 +947,14 @@ pub struct EditorCore {
     pub(crate) indent_guides: bool,
     /// P132：右缘标尺列（路线图 C5），0 = 关。经 set_edge_column 下发。
     pub(crate) edge_column: u32,
+    /// M2/I2：本页**生效的制表位宽度**（已把全局「自动」解析为 4）。
+    /// 缩进设置由应用层经 [`Self::set_tab_settings`] 下发；这里只存页面
+    /// 真正消费的那一份值，不在各编辑路径里回头读全局 Settings。
+    /// I2 只接编辑语义；渲染几何在 I3 前仍按历史常量走，二者不混用。
+    pub(crate) tab_width: usize,
+    /// M2/I2：本页生效的 Tab 形态（自动 / 制表符 / 空格）。自动档沿用
+    /// 现行推断与写法；显式档压过文档推断，写空白与缩进都读这一份。
+    pub(crate) tab_behavior: editpad_core::settings::TabBehavior,
     /// 列块选区（第 67 轮 ⑮）：None = 普通模式。与单选区（anchor/cursor）
     /// 互斥——建立/存在期间任何普通导航或编辑先清除块态。
     /// pub(crate) 仅限测试直接构造状态；生产路径走 begin/update/finish。
@@ -1114,6 +1122,9 @@ impl Default for EditorCore {
             // 无头测试构造的裸 core 不画参考线）
             indent_guides: false,
             edge_column: 0,
+            // M2/I2：裸 EditorCore 与默认设置同值（自动/4）；应用层建页/改设置时下发。
+            tab_width: 4,
+            tab_behavior: editpad_core::settings::TabBehavior::Auto,
             // P133：链接悬停/基准目录默认无
             link_hover: None,
             last_link_probe: None,

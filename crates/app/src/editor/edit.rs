@@ -221,7 +221,14 @@ impl EditorCore {
             .chars()
             .take_while(|c| matches!(c, ' ' | '\t'))
             .collect();
-        let unit = editpad_core::indent_unit_for(&indent, self.leading_ws_samples());
+        // M2/I2：新一档取**本页生效**的宽度/形态（显式档压过推断；自动档沿用
+        // 旧推断，无证据时以生效宽度兜底）。与 Shift+Tab 的反缩进读同一组字段。
+        let unit = editpad_core::indent_unit_with(
+            &indent,
+            self.leading_ws_samples(),
+            self.tab_behavior,
+            self.tab_width,
+        );
         let facts = editpad_core::EnterFacts::from_line(
             self.highlight_syntax_name().as_deref(),
             &body,
@@ -723,6 +730,38 @@ impl EditorCore {
     /// P132：下发右缘标尺列（0 = 关，设置保存/建页时调用，仅影响绘制）。
     pub fn set_edge_column(&mut self, col: u32) {
         self.edge_column = col;
+    }
+
+    /// M2/I2：下发本页生效的缩进宽度与 Tab 形态（应用层建页/改设置时调用）。
+    /// 只更新页面消费的生效值，不碰正文、脏态、选区、撤销栈，也不动缓存——
+    /// I2 的范围只到编辑语义，渲染几何归 I3；宽度钳到设置层的合法区间。
+    pub(crate) fn set_tab_settings(
+        &mut self,
+        tab_width: usize,
+        tab_behavior: editpad_core::settings::TabBehavior,
+    ) {
+        use editpad_core::settings::{MAX_TAB_WIDTH, MIN_TAB_WIDTH};
+        self.tab_width = tab_width.clamp(MIN_TAB_WIDTH as usize, MAX_TAB_WIDTH as usize);
+        self.tab_behavior = tab_behavior;
+    }
+
+    /// M2/I2：本页生效的制表位宽度（测试与编辑路径读同一字段）。
+    pub(crate) fn page_tab_width(&self) -> usize {
+        self.tab_width
+    }
+
+    /// M2/I2：本页生效的 Tab 形态。
+    pub(crate) fn page_tab_behavior(&self) -> editpad_core::settings::TabBehavior {
+        self.tab_behavior
+    }
+
+    /// M2/I2：向正文写入一档缩进时用的文本（**唯一来源**）：
+    /// 自动/制表符形态是字面 `\t`，空格形态是生效宽度个空格。
+    /// 手动 Tab、选区块缩进、列块 Tab 都走这一处；离屏出文档的转换命令
+    /// 只借用宽度（见 `convert_tabs_spaces`），不改形态。
+    pub(crate) fn manual_tab_text(&self) -> String {
+        editpad_core::indent::manual_indent_unit(self.page_tab_behavior(), self.page_tab_width())
+            .text()
     }
 
     /// P133：下发相对路径链接的解析基准（本页文件所在目录）。

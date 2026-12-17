@@ -1,4 +1,3 @@
-use super::metrics::TAB_STOP_COLS;
 use super::*;
 
 /// 行块重建时要不要在末尾补回一个主导行尾——**全仓唯一判据**。
@@ -521,9 +520,9 @@ impl EditorCore {
     ///   制表符（原 Tab 语义不变），反缩进 = 当前行去一层；
     /// - 列块态：作用范围＝**块跨的行**，块在这次编辑后被收掉（幂等 no-op
     ///   时原样留着）；
-    /// - 缩进单位恒为 `\t`——显示层 `char_cols` 展开到制表位，与 Tab↔空格
-    ///   转换、软换行断行同源，保存往返不失真；
-    /// - 反缩进：行首一个 `\t`，否则至多 [`TAB_STOP_COLS`] 个行首空格
+    /// - M2/I2：缩进单位/反缩进宽度取本页生效的形态与宽度——「自动/制表符」
+    ///   写一个 `\t`，「空格」写生效宽度个空格；反缩进：行首一个 `\t`，
+    ///   否则至多剥**生效宽度**个行首空格
     ///   （不足一个制表位的零星空格一并收掉），行首无空白则该行不动；
     /// - 空行/纯空白行同样加缩进（整块可逆，反缩进原样剥回）；
     /// - 选区覆盖同一段文本：触及行的列按所在行的行首增减量平移
@@ -531,25 +530,32 @@ impl EditorCore {
     /// - 幻影末行不入块（与 [`Self::collect_line_block`] 同款排除）；
     /// - 幂等：无任何行发生改动时不产快照、返回 false。
     pub fn indent_touched_lines(&mut self, outdent: bool) -> bool {
-        // `None`＝多年的既有形状（至多剥 `TAB_STOP_COLS` 个空格）。
-        // 保留这个入口不是兼容壳：反缩进**默认**就该是这一把尺，
-        // 只有开了 `smart_indent` 的调用方才换成"与回车同一把尺"那一条。
         self.indent_touched_lines_step(outdent, None)
     }
 
-    /// 同一台机器，但反缩进剥多少**由调用方给**（`None`＝至多 `TAB_STOP_COLS` 格）。
+    /// 同一台机器，但反缩进剥多少**可由调用方覆盖**（`None`＝本页生效宽度）。
     ///
     /// 存在的理由是一条自洽：`smart_indent` 开着时回车加的那一档跟着文档自己的步长，
     /// 反缩进若还按固定 4 格剥，2 格一档的文件里"加两格、退一次"会一次退掉四格
     /// （＝`docs/手测清单.md` 的 H8 那格，本轮从头测把它钉住了而不是留给眼睛）。
+    ///
+    /// M2/I2：`step` 只在自动形态的智能缩进分支由应用层传入（与回车同一把尺）；
+    /// 显式形态、手动反缩进、多光标都按本页宽度。缩进文本始终来自
+    /// [`Self::manual_tab_text`]，保证手动 Tab、选区/列块缩进与生产路径同源。
     pub fn indent_touched_lines_step(&mut self, outdent: bool, step: Option<usize>) -> bool {
+        if self.has_multi() {
+            return self.multi_indent_touched_lines(outdent, step);
+        }
         let has_sel = self.has_selection();
         // 列块态：作用范围＝**块跨的那些行**。原先这里只问 `anchor`，而块与
         // 单选区互斥（`anchor` 恒 None）⇒ 同一族里加缩进那支（应用层转给
         // `insert_into_block`）作用整块，反缩进这一支却只作用主光标一行。
         let block_rows = self.active_block().map(|(r0, r1, ..)| (r0, r1));
         if block_rows.is_none() && !has_sel && !outdent {
-            self.insert_str("\t"); // 无选区 Tab：保持原插制表符语义
+            // 无选区 Tab：自动/制表符形态仍插字面 `\t`（旧语义），空格形态插
+            // 生效宽度个空格。两种都走 insert_str（单快照、行尾/书签映射同源）。
+            let unit = self.manual_tab_text();
+            self.insert_str(&unit);
             return true;
         }
         let (a, b) = match block_rows {
@@ -576,9 +582,11 @@ impl EditorCore {
         let bodies: Vec<String> = (a..=last).map(|i| self.line_body_without_eol(i)).collect();
         let mut new_bodies: Vec<String> = Vec::with_capacity(bodies.len());
         let mut deltas: Vec<isize> = Vec::with_capacity(bodies.len());
+        let outdent_width = step.unwrap_or(self.tab_width);
+        let indent_text = self.manual_tab_text();
         for body in &bodies {
             if outdent {
-                let stripped = strip_one_indent_unit(body, step.unwrap_or(TAB_STOP_COLS));
+                let stripped = strip_one_indent_unit(body, outdent_width);
                 // ⚠️ `deltas` 被下面的 `shifted` 当**字符列**增量消费，这里算的却是
                 // **字节**差。两者相等的前提＝[`strip_one_indent_unit`] 只会吃掉 ASCII
                 // 的 `\t` 与空格（一个字节＝一列）——该集合一旦放宽（例如把全角空格
@@ -588,10 +596,10 @@ impl EditorCore {
                 deltas.push(stripped.len() as isize - body.len() as isize);
                 new_bodies.push(stripped);
             } else {
-                let mut nb = String::with_capacity(body.len() + 1);
-                nb.push('\t');
+                let mut nb = String::with_capacity(body.len() + indent_text.len());
+                nb.push_str(&indent_text);
                 nb.push_str(body);
-                deltas.push(1);
+                deltas.push(indent_text.chars().count() as isize);
                 new_bodies.push(nb);
             }
         }
@@ -634,6 +642,151 @@ impl EditorCore {
         if block_rows.is_some() {
             self.clear_block();
         }
+        self.ensure_visible();
+        true
+    }
+
+    /// M2/I2：多光标下的缩进 / 反缩进。全批共用**本页生效**的缩进单位与宽度，
+    /// 单快照一次撤销；集合有选区或反缩进时按所有光标触及的行取并集做行级
+    /// 改写，无选区的手动 Tab 仍等价于在每个光标处插入同一份缩进文本。
+    ///
+    /// 这是 B10「同步编辑只做行内」边界的窄扩展：只动**行首缩进空白**，不动
+    /// 行内文字、不跨行拼接；列块与多光标本来就互斥，不在这里碰块态。
+    fn multi_indent_touched_lines(&mut self, outdent: bool, step: Option<usize>) -> bool {
+        let mut any_selection = self
+            .cursor_selection_offsets(self.anchor, self.cursor)
+            .is_some();
+        if !any_selection {
+            for ec in &self.extra_cursors {
+                if self
+                    .cursor_selection_offsets(ec.anchor, ec.cursor)
+                    .is_some()
+                {
+                    any_selection = true;
+                    break;
+                }
+            }
+        }
+        if !outdent && !any_selection {
+            // 与单光标无选区 Tab 同口径：自动/制表符写一个 `\t`、空格写 W 个；
+            // `multi_edit` 从后往前逐点应用，位置回填与单快照撤销都是现成的。
+            let unit = self.manual_tab_text();
+            return self
+                .multi_edit(MultiEditKind::Insert(&unit))
+                .unwrap_or(false);
+        }
+
+        // 每个光标（主 + 附加）触及的行范围：选区末点在某行行首时该行不算
+        // 触及（与 `touched_lines` 同一口径）；无选区＝光标所在行。
+        let mut lines: BTreeSet<usize> = BTreeSet::new();
+        let mut add_touched = |anchor: Option<CursorPos>, cursor: CursorPos| {
+            let (start, end) = match anchor {
+                Some(a) if (a.line, a.col) <= (cursor.line, cursor.col) => (a, cursor),
+                Some(a) => (cursor, a),
+                None => (cursor, cursor),
+            };
+            let last = if end.col == 0 && end.line > start.line {
+                end.line - 1
+            } else {
+                end.line
+            };
+            for line in start.line..=last {
+                lines.insert(line);
+            }
+        };
+        add_touched(self.anchor, self.cursor);
+        for ec in &self.extra_cursors {
+            add_touched(ec.anchor, ec.cursor);
+        }
+        // 文档以行界收尾时的幻影末行不参与缩进（与单光标 `nl_tail` 同口径）。
+        if self.last_char_is_line_break() {
+            lines.remove(&self.doc.line_count().saturating_sub(1));
+        }
+        if lines.is_empty() {
+            return false;
+        }
+
+        let outdent_width = step.unwrap_or(self.tab_width);
+        let indent_text = self.manual_tab_text();
+        let indent_chars = indent_text.chars().count() as isize;
+        // (行号, 插入文本, 删除字符数)——行号升序；应用时倒序，前面行的偏移
+        // 不受后面改写影响（只动行首，行数不变，所以行号坐标始终有效）。
+        let mut changes: Vec<(usize, String, usize)> = Vec::new();
+        let mut deltas: HashMap<usize, isize> = HashMap::new();
+        let mut min_start = usize::MAX;
+        for &line in &lines {
+            let start = self.doc.line_to_char(line);
+            if outdent {
+                let body = self.line_body_without_eol(line);
+                let stripped = strip_one_indent_unit(&body, outdent_width);
+                // `strip_one_indent_unit` 只吃 ASCII 的 `\t`/空格（一字节一字符），
+                // 所以字节差就是列差，也不必为了计数把长行整行扫一遍。
+                let removed = body.len().saturating_sub(stripped.len());
+                if removed > 0 {
+                    changes.push((line, String::new(), removed));
+                    deltas.insert(line, -(removed as isize));
+                    min_start = min_start.min(start);
+                }
+            } else {
+                changes.push((line, indent_text.clone(), 0));
+                deltas.insert(line, indent_chars);
+                min_start = min_start.min(start);
+            }
+        }
+        if changes.is_empty() {
+            return false; // 全部行都无空白可剥＝幂等 no-op，不产快照
+        }
+
+        self.goal_px = None;
+        self.break_typing(); // 一次缩进/反缩进打断打字组，且清两份组状态
+        self.snapshot(); // 全批一个快照＝一步撤销（抵消摘要在 undo/redo 对换）
+        for (line, insert, removed) in changes.iter().rev() {
+            let at = self.doc.line_to_char(*line);
+            if *removed > 0 {
+                self.doc.remove_range(at, at + *removed);
+            }
+            if !insert.is_empty() {
+                self.doc.insert(at, insert);
+            }
+        }
+        self.max_cols_stale = true;
+
+        // 列随所在行的行首增量平移；列 0 保持 0，反缩进落在被剥空白内的列
+        // 钳回 0（与单光标路径的 `shifted` 逐字同口径）。每个主/附加光标及其
+        // 选区锚点都按各自所在行结算，不能让附加光标留在旧坐标系里。
+        let shifted = |line: usize, col: usize| -> usize {
+            if col == 0 {
+                return 0;
+            }
+            match deltas.get(&line).copied().unwrap_or(0) {
+                d if d >= 0 => col + d as usize,
+                d => col.saturating_sub((-d) as usize),
+            }
+        };
+        self.cursor = CursorPos {
+            line: self.cursor.line,
+            col: shifted(self.cursor.line, self.cursor.col),
+        };
+        if let Some(anchor) = self.anchor {
+            self.anchor = Some(CursorPos {
+                line: anchor.line,
+                col: shifted(anchor.line, anchor.col),
+            });
+        }
+        for ec in &mut self.extra_cursors {
+            ec.cursor = CursorPos {
+                line: ec.cursor.line,
+                col: shifted(ec.cursor.line, ec.cursor.col),
+            };
+            if let Some(anchor) = ec.anchor {
+                ec.anchor = Some(CursorPos {
+                    line: anchor.line,
+                    col: shifted(anchor.line, anchor.col),
+                });
+            }
+        }
+        self.sort_dedup_cursors();
+        self.invalidate_highlight_from(min_start);
         self.ensure_visible();
         true
     }
@@ -909,21 +1062,22 @@ impl EditorCore {
 
     /// Tab↔空格互转：有选区只转触及块，无选区转全文档。返回是否改动。
     ///
-    /// - 制表位宽度 = 渲染层 `TAB_STOP_COLS`，转换与绘制对齐严格一致
+    /// - M2/I2：制表位宽度取本页生效宽度（默认自动仍是 4；I2 渲染层暂未接线）
     ///   （宽字符占 2 显示列也计入制表位推进，`中\tX` 的 Tab 落到列 4）；
     /// - 无变化时不动、不产快照（幂等 no-op）；行数不变 → 恒等映射，
     ///   书签原位保留。
     pub fn convert_tabs_spaces(&mut self, kind: TabSpaceKind) -> bool {
         let blk = self.collect_line_block();
+        let tab_width = self.tab_width;
         let mut changed = false;
         let lines: Vec<String> = blk
             .lines
             .iter()
             .map(|s| {
                 let t = match kind {
-                    TabSpaceKind::LeadingTabsToSpaces => expand_tabs_in(s, true, TAB_STOP_COLS),
-                    TabSpaceKind::AllTabsToSpaces => expand_tabs_in(s, false, TAB_STOP_COLS),
-                    TabSpaceKind::LeadingSpacesToTabs => entab_leading_ws(s, TAB_STOP_COLS),
+                    TabSpaceKind::LeadingTabsToSpaces => expand_tabs_in(s, true, tab_width),
+                    TabSpaceKind::AllTabsToSpaces => expand_tabs_in(s, false, tab_width),
+                    TabSpaceKind::LeadingSpacesToTabs => entab_leading_ws(s, tab_width),
                 };
                 // 长度可能碰巧相等（列 3 处的 1 个 Tab ↔ 1 空格），必须按值比对
                 changed |= t != *s;

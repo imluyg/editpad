@@ -446,11 +446,13 @@ pub fn manual_indent_unit(tab_behavior: TabBehavior, tab_width: usize) -> Indent
 }
 
 /// 带全局缩进设置的档位解析：
-/// - 自动：完整沿用 [`indent_unit_for`]（当前行风格 → 文档主导步长 → 兜底 4）；
+/// - 自动：沿用现行推断（当前行制表符起头 → 制表符；否则文档主导步长）；
+///   文档拿不到证据时，兜底一档改取传入的 `tab_width`（默认自动宽度仍是 4，
+///   所以旧调用与默认配置逐字不变；显式宽度在这里才真正当「兜底一把尺」）；
 /// - 制表符：固定一个 `\t`；
 /// - 空格：固定 `tab_width` 个空格（显式设置压过文档推断）。
 ///
-/// 只做纯解析；I1 不改任何调用它的编辑路径。
+/// 只做纯解析（I1 交付；I2 接入编辑路径）。
 pub fn indent_unit_with<I, S>(
     current_indent: &str,
     doc_lines: I,
@@ -462,7 +464,13 @@ where
     S: AsRef<str>,
 {
     match tab_behavior {
-        TabBehavior::Auto => indent_unit_for(current_indent, doc_lines),
+        TabBehavior::Auto => {
+            if current_indent.starts_with('\t') {
+                IndentUnit::Tab
+            } else {
+                dominant_indent(doc_lines).unwrap_or(IndentUnit::Spaces(tab_width.max(1)))
+            }
+        }
         TabBehavior::Tabs => IndentUnit::Tab,
         TabBehavior::Spaces => IndentUnit::spaces(tab_width),
     }

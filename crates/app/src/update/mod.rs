@@ -219,6 +219,12 @@ impl Editpad {
         tab.editor
             .borrow_mut()
             .set_edge_column(self.settings.edge_column);
+        // M2/I2：缩进宽度与 Tab 形态同口径下发（fresh_tab 幂等）。页面持
+        // 「生效值」；新建页、会话恢复页都经这里，不能只靠设置弹窗时补。
+        tab.editor.borrow_mut().set_tab_settings(
+            self.settings.effective_tab_width(),
+            self.settings.tab_behavior,
+        );
         // B12：变更历史边条同口径下发（fresh_tab 幂等；漏下发会让新标签页
         // 永远没有边条，而设置页仍显示开启）
         tab.editor
@@ -230,6 +236,19 @@ impl Editpad {
             .borrow_mut()
             .set_gutter_font(self.gutter_font_family.map(fonts::family_font));
         tab
+    }
+
+    /// M2/I2：把当前全局缩进偏好解析为页面生效值并下发给所有已开页。
+    /// 只写 `EditorCore` 的两个设置字段，不碰正文/脏态/撤销栈/缓存；
+    /// 设置宽度/形态的两条处理臂共用这一处，避免新页与旧页各读一份。
+    pub(crate) fn sync_tab_settings_to_tabs(&mut self) {
+        let tab_width = self.settings.effective_tab_width();
+        let tab_behavior = self.settings.tab_behavior;
+        for tab in &self.tabs {
+            tab.editor
+                .borrow_mut()
+                .set_tab_settings(tab_width, tab_behavior);
+        }
     }
 
     /// 进入 busy（对话框/IO 互斥）。P39 浮层化后的新约束：同时收起
@@ -487,6 +506,9 @@ impl Editpad {
         // issue #8：只读窗口的第一页是 `Default` 造的那一页（那时还不知道启动
         // 计划），状态建好之后补一次；`fresh_tab` 与 `Loaded` 结算是另外两处。
         state.apply_launch_defaults();
+        // M2/I2：boot 初始页走 Self::default() 的 Tab::empty()，不经过 fresh_tab；
+        // 在这里同口径补下发，后续建页/恢复页各自经 fresh_tab。
+        state.sync_tab_settings_to_tabs();
         {
             let mut ed = state.cur_handle.borrow_mut();
             ed.set_font_size(font_size);

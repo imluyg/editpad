@@ -117,18 +117,21 @@ impl Editpad {
                 self.persist_settings();
                 Task::none()
             }
-            // M2/I1：缩进偏好——只改配置并落盘；I1 不改文档、撤销栈或渲染。
+            // M2/I1/I2：缩进偏好——写配置、落盘，并把解析后的页面生效值下发给
+            // 所有已开页；只改 EditorCore 的设置字段，不碰文档/脏态/撤销栈/渲染。
             Message::SettingsTabWidthDelta(delta) => {
                 use editpad_core::settings::{MAX_TAB_WIDTH, TAB_WIDTH_AUTO};
                 let next = (self.settings.tab_width as i32 + delta)
                     .clamp(TAB_WIDTH_AUTO as i32, MAX_TAB_WIDTH as i32)
                     as u8;
                 self.settings.tab_width = next;
+                self.sync_tab_settings_to_tabs();
                 self.persist_settings();
                 Task::none()
             }
             Message::SettingsTabBehaviorCycled => {
                 self.settings.tab_behavior = self.settings.tab_behavior.next();
+                self.sync_tab_settings_to_tabs();
                 self.persist_settings();
                 Task::none()
             }

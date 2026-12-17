@@ -52,7 +52,7 @@ impl EditorCore {
 
     /// 维持「文档位序升序、同位去重（优先保留带选区者）」的不变量。
     /// 主光标位置不参与去重——附加光标落在主光标位即无意义，新增时拒。
-    fn sort_dedup_cursors(&mut self) {
+    pub(crate) fn sort_dedup_cursors(&mut self) {
         self.extra_cursors
             .sort_by_key(|e| (e.cursor.line, e.cursor.col, e.anchor.is_none()));
         self.extra_cursors
@@ -276,7 +276,7 @@ impl EditorCore {
 
     /// 光标的非空选区字符偏移区间（无选区/零宽 = None）。主光标与附加
     /// 光标共用：附加光标的 anchor 语义与主 anchor 相同（anchor..cursor）。
-    fn cursor_selection_offsets(
+    pub(crate) fn cursor_selection_offsets(
         &self,
         anchor: Option<CursorPos>,
         cursor: CursorPos,
