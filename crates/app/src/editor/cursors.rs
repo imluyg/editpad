@@ -252,6 +252,7 @@ impl EditorCore {
                 self.doc.line_count(),
                 self.wrap_max_cols(),
                 self.wrap_max_px(),
+                self.tab_width,
             );
             let real_xs = self.trusted_xs(pos.line, &text);
             let breaks = w.segments_of(pos.line, &text, real_xs);

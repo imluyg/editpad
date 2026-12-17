@@ -7,10 +7,96 @@ use super::*;
 /// P115：组字串实测宽（px）：与正文绘制同源的整串 shaping 末项（连字/
 /// 混合宽度如实反映）；失败（字体未就绪）回退列模型保守宽（组字是
 /// 瞬态，占位偏移误差可接受）。
-pub(super) fn measure_preedit_w(font: Font, size: f32, preedit: &str) -> f32 {
-    shape_row_xs(font, size, preedit)
+pub(super) fn measure_preedit_w(font: Font, size: f32, preedit: &str, tab_width: usize) -> f32 {
+    shape_row_xs_with_width(font, size, preedit, tab_width)
         .and_then(|xs| xs.last().copied())
-        .unwrap_or_else(|| display_cols(preedit) * size * 0.5625)
+        .unwrap_or_else(|| display_cols_with_width(preedit, tab_width) * size * 0.5625)
+}
+
+/// 一段**不含 Tab**文本的原生段落绘制（沿用 I2 前同一 `Text` 形状）。
+#[allow(clippy::too_many_arguments)]
+fn fill_text_plain(
+    renderer: &mut iced::Renderer,
+    font: Font,
+    size: f32,
+    lh: f32,
+    content: String,
+    x: f32,
+    y: f32,
+    color: Color,
+    clip: Rectangle,
+) {
+    if content.is_empty() {
+        return;
+    }
+    renderer.fill_text(
+        core_text::Text {
+            content,
+            bounds: Size::new(f32::INFINITY, lh),
+            size: Pixels(size),
+            line_height: core_text::LineHeight::Absolute(Pixels(lh)),
+            font,
+            align_x: core_text::Alignment::Default,
+            align_y: alignment::Vertical::Top,
+            shaping: core_text::Shaping::Advanced,
+            wrapping: core_text::Wrapping::None,
+        },
+        Point::new(x, y),
+        color,
+        clip,
+    );
+}
+
+/// M2/I3：把含 Tab 的文本切片 `[lo, hi)` 按**非 Tab 块**分别画，块的左缘由
+/// 调用方按页面生效宽度 shaping 出的真实 x（`x_at`）给出。cosmic-text/iced
+/// 的段落内部把 `\t` 固定排成 8 个空格且无 per-paragraph API；若整段仍交给它
+/// 画，字形就会落在 8 列的旧位置，与行布局/命中/参考线的 W 列模型分叉。
+/// 非 Tab 块原样沿用 `fill_text_plain`，因此不含 Tab 的路径调用方不会走这里。
+#[allow(clippy::too_many_arguments)]
+fn fill_text_chunks(
+    renderer: &mut iced::Renderer,
+    font: Font,
+    size: f32,
+    lh: f32,
+    text: &str,
+    lo: usize,
+    hi: usize,
+    x_at: impl Fn(usize) -> f32,
+    y: f32,
+    color: Color,
+    clip: Rectangle,
+) {
+    if lo >= hi {
+        return;
+    }
+    let mut chunk = String::new();
+    let mut chunk_start: Option<usize> = None;
+    for (off, ch) in text.chars().skip(lo).take(hi - lo).enumerate() {
+        let col = lo + off;
+        if ch == '\t' {
+            if let Some(st) = chunk_start.take() {
+                fill_text_plain(
+                    renderer,
+                    font,
+                    size,
+                    lh,
+                    std::mem::take(&mut chunk),
+                    x_at(st),
+                    y,
+                    color,
+                    clip,
+                );
+            }
+        } else {
+            if chunk_start.is_none() {
+                chunk_start = Some(col);
+            }
+            chunk.push(ch);
+        }
+    }
+    if let Some(st) = chunk_start {
+        fill_text_plain(renderer, font, size, lh, chunk, x_at(st), y, color, clip);
+    }
 }
 /// P115：正文列区间 `[lo, hi)` 的单片绘制（组字三段式复用；也承载原
 /// 折行/关态两分支的整段/整行路径，pixel 批守护等价）。`seg_start` =
@@ -45,22 +131,26 @@ pub(super) fn paint_text_slice(
         if segment.is_empty() {
             return;
         }
-        renderer.fill_text(
-            core_text::Text {
-                content: segment,
-                bounds: Size::new(f32::INFINITY, lh),
-                size: Pixels(size),
-                line_height: core_text::LineHeight::Absolute(Pixels(lh)),
+        if segment.contains('\t') {
+            let lens = core.line_display_len(line);
+            let base = core.px_of_len(line, text, lo, lens);
+            let start = x0 + dx;
+            fill_text_chunks(
+                renderer,
                 font,
-                align_x: core_text::Alignment::Default,
-                align_y: alignment::Vertical::Top,
-                shaping: core_text::Shaping::Advanced,
-                wrapping: core_text::Wrapping::None,
-            },
-            Point::new(x0 + dx, y),
-            color,
-            clip,
-        );
+                size,
+                lh,
+                text,
+                lo,
+                hi,
+                |col| start + core.px_of_len(line, text, col, lens) - base,
+                y,
+                color,
+                clip,
+            );
+        } else {
+            fill_text_plain(renderer, font, size, lh, segment, x0 + dx, y, color, clip);
+        }
     } else {
         // O-2：本行字符数提到 run 循环外——`px_of` 内部每次调用都要数一遍列，
         // 每个高亮 run 要取两次像素（5MB 单行上即每帧百万次字符扫描）。
@@ -81,27 +171,31 @@ pub(super) fn paint_text_slice(
                 - core.px_of_len(line, text, seg_start, lens)
                 + dx;
             let [r, g, b, a] = run.color;
-            renderer.fill_text(
-                core_text::Text {
-                    content: segment,
-                    bounds: Size::new(f32::INFINITY, lh),
-                    size: Pixels(size),
-                    line_height: core_text::LineHeight::Absolute(Pixels(lh)),
-                    font,
-                    align_x: core_text::Alignment::Default,
-                    align_y: alignment::Vertical::Top,
-                    shaping: core_text::Shaping::Advanced,
-                    wrapping: core_text::Wrapping::None,
-                },
-                Point::new(x0 + offset_px, y),
-                Color::from_rgba8(
-                    (r * 255.0).round() as u8,
-                    (g * 255.0).round() as u8,
-                    (b * 255.0).round() as u8,
-                    a,
-                ),
-                clip,
+            let run_color = Color::from_rgba8(
+                (r * 255.0).round() as u8,
+                (g * 255.0).round() as u8,
+                (b * 255.0).round() as u8,
+                a,
             );
+            let start = x0 + offset_px;
+            if segment.contains('\t') {
+                let base = core.px_of_len(line, text, s, lens);
+                fill_text_chunks(
+                    renderer,
+                    font,
+                    size,
+                    lh,
+                    text,
+                    s,
+                    e,
+                    |col| start + core.px_of_len(line, text, col, lens) - base,
+                    y,
+                    run_color,
+                    clip,
+                );
+            } else {
+                fill_text_plain(renderer, font, size, lh, segment, start, y, run_color, clip);
+            }
         }
     }
 }
@@ -152,22 +246,34 @@ pub(super) fn paint_composed_segment(
         }
         let bx = s_xs[bs.min(s_xs.len().saturating_sub(1))];
         let lo_x = s_xs[lo.min(s_xs.len().saturating_sub(1))];
-        renderer.fill_text(
-            core_text::Text {
-                content: seg,
-                bounds: Size::new(f32::INFINITY, lh),
-                size: Pixels(size),
-                line_height: core_text::LineHeight::Absolute(Pixels(lh)),
+        if seg.contains('\t') {
+            let last = s_xs.len().saturating_sub(1);
+            fill_text_chunks(
+                renderer,
                 font,
-                align_x: core_text::Alignment::Default,
-                align_y: alignment::Vertical::Top,
-                shaping: core_text::Shaping::Advanced,
-                wrapping: core_text::Wrapping::None,
-            },
-            Point::new(x0 + (lo_x - bx), y),
-            color,
-            clip,
-        );
+                size,
+                lh,
+                s,
+                lo,
+                hi,
+                |col| x0 + (s_xs[col.min(last)] - bx),
+                y,
+                color,
+                clip,
+            );
+        } else {
+            fill_text_plain(
+                renderer,
+                font,
+                size,
+                lh,
+                seg,
+                x0 + (lo_x - bx),
+                y,
+                color,
+                clip,
+            );
+        }
     };
     // 前文块 [bs, col_p)
     if bs < col_p {

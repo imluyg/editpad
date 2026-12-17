@@ -225,6 +225,8 @@ mod hits;
 mod indent_i1;
 // M2/I2：生效宽度/形态接入编辑语义（Tab/缩进/去缩进/转换/智能缩进/多光标/列块）。
 mod indent_i2;
+// M2/I3：渲染几何接入页面生效宽度。
+mod indent_i3;
 // 第 403 轮：转 Markdown 表格（选区作用域 / 已是表格的回声 / 只读闸）
 mod md_table;
 // P312（C11）：Alt+←/→ 跳转历史的键位通道与只读守卫

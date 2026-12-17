@@ -3,7 +3,7 @@
 //! 设计文档（第 68 轮入库，仅本地保留）。本模块提供两块
 //! 纯逻辑地基，供 Phase 1 后续轮接线 draw/hit_test/motion：
 //!
-//! * [`wrap_breaks`]：按**显示列**（与渲染 `char_cols` 同源：宽字符 2、
+//! * [`wrap_breaks_with_width`]：按**显示列**（与渲染 `char_cols_with_width` 同源：宽字符 2、
 //!   Tab 推进制表位）把逻辑行切为若干视觉段的段首列向量；
 //! * [`WrapIndex`]：Fenwick（BIT）视觉段计数前缀 + 行断点 memo +
 //!   内容代次失效——`prefix_rows(line)` 与 `total()` 均 O(log n)，
@@ -18,7 +18,9 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use super::metrics::char_cols;
+#[cfg(test)]
+use super::metrics::{char_cols, TAB_STOP_COLS};
+use super::metrics::{char_cols_with_width, is_wide};
 
 /// 按显示列把逻辑行正文切为视觉段。返回**段首列**向量（恒含 0）。
 ///
@@ -37,7 +39,7 @@ use super::metrics::char_cols;
 /// 超出栏宽（行尾那列被右缘裁掉），同一行在两条路径上段数与落点都不一样。
 /// 现在宽度只来自一份绝对列前缀表，段宽＝两端相减，不再有为折点回退而写的
 /// 第二次累计（那正是"两份算式各说各话"的形状）。
-pub(crate) fn wrap_breaks(body: &str, max_cols: usize) -> Vec<usize> {
+pub(crate) fn wrap_breaks_with_width(body: &str, max_cols: usize, tab_width: usize) -> Vec<usize> {
     let max_cols = max_cols.max(1);
     let chars: Vec<char> = body.chars().collect();
     // 绝对显示列前缀：`abs_at[i]` = 第 i 个字符**之前**已占用的显示列。
@@ -46,7 +48,7 @@ pub(crate) fn wrap_breaks(body: &str, max_cols: usize) -> Vec<usize> {
     let mut col = 0usize;
     abs_at.push(col);
     for &c in &chars {
-        col += char_cols(c, col) as usize;
+        col += char_cols_with_width(c, col, tab_width) as usize;
         abs_at.push(col);
     }
 
@@ -64,6 +66,12 @@ pub(crate) fn wrap_breaks(body: &str, max_cols: usize) -> Vec<usize> {
     breaks
 }
 
+/// 旧默认 4 列的列模型折行入口（测试/无页面上下文用；生产走 `_with_width`）。
+#[cfg(test)]
+pub(crate) fn wrap_breaks(body: &str, max_cols: usize) -> Vec<usize> {
+    wrap_breaks_with_width(body, max_cols, TAB_STOP_COLS)
+}
+
 /// 断点优选（v2，设计 §3.1 词边界优先 + 行首禁则回避）。
 ///
 /// 在 `[seg_start+1, i]` 内**自右向左**找最后一个断行机会——前一字符
@@ -78,8 +86,10 @@ fn choose_break(chars: &[char], seg_start: usize, i: usize) -> usize {
         let prev = chars[j - 1];
         if prev.is_whitespace()
             || prev == '-'
-            || char_cols(prev, 0) >= 2.0
-            || char_cols(chars[j], 0) >= 2.0
+            || is_wide(prev)
+            || prev == '\t'
+            || is_wide(chars[j])
+            || chars[j] == '\t'
         {
             b = j;
             break;
@@ -105,12 +115,12 @@ fn is_head_forbidden(c: char) -> bool {
 /// `shape_row_xs` 的输出；要求单调非降）；`body` = 行正文（与 `xs`
 /// 同序，供断点优选的字符分类——词边界/禁则判定，见 [`choose_break`]）。
 ///
-/// 断点语义与 [`wrap_breaks`] 一致（段首列向量、恒含 0、恰好压线不产
+/// 断点语义与 [`wrap_breaks_with_width`] 一致（段首列向量、恒含 0、恰好压线不产
 /// 空段），但段宽累计用真实 advance——非等宽字体（CJK 全宽 ≠ 2×半宽
 /// 实测列宽、用户自选比例字体）下列模型的「1 列 = char_w」不再成立，
 /// 用列模型断行会在每段尾部留下系统性空白（第 75 轮实测：28px 字号
 /// CJK 文本段尾缺 ~10% ≈ 6 字符）。真实 xs 由控件层每帧注入（与正文
-/// 绘制同段落、同 shaping），无注入时调用方回退列模型 [`wrap_breaks`]。
+/// 绘制同段落、同 shaping），无注入时调用方回退列模型 [`wrap_breaks_with_width`]。
 ///
 /// * `max_px` = 段宽预算（像素）；≤0 防御为 1px；
 /// * 单字符超宽（emoji/超大字）自动自成一格，不产生空段（k==prev 时
@@ -260,6 +270,7 @@ impl WrapIndex {
         max_cols: usize,
         max_px: f32,
         real_xs: Option<&[f32]>,
+        tab_width: usize,
         fetch: impl FnOnce() -> Rc<str>,
     ) -> Rc<Vec<usize>> {
         let pixel = real_xs.is_some();
@@ -274,7 +285,7 @@ impl WrapIndex {
             // 非等宽/CJK 字体下也贴满右缘（列模型对非常规字距系统性
             // 留白：28px 字号 CJK 实测段尾缺 ~10% ≈ 6 字符）
             Some(xs) => pixel_breaks(xs, max_px, &body),
-            None => wrap_breaks(&body, max_cols),
+            None => wrap_breaks_with_width(&body, max_cols, tab_width),
         });
         let seg = breaks.len() as u32;
         let diff = seg as i64 - self.seg_now[line] as i64;
@@ -295,8 +306,11 @@ impl WrapIndex {
         max_cols: usize,
         max_px: f32,
         real_xs: Option<&[f32]>,
+        tab_width: usize,
     ) -> Rc<Vec<usize>> {
-        self.breaks_of(line, max_cols, max_px, real_xs, || Rc::from(body))
+        self.breaks_of(line, max_cols, max_px, real_xs, tab_width, || {
+            Rc::from(body)
+        })
     }
 
     /// 逻辑行 `line` 首个视觉行的行号（之前所有行的段数和）。
@@ -358,6 +372,9 @@ pub(crate) struct WrapCache {
     pub(crate) max_cols: usize,
     /// 最近同步的段宽像素预算（真实字形断行路径用，P96）。
     pub(crate) max_px: f32,
+    /// M2/I3：最近同步的页面生效制表位宽度（列模型回退路径用）——与
+    /// 列/像素预算同等作为整表失效键，宽度变了旧断点 memo 不得复用。
+    pub(crate) tab_width: usize,
     pub(crate) index: WrapIndex,
     /// 最近同步的逻辑行数。
     last_lines: usize,
@@ -371,6 +388,7 @@ impl WrapCache {
             enabled: false,
             max_cols: 1,
             max_px: 100.0,
+            tab_width: 4,
             index: WrapIndex {
                 bit: vec![0],
                 seg_now: vec![],
@@ -393,10 +411,11 @@ impl WrapCache {
     }
 
     /// 开启软换行：整表重置起步（每行暂记 1 段，可见行随查询填充收敛）。
-    pub(crate) fn enable(&mut self, lines: usize, max_cols: usize, max_px: f32) {
+    pub(crate) fn enable(&mut self, lines: usize, max_cols: usize, max_px: f32, tab_width: usize) {
         self.enabled = true;
         self.max_cols = max_cols.max(1);
         self.max_px = max_px.max(1.0);
+        self.tab_width = tab_width.max(1);
         self.index.reset(lines);
         self.last_lines = lines;
         self.needs_reconcile = true;
@@ -476,12 +495,20 @@ impl WrapCache {
 
     /// 查询入口兜底同步：列/像素预算或行数与现状不符（窗口缩放/字号变更/
     /// gutter 变宽/行数变化漏网）即整表重置（设计 §3.2「宽 W 变化→全清」）。
-    pub(crate) fn ensure_synced(&mut self, lines: usize, max_cols: usize, max_px: f32) {
+    pub(crate) fn ensure_synced(
+        &mut self,
+        lines: usize,
+        max_cols: usize,
+        max_px: f32,
+        tab_width: usize,
+    ) {
         let mc = max_cols.max(1);
         let mpx = max_px.max(1.0);
-        if mc != self.max_cols || (mpx - self.max_px).abs() > 0.5 {
+        let tw = tab_width.max(1);
+        if mc != self.max_cols || (mpx - self.max_px).abs() > 0.5 || tw != self.tab_width {
             self.max_cols = mc;
             self.max_px = mpx;
+            self.tab_width = tw;
             self.index.reset(lines);
             self.last_lines = lines;
             self.needs_reconcile = true;
@@ -504,8 +531,14 @@ impl WrapCache {
         body: &str,
         real_xs: Option<&[f32]>,
     ) -> Rc<Vec<usize>> {
-        self.index
-            .set_line(line, body, self.max_cols, self.max_px, real_xs)
+        self.index.set_line(
+            line,
+            body,
+            self.max_cols,
+            self.max_px,
+            real_xs,
+            self.tab_width,
+        )
     }
 
     /// P291：正文惰性版（[`WrapIndex::breaks_of`]）——memo 命中时**不求值** `fetch`。
@@ -516,8 +549,14 @@ impl WrapCache {
         real_xs: Option<&[f32]>,
         fetch: impl FnOnce() -> Rc<str>,
     ) -> Rc<Vec<usize>> {
-        self.index
-            .breaks_of(line, self.max_cols, self.max_px, real_xs, fetch)
+        self.index.breaks_of(
+            line,
+            self.max_cols,
+            self.max_px,
+            real_xs,
+            self.tab_width,
+            fetch,
+        )
     }
 }
 
@@ -631,7 +670,7 @@ mod tests {
         idx.reset(bodies.len());
         assert_eq!(idx.total(), 3, "重置后每行暂记 1 段");
         for (i, b) in bodies.iter().enumerate() {
-            idx.set_line(i, b, 12, 10.0 * 12.0, None);
+            idx.set_line(i, b, 12, 10.0 * 12.0, None, TAB_STOP_COLS);
         }
         // 段数：short(1) + 长行(?) + x(1)；长行 27 列 / 12 → 3 段
         let long = wrap_breaks(bodies[1], 12).len() as u32;
@@ -652,16 +691,16 @@ mod tests {
             gen: 0,
         };
         idx.reset(1);
-        idx.set_line(0, "aaaa", 2, 20.0, None); // 2 段
+        idx.set_line(0, "aaaa", 2, 20.0, None, TAB_STOP_COLS); // 2 段
         assert_eq!(idx.total(), 2);
         idx.bump_gen();
         // 同代 memo 失效：同内容重算 → 结果一致（BIT 差值 0，不重复累加）
-        idx.set_line(0, "aaaa", 2, 20.0, None);
+        idx.set_line(0, "aaaa", 2, 20.0, None, TAB_STOP_COLS);
         assert_eq!(idx.total(), 2, "同内容重算不得重复计段");
         // ⚠️ 内容突变必须先推进代次（接线契约：正文突变汇点调用
         // bump_gen）——否则同 gen 命中上次写入的 memo 会读到旧断点
         idx.bump_gen();
-        idx.set_line(0, "aaaaaaa", 2, 20.0, None); // 4 段
+        idx.set_line(0, "aaaaaaa", 2, 20.0, None, TAB_STOP_COLS); // 4 段
         assert_eq!(idx.total(), 4, "内容变长：代次推进后重算，段数差值正确更新");
     }
 
@@ -733,8 +772,8 @@ mod tests {
             gen: 0,
         };
         idx.reset(2);
-        idx.set_line(0, "aaaaaaaa", 4, 40.0, None); // 2 段
-        idx.set_line(1, "bb", 4, 40.0, None);
+        idx.set_line(0, "aaaaaaaa", 4, 40.0, None, TAB_STOP_COLS); // 2 段
+        idx.set_line(1, "bb", 4, 40.0, None, TAB_STOP_COLS);
         assert_eq!(idx.total(), 3);
         // 行数变化：整表重置（每行 1 段起步）
         idx.reset(4);
@@ -742,7 +781,7 @@ mod tests {
         assert_eq!(idx.prefix_rows(3), 3);
         // 重新填充后收敛
         for (i, b) in ["a", "bbbbbbbb", "", "c"].iter().enumerate() {
-            idx.set_line(i, b, 4, 40.0, None);
+            idx.set_line(i, b, 4, 40.0, None, TAB_STOP_COLS);
         }
         assert_eq!(idx.total(), 1 + 2 + 1 + 1);
     }
@@ -765,7 +804,7 @@ mod tests {
     fn wrap_cache_enable_edit_and_ensure_sync_paths() {
         let mut wc = WrapCache::new();
         assert!(!wc.enabled);
-        wc.enable(2, 4, 40.0);
+        wc.enable(2, 4, 40.0, TAB_STOP_COLS);
         assert!(wc.enabled);
         assert_eq!(wc.index.total(), 2, "开启即整表重置，每行暂记 1 段");
         wc.segments_of(0, "aaaaaaaa", None); // 2 段（列模型）
@@ -782,7 +821,7 @@ mod tests {
         wc.segments_of(1, "bbbbbbbb", Some(&xs)); // max_px 40 → 4 字符/段
         assert_eq!(wc.index.total(), 4);
         // 预算变化：兜底全清
-        wc.ensure_synced(3, 9, 90.0);
+        wc.ensure_synced(3, 9, 90.0, TAB_STOP_COLS);
         assert_eq!(wc.index.total(), 3, "预算变化整表重置为 1 段/行");
         // 关闭开关不影响缓存同步
         wc.disable();

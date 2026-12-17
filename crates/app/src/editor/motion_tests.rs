@@ -544,7 +544,16 @@ fn injected_row_layout_matches_real_shaping() {
         };
         assert_eq!(xs.len(), chars.len() + 1, "行 {text:?} 布局长度 = 字符数+1");
         // xs[k] = 第 k 字符起点 = 前 k 个字符的真实总宽（k=0 → 0）
+        //
+        // M2/I3 有意改判：`measure_text_advance` 是 iced/cosmic 的原生段落，
+        // 它内部把 Tab 固定排成 8 个空格；产品自 I3 起按页面生效宽度（这里
+        // 裸 `shape_row_xs` = 默认 4）排 Tab，不再沿用那个隐式 8 列。含 Tab
+        // 的前缀/整行不能再用原生段落当 oracle，交给 `indent_i3` 的显式宽度
+        // 真值表与像素护栏；本用例的独立 oracle 只覆盖不含 Tab 的文本。
         for (k, _ch) in chars.iter().enumerate() {
+            if k > 0 && chars[..k].contains(&'\t') {
+                continue;
+            }
             let prefix: String = chars[..k].iter().collect();
             let Some(real) = measure_text_advance(font, 16.0, &prefix) else {
                 continue;
@@ -561,20 +570,29 @@ fn injected_row_layout_matches_real_shaping() {
                 xs[k]
             );
         }
-        let Some(real_total) = measure_text_advance(font, 16.0, text) else {
-            continue;
-        };
-        let delta_tail = (xs[chars.len()] - real_total).abs();
-        if delta_tail > worst {
-            worst = delta_tail;
-            worst_line = text.to_string();
+        let raw_total = measure_text_advance(font, 16.0, text);
+        if !text.contains('\t') {
+            let Some(real_total) = raw_total else {
+                continue;
+            };
+            let delta_tail = (xs[chars.len()] - real_total).abs();
+            if delta_tail > worst {
+                worst = delta_tail;
+                worst_line = text.to_string();
+            }
+            assert!(
+                delta_tail < 0.5,
+                "行 {text:?} 行尾 注入 {:.2}px ≠ 真实 {real_total:.2}px",
+                xs[chars.len()]
+            );
         }
-        assert!(
-            delta_tail < 0.5,
-            "行 {text:?} 行尾 注入 {:.2}px ≠ 真实 {real_total:.2}px",
-            xs[chars.len()]
-        );
         // 文档输出：列模型在此行的偏差（说明「未注入回退」的兜底量级）
+        // 含 Tab 行没有原生段落 oracle（它固定 8 列），文档输出取注入表自身行尾。
+        let real_total = if text.contains('\t') {
+            xs[chars.len()]
+        } else {
+            raw_total.unwrap_or(0.0)
+        };
         let mut model_cols = 0f32;
         for ch in chars.iter() {
             let w = char_cols(*ch, model_cols as usize);

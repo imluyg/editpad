@@ -61,8 +61,10 @@ pub(crate) fn is_wide(c: char) -> bool {
     )
 }
 
-/// 字符 `c` 位于显示列 `col` 时占据的宽度（列数）。
-/// Tab 推进到下一个 [`TAB_STOP_COLS`] 制表位，至少占 1 列。
+/// 字符 `c` 位于显示列 `col` 时占据的宽度（列数）——旧默认 4 列入口
+/// （测试与没有页面上下文的纯函数用；生产渲染/导航改读页面生效宽度的
+/// [`char_cols_with_width`]）。
+#[cfg(test)]
 pub(crate) fn char_cols(c: char, col: usize) -> f32 {
     char_cols_with_width(c, col, TAB_STOP_COLS)
 }
@@ -71,7 +73,7 @@ pub(crate) fn char_cols(c: char, col: usize) -> f32 {
 ///
 /// 非 Tab 字符仍按既有等宽假设（CJK/全角 2 列、其余 1 列），与宽度无关；
 /// Tab 的列推进统一走 core 的 [`editpad_core::indent::tab_stop_advance`]。
-/// [`char_cols`] 只是传 `TAB_STOP_COLS` 的旧入口，默认结果不变。
+/// `char_cols` 只是传 `TAB_STOP_COLS` 的旧入口，默认结果不变（仅测试构建）。
 pub(crate) fn char_cols_with_width(c: char, col: usize, tab_width: usize) -> f32 {
     match c {
         '\t' => editpad_core::indent::tab_stop_advance(col, tab_width) as f32,
@@ -86,32 +88,41 @@ pub(crate) fn char_cols_with_width(c: char, col: usize, tab_width: usize) -> f32
 }
 
 /// P132（路线图 C4）：行首缩进的**显示列数**（缩进参考线定位用）。
-/// 口径与渲染制表位同源：空格计 1 列、Tab 跳到下一个 [`TAB_STOP_COLS`]
-/// 制表位——只统计行首连续空白（首个非空白字符即止；宽字符属内容，
-/// 一律不算缩进）。
+/// 口径与渲染制表位同源：空格计 1 列、Tab 跳到下一个 `tab_width` 制表位——
+/// 只统计行首连续空白（首个非空白字符即止；宽字符属内容，一律不算缩进）。
 ///
 /// P278：入参为字符迭代器而非 `&str`，因为绘制层每可见行都要问一次这件
 /// 事——喂 rope 的零拷贝字符流（`EditorCore::line_leading_indent_cols`）
 /// 就只扫行首那几个字符，喂整行字符串则要先物化几千字符。
 /// 遇到首个非空白即止，故行尾换行符天然终结扫描，纯空白行也越不到下一行
 /// 的缩进上去。
-pub(crate) fn leading_indent_cols_of(chars: impl Iterator<Item = char>) -> usize {
+pub(crate) fn leading_indent_cols_of_with_width(
+    chars: impl Iterator<Item = char>,
+    tab_width: usize,
+) -> usize {
+    let tab_width = tab_width.max(1);
     let mut col = 0usize;
     for ch in chars {
         match ch {
             ' ' => col += 1,
-            '\t' => col += TAB_STOP_COLS - (col % TAB_STOP_COLS),
+            '\t' => col += editpad_core::indent::tab_stop_advance(col, tab_width),
             _ => break,
         }
     }
     col
 }
 
-/// [`display_cols_chars`] 的 `&str` 门面（算式只有那一份）。
+/// 旧默认 4 列入口（仅测试/无页面上下文用）。
+#[cfg(test)]
+pub(crate) fn leading_indent_cols_of(chars: impl Iterator<Item = char>) -> usize {
+    leading_indent_cols_of_with_width(chars, TAB_STOP_COLS)
+}
+
+/// [`display_cols_chars_with_width`] 的 `&str` 门面（算式只有那一份）。
 /// 调用方手上已经有整行文本时用它；只想知道一行多宽时**别**为它先物化整行，
 /// 直接喂字符流（见 `EditorCore::line_body_chars`）。
-pub(crate) fn display_cols(text: &str) -> f32 {
-    display_cols_chars(text.chars())
+pub(crate) fn display_cols_with_width(text: &str, tab_width: usize) -> f32 {
+    display_cols_chars_with_width(text.chars(), tab_width)
 }
 
 /// 文本的显示列数（1 列 = `EditorCore::char_width` 像素）——吃字符流。
@@ -119,24 +130,39 @@ pub(crate) fn display_cols(text: &str) -> f32 {
 /// 第 207 轮（场景①「打开 50MB 单行日志」）：这里原先只有一个 `&str` 版本，
 /// 于是"量一行有多宽"必须先物化整行；单行文档里"整行"就是整份文件，打开一次
 /// 要多抄一份。改成字符流口径（`Document::chars_from` 零拷贝），算式只留这一份。
-pub(crate) fn display_cols_chars(text: impl Iterator<Item = char>) -> f32 {
+pub(crate) fn display_cols_chars_with_width(
+    text: impl Iterator<Item = char>,
+    tab_width: usize,
+) -> f32 {
     let mut col = 0usize;
     for c in text {
-        col += char_cols(c, col) as usize;
+        col += char_cols_with_width(c, col, tab_width) as usize;
     }
     col as f32
 }
 
-/// 第 `col` 个字符之前的字符所占显示宽度（像素）；`col` 为字符索引。
-pub(crate) fn prefix_width(text: &str, col: usize) -> f32 {
+/// 旧默认 4 列入口（仅测试用）。
+#[cfg(test)]
+pub(crate) fn display_cols_chars(text: impl Iterator<Item = char>) -> f32 {
+    display_cols_chars_with_width(text, TAB_STOP_COLS)
+}
+
+/// 第 `col` 个字符之前的字符所占显示宽度（以列宽为单位）；`col` 为字符索引。
+pub(crate) fn prefix_width_with_width(text: &str, col: usize, tab_width: usize) -> f32 {
     let mut width = 0f32;
     for (i, c) in text.chars().enumerate() {
         if i >= col {
             break;
         }
-        width += char_cols(c, width as usize);
+        width += char_cols_with_width(c, width as usize, tab_width);
     }
     width
+}
+
+/// 旧默认 4 列入口（仅测试用）。
+#[cfg(test)]
+pub(crate) fn prefix_width(text: &str, col: usize) -> f32 {
+    prefix_width_with_width(text, col, TAB_STOP_COLS)
 }
 
 /// 关态横向剔除的左右安全余量（字符数）。见 [`visible_window_of_xs`]。
@@ -193,8 +219,32 @@ pub(crate) fn char_prefix_end(text: &str, n: usize) -> usize {
 /// `band_right`（`xs.last()`），盖不住就按倍扩展、直到盖住或扩成整行——所以
 /// 不依赖「一个字符有几个像素」这类字体假设，比例字体／全宽字符／连字都照样成立。
 ///
-/// 返回的表就是 [`shape_row_xs`] 对该前缀的输出：`xs.len() - 1` = 表能定位到第几
+/// 返回的表就是 [`shape_row_xs_with_width`] 对该前缀的输出：`xs.len() - 1` = 表能定位到第几
 /// 个字符（调用方按这个数判"够不够"）。扩到整行时与改前逐字节同一条路径。
+pub(crate) fn shape_row_xs_covering_with_width(
+    font: Font,
+    size: f32,
+    text: &str,
+    want: usize,
+    band_right: f32,
+    lens: usize,
+    tab_width: usize,
+) -> Option<Vec<f32>> {
+    let mut n = want;
+    loop {
+        let table =
+            shape_row_xs_with_width(font, size, &text[..char_prefix_end(text, n)], tab_width)?;
+        let covered = table.len().saturating_sub(1);
+        // 三条收口：盖住了右缘／已经数到行尾／已经扩成整行（= 既有口径）
+        if table.last().copied().unwrap_or(0.0) >= band_right || covered >= lens || n >= lens {
+            return Some(table);
+        }
+        n = (n.saturating_mul(2).max(n + 1)).min(lens);
+    }
+}
+
+/// 旧默认 4 列的覆盖前缀 shaping 入口（仅测试/无页面上下文用；生产走 `_with_width`）。
+#[cfg(test)]
 pub(crate) fn shape_row_xs_covering(
     font: Font,
     size: f32,
@@ -203,16 +253,7 @@ pub(crate) fn shape_row_xs_covering(
     band_right: f32,
     lens: usize,
 ) -> Option<Vec<f32>> {
-    let mut n = want;
-    loop {
-        let table = shape_row_xs(font, size, &text[..char_prefix_end(text, n)])?;
-        let covered = table.len().saturating_sub(1);
-        // 三条收口：盖住了右缘／已经数到行尾／已经扩成整行（= 既有口径）
-        if table.last().copied().unwrap_or(0.0) >= band_right || covered >= lens || n >= lens {
-            return Some(table);
-        }
-        n = (n.saturating_mul(2).max(n + 1)).min(lens);
-    }
+    shape_row_xs_covering_with_width(font, size, text, want, band_right, lens, TAB_STOP_COLS)
 }
 
 /// P453：用**上一版**的行布局表推出这一版的（单行纯插入/纯删除之后的增量）。
@@ -234,6 +275,7 @@ pub(crate) fn patch_row_layout(
     col: usize,
     font: Font,
     size: f32,
+    tab_width: usize,
 ) -> Option<Vec<f32>> {
     if old.len() < 2 {
         return None;
@@ -258,7 +300,7 @@ pub(crate) fn patch_row_layout(
         }
         let inserted: String = text.chars().skip(col).take(k).collect();
         // ③ 插入段的真实宽必须是 k × 行步长
-        let t = shape_row_xs(font, size, &inserted)?;
+        let t = shape_row_xs_with_width(font, size, &inserted, tab_width)?;
         let w = *t.last()? - t.first().copied().unwrap_or(0.0);
         if t.len() != k + 1 || (w - k as f32 * step).abs() > 0.01 {
             return None;
@@ -442,13 +484,122 @@ pub(crate) fn measure_text_width(font: Font, size: f32, text: &str) -> Option<f3
 /// Shaping::Advanced/Wrapping::None）做 shaping，收集每个字符起点的真实
 /// 像素 x。`xs[i]` = 第 i 个字符左缘，末项 = 行尾 x（= 段落总宽）。
 ///
-/// * 字形选择（P33 钉字/P34 用户字体/逐字回退）、连字、TAB 展开、分数宽度
+/// * 字形选择（P33 钉字/P34 用户字体/逐字回退）、连字、分数宽度
 ///   （如 ▀ 15.01px）全部来自 cosmic-text 同一布局引擎——光标/选区/点击
-///   按此定位即与绘制零误差，静态列模型的任何假设破缺都不再累计漂移；
+///   按此定位即与绘制零误差，静态列模型的任何假设破缺都不再累计漂移。
+///   Tab 的展开不交给 cosmic 的默认 8 列，见 [`shape_row_xs_with_width`]；
 /// * `glyph.cluster` = 字符起始字节偏移（cosmic-text 0.15）；同簇多字形
 ///   （连字）取最左 x；输出做单调兜底防御乱序；
 /// * 空行/量度失败返回可用的最小布局或 None（调用方回退列模型）。
+///
+/// 旧默认 4 列入口（仅测试/无页面上下文用；生产走 `_with_width`）。
+#[cfg(test)]
 pub(crate) fn shape_row_xs(font: Font, size: f32, text: &str) -> Option<Vec<f32>> {
+    shape_row_xs_with_width(font, size, text, TAB_STOP_COLS)
+}
+
+/// M2/I3：按页面生效制表位宽度 shaping 一行文本。
+///
+/// cosmic-text 的 `Buffer` 默认把 `\t` 排成 **8** 个空格且 iced 的 `Text`
+/// 没有暴露 per-paragraph tab width；本函数不依赖那个隐式默认：按 `\t` 把行切成
+/// 非 Tab 片段，分别用同一段落管线 shape（无 Tab 文本与旧路径逐字节相同），
+/// 再把片段起点按 `tab_width × 空格 advance` 的绝对制表位排布。
+/// 返回表与旧口径相同：`xs[i]` = 第 i 个原字符左缘，末项 = 行尾。
+pub(crate) fn shape_row_xs_with_width(
+    font: Font,
+    size: f32,
+    text: &str,
+    tab_width: usize,
+) -> Option<Vec<f32>> {
+    if !(size.is_finite() && size > 0.0) {
+        return None;
+    }
+    if !text.contains('\t') {
+        return shape_row_xs_plain(font, size, text);
+    }
+    ensure_mono_face();
+    let tab_width = tab_width.max(1);
+    let space_w = measure_text_width(font, size, " ")
+        .or_else(|| measure_char_width(font, size))
+        .unwrap_or(size * 0.5625);
+    if !(space_w.is_finite() && space_w > 0.0) {
+        return None;
+    }
+    let tab_px = tab_width as f32 * space_w;
+    let total_chars = text.chars().count();
+    let mut out = vec![0.0f32; total_chars + 1];
+    let mut base_x = 0.0f32;
+    let mut orig_char = 0usize;
+    let mut segment_start = 0usize;
+    for (byte_idx, ch) in text.char_indices() {
+        if ch != '\t' {
+            continue;
+        }
+        if byte_idx > segment_start {
+            append_plain_segment(
+                font,
+                size,
+                &text[segment_start..byte_idx],
+                &mut base_x,
+                &mut orig_char,
+                &mut out,
+            )?;
+        }
+        // 当前 Tab 在原始字符序里的位置 = 前面已消费的字符数。
+        out[orig_char] = base_x;
+        // 与 cosmic-text 的 tab 调整式同形：按实际排版 x 落到下一个
+        // `tab_width × 空格 advance` 的绝对倍数（非等宽/回退字形也不靠猜）。
+        let mut next = ((base_x / tab_px).floor() + 1.0) * tab_px;
+        if !next.is_finite() || next <= base_x {
+            next = base_x + tab_px;
+        }
+        base_x = next;
+        orig_char += 1;
+        out[orig_char] = base_x;
+        segment_start = byte_idx + 1;
+    }
+    if segment_start < text.len() {
+        append_plain_segment(
+            font,
+            size,
+            &text[segment_start..],
+            &mut base_x,
+            &mut orig_char,
+            &mut out,
+        )?;
+    }
+    (orig_char == total_chars).then_some(out)
+}
+
+/// 把一段**无 Tab**文本按同一 shaping 管线排好，并按原字符序接到 `out`。
+/// 段首的 x 由调用方给出的绝对 `base_x` 偏移。
+fn append_plain_segment(
+    font: Font,
+    size: f32,
+    segment: &str,
+    base_x: &mut f32,
+    orig_char: &mut usize,
+    out: &mut [f32],
+) -> Option<()> {
+    if segment.is_empty() {
+        return Some(());
+    }
+    let xs = shape_row_xs_plain(font, size, segment)?;
+    let seg_chars = segment.chars().count();
+    let end = xs.last().copied().unwrap_or(0.0);
+    let start = *orig_char;
+    for k in 0..=seg_chars {
+        if start + k < out.len() {
+            out[start + k] = *base_x + xs.get(k).copied().unwrap_or(end);
+        }
+    }
+    *base_x += end;
+    *orig_char += seg_chars;
+    Some(())
+}
+
+/// 无 Tab 文本的原始 shaping 路径（与 I3 前逐字节相同）。
+fn shape_row_xs_plain(font: Font, size: f32, text: &str) -> Option<Vec<f32>> {
     if !(size.is_finite() && size > 0.0) {
         return None;
     }

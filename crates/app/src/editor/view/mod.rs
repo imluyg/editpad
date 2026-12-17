@@ -30,8 +30,12 @@ use super::core::{
     SCROLL_LINES_PER_NOTCH,
 };
 use super::metrics::{
-    char_cols, display_cols, measure_char_width, measure_ink_box, shape_row_xs, TAB_STOP_COLS,
+    char_cols_with_width, display_cols_with_width, measure_char_width, measure_ink_box,
+    shape_row_xs_with_width,
 };
+// M2/I3：旧默认 4 列的纯函数/包装入口只服务既有测试与无页面上下文夹具。
+#[cfg(test)]
+use super::metrics::{shape_row_xs, TAB_STOP_COLS};
 use super::scrollbars::{
     mark_y_for_row, resolve_mark_click, HScrollbar, MarkTarget, VScrollbar, MARK_HEIGHT,
     MARK_WIDTH, SCROLLBAR_EDGE_INSET, SCROLLBAR_THUMB_THICKNESS, SCROLLBAR_WIDTH,
@@ -771,7 +775,8 @@ impl EditorView {
                 if s.is_empty() {
                     return None;
                 }
-                let s_xs = shape_row_xs(body_font, core.font_size(), &s)?;
+                let s_xs =
+                    shape_row_xs_with_width(body_font, core.font_size(), &s, core.tab_width)?;
                 // P268：长度契约要按**读者实际索引到的位置**来判，不是"非空"就行。
                 // 三个读者都取"组字尾"那个位置：`s_xs[(col_p+pel).min(字符数)]`
                 // （光标定位，见 `draw_carets`）与 `s_xs[ul_lo] / s_xs[ul_hi]`
@@ -1072,7 +1077,7 @@ impl EditorView {
                             if ch == '\n' || ch == '\r' {
                                 break;
                             }
-                            let adv = char_cols(ch, col) as usize;
+                            let adv = char_cols_with_width(ch, col, core.tab_width) as usize;
                             // 字符所在段 → 其视觉行（段序随 idx 非降，
                             // 越过最后可见段的字符直接截断）
                             let seg = wrap_segment_index(&breaks, idx, lens);
@@ -1134,7 +1139,7 @@ impl EditorView {
                         if ch == '\n' || ch == '\r' || idx >= whi {
                             break;
                         }
-                        let adv = char_cols(ch, col) as usize;
+                        let adv = char_cols_with_width(ch, col, core.tab_width) as usize;
                         if idx >= wlo {
                             if let Some(x) = core.row_x(line, idx) {
                                 let cx = bounds.x + gutter_w + x - scroll_left;
@@ -1197,7 +1202,7 @@ impl EditorView {
         // 换算精确，无字形布局依赖。
         if core.indent_guides {
             let (g_first, g_last) = core.visible_range();
-            let tab = TAB_STOP_COLS;
+            let tab = core.tab_width;
             for line in g_first..=g_last {
                 let cols = core.line_leading_indent_cols(line);
                 if cols < tab {
@@ -2308,7 +2313,7 @@ impl Widget<crate::Message, Theme, iced::Renderer> for EditorView {
         // 宽度不会变）。
         let preedit_w = preedit_text
             .as_deref()
-            .map(|p| measure_preedit_w(body_font, core.font_size(), p));
+            .map(|p| measure_preedit_w(body_font, core.font_size(), p, core.tab_width));
         let display_right_edge = if core.wrap_enabled() {
             bounds.x + gutter_w + core.wrap_max_px() - core.scroll_left
         } else {
@@ -3055,5 +3060,7 @@ fn iced_mods_alt_shift() -> iced::keyboard::Modifiers {
     iced::keyboard::Modifiers::ALT | iced::keyboard::Modifiers::SHIFT
 }
 
+#[cfg(test)]
+mod indent_i3_tests;
 #[cfg(test)]
 mod tests;

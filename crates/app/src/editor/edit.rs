@@ -741,8 +741,29 @@ impl EditorCore {
         tab_behavior: editpad_core::settings::TabBehavior,
     ) {
         use editpad_core::settings::{MAX_TAB_WIDTH, MIN_TAB_WIDTH};
-        self.tab_width = tab_width.clamp(MIN_TAB_WIDTH as usize, MAX_TAB_WIDTH as usize);
+        let next_width = tab_width.clamp(MIN_TAB_WIDTH as usize, MAX_TAB_WIDTH as usize);
+        let width_changed = next_width != self.tab_width;
+        self.tab_width = next_width;
         self.tab_behavior = tab_behavior;
+        if width_changed {
+            // M2/I3：宽度属于**所有几何缓存的键**——注入给人映射的行布局、
+            // shaping memo、横向最大列宽、折行索引/分摊游标全部作废后重建；
+            // 仅形态变化只影响之后写什么空白，不触发几何失效。
+            self.row_layouts.clear();
+            self.row_layouts_font_size = 0.0;
+            self.row_layouts_epoch = 0;
+            self.max_row_width_px = 0.0;
+            self.row_layout_memo.clear();
+            self.goal_px = None;
+            self.recompute_max_line_cols();
+            self.max_cols_stale = false;
+            // 旧宽度下的分摊游标作废；首个 clamp_scroll 会经 ensure_synced
+            // （tab_width 是同步键）整表重置并按新宽度逐段对账。
+            self.wrap_sweep_next = 0;
+            self.wrap_sweep_px = self.wrap_max_px();
+            self.wrap.borrow_mut().after_edit(self.doc.line_count());
+            self.ensure_visible();
+        }
     }
 
     /// M2/I2：本页生效的制表位宽度（测试与编辑路径读同一字段）。

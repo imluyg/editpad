@@ -47,6 +47,11 @@ pub use view::*;
 // M2/I1：反缩进纯函数改为显式宽度后，供 crate 内护栏直接做真值表（仅测试用）。
 #[cfg(test)]
 pub(crate) use block::strip_one_indent_unit;
+// M2/I3：列模型折行显式宽度真值表（仅测试用；生产路径在 wrap.rs 内部消费）。
+#[cfg(test)]
+pub(crate) use wrap::pixel_breaks;
+#[cfg(test)]
+pub(crate) use wrap::wrap_breaks_with_width;
 // B10 Phase 2：同步编辑操作种类（update.rs apply_edit 分流消费）；
 // B10 二期：鼠标落点粒度（view 的 Alt 分支消费）
 pub(crate) use cursors::{ExtraTap, MultiEditKind};

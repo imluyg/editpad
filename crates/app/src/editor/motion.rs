@@ -1,4 +1,4 @@
-use super::metrics::leading_indent_cols_of;
+use super::metrics::leading_indent_cols_of_with_width;
 use super::scrollbars::{wrap_sb_reserve_needed, VScrollbar};
 use super::*;
 
@@ -810,7 +810,8 @@ impl EditorCore {
         let count = self.doc.line_count();
         let mut max = 0usize;
         for line in 0..count {
-            let cols = display_cols_chars(self.line_body_chars(line)) as usize;
+            let cols =
+                display_cols_chars_with_width(self.line_body_chars(line), self.tab_width) as usize;
             if cols > max {
                 max = cols;
             }
@@ -821,7 +822,8 @@ impl EditorCore {
     /// 把 `[first_line, last_line]` 内各行宽度并入高水位（编辑后调用）。
     pub(crate) fn raise_max_line_cols(&mut self, lines: std::ops::RangeInclusive<usize>) {
         for line in lines {
-            let cols = display_cols_chars(self.line_body_chars(line)) as usize;
+            let cols =
+                display_cols_chars_with_width(self.line_body_chars(line), self.tab_width) as usize;
             if cols > self.max_line_cols {
                 self.max_line_cols = cols;
             }
@@ -899,7 +901,9 @@ impl EditorCore {
             self.scroll_left = 0.0;
             let (lines, cols) = (self.doc.line_count(), self.wrap_max_cols());
             let px = self.wrap_max_px();
-            self.wrap.borrow_mut().enable(lines, cols, px);
+            self.wrap
+                .borrow_mut()
+                .enable(lines, cols, px, self.tab_width);
             // ⑤（第 183 轮）：`enable` 即整表重置，对账由本函数末尾那次
             // `clamp_scroll` 的分摊步补齐（几何/开关/编辑三条路径共用同一收敛点）
         } else {
@@ -1007,6 +1011,7 @@ impl EditorCore {
             self.doc.line_count(),
             self.wrap_max_cols(),
             self.wrap_max_px(),
+            self.tab_width,
         );
         w.index.total()
     }
@@ -1110,6 +1115,7 @@ impl EditorCore {
             self.doc.line_count(),
             self.wrap_max_cols(),
             self.wrap_max_px(),
+            self.tab_width,
         );
         let lines = self.doc.line_count();
         let line = line.min(lines);
@@ -1139,6 +1145,7 @@ impl EditorCore {
             self.doc.line_count(),
             self.wrap_max_cols(),
             self.wrap_max_px(),
+            self.tab_width,
         );
         let body = self.line_text(line);
         let real_xs = self.trusted_xs(line, &body);
@@ -1156,6 +1163,7 @@ impl EditorCore {
             self.doc.line_count(),
             self.wrap_max_cols(),
             self.wrap_max_px(),
+            self.tab_width,
         );
         let real_xs = self.trusted_xs(line, body);
         w.segments_of(line, body, real_xs)
@@ -1174,7 +1182,12 @@ impl EditorCore {
             return (0, 0, 0, 0);
         }
         let mut w = self.wrap.borrow_mut();
-        w.ensure_synced(lines, self.wrap_max_cols(), self.wrap_max_px());
+        w.ensure_synced(
+            lines,
+            self.wrap_max_cols(),
+            self.wrap_max_px(),
+            self.tab_width,
+        );
         let total = w.index.total();
         let v = visual.min(total.saturating_sub(1));
         // 二分：最大 line 使 prefix_rows(line) ≤ v（prefix_rows = 该行
@@ -1213,6 +1226,7 @@ impl EditorCore {
             self.doc.line_count(),
             self.wrap_max_cols(),
             self.wrap_max_px(),
+            self.tab_width,
         );
         w.index.prefix_rows(line.min(self.doc.line_count()))
     }
@@ -1305,7 +1319,7 @@ impl EditorCore {
                 if k >= s1 {
                     break;
                 }
-                let w = char_cols(ch, acc as usize);
+                let w = char_cols_with_width(ch, acc as usize, self.tab_width);
                 if k < s0 {
                     base += w;
                 } else {
@@ -1400,7 +1414,7 @@ impl EditorCore {
         let mut col = text.chars().count();
         let mut acc = 0.0f32; // 累计显示列（含 Tab 制表位推进）
         for (i, ch) in text.chars().enumerate() {
-            let w = char_cols(ch, acc as usize);
+            let w = char_cols_with_width(ch, acc as usize, self.tab_width);
             // 落在字符左半边选前位，右半边选后位
             if rel < (acc + w * 0.5) * char_w {
                 col = i;
@@ -1445,7 +1459,7 @@ impl EditorCore {
             if i >= s1 {
                 break;
             }
-            let w = char_cols(ch, acc as usize);
+            let w = char_cols_with_width(ch, acc as usize, self.tab_width);
             if i < s0 {
                 base += w;
             } else {
@@ -1607,7 +1621,7 @@ impl EditorCore {
             return 0;
         }
         let start = self.doc.line_to_char(line);
-        leading_indent_cols_of(self.doc.chars_from(start))
+        leading_indent_cols_of_with_width(self.doc.chars_from(start), self.tab_width)
     }
 
     /// 行号栏宽度。

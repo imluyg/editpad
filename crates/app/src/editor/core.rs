@@ -15,13 +15,16 @@ pub(crate) use editpad_core::{
 
 pub(crate) use super::change_strip::ChangeMemo;
 pub(crate) use super::metrics::{
-    char_cols, char_cols_with_width, display_cols_chars, measure_insertion, patch_row_layout,
-    prefix_width, shape_row_xs_covering, validate_measured_char_width, visible_window_of_xs,
-    H_CLIP_MARGIN_CHARS, RECOMPUTE_MAX_COLS_COOLDOWN, WRAP_RECONCILE_STEP,
+    char_cols_with_width, display_cols_chars_with_width, measure_insertion, patch_row_layout,
+    prefix_width_with_width, shape_row_xs_covering_with_width, validate_measured_char_width,
+    visible_window_of_xs, H_CLIP_MARGIN_CHARS, RECOMPUTE_MAX_COLS_COOLDOWN, TAB_STOP_COLS,
+    WRAP_RECONCILE_STEP,
 };
 // 常数本身只由渲染/编辑实现与测试引用；不让非测试构建留下未使用导入。
 #[cfg(test)]
-pub(crate) use super::metrics::TAB_STOP_COLS;
+pub(crate) use super::metrics::{
+    char_cols, display_cols_chars, prefix_width, shape_row_xs_covering,
+};
 pub(crate) use super::scrollbars::VERTICAL_SCROLLBAR_RESERVE;
 pub(crate) use super::wrap::{segment_index, WrapCache};
 pub(crate) use super::{FONT_SIZE_DEFAULT, GUTTER_FONT_SCALE, GUTTER_NUM_SLACK};
@@ -628,7 +631,9 @@ pub(crate) struct LineTextMemo {
 type LineTextMemoCell = RefCell<LineTextMemo>;
 /// P162 可见行 shaping memo 的值：`(正文字体, 字号, 内容纪元, 字形起点表)`。
 /// 起别名只为把四元组里那个 `Rc<[f32]>` 收进一处名字（clippy type_complexity）。
-type RowLayoutMemo = HashMap<usize, (Font, f32, u64, Rc<[f32]>)>;
+/// 第五项是 shaping 时的页面生效制表位宽度（M2/I3）：宽度变化与字号/字体/内容
+/// 纪元同等失效 memo；xs 仍在 `.3`，既有检查该元组的测试口径不变。
+type RowLayoutMemo = HashMap<usize, (Font, f32, u64, Rc<[f32]>, usize)>;
 
 pub struct EditorCore {
     pub doc: Document,
@@ -1123,7 +1128,7 @@ impl Default for EditorCore {
             indent_guides: false,
             edge_column: 0,
             // M2/I2：裸 EditorCore 与默认设置同值（自动/4）；应用层建页/改设置时下发。
-            tab_width: 4,
+            tab_width: TAB_STOP_COLS,
             tab_behavior: editpad_core::settings::TabBehavior::Auto,
             // P133：链接悬停/基准目录默认无
             link_hover: None,
@@ -1256,6 +1261,7 @@ impl EditorCore {
         const SHAPE_LINE_CAP_CHARS: usize = 512;
         let size = self.font_size;
         let epoch = self.content_epoch;
+        let tab_width = self.tab_width;
         let (first, last) = self.visible_range();
         // P293：顺手把本帧可见区留给整行 memo 做逐出依据（只读用，见字段注释）。
         self.memo_window = (first, last);
@@ -1295,10 +1301,11 @@ impl EditorCore {
             let cached = match &entry {
                 // P443：命中条件多一条——存着的那张表得够本帧要的长度，
                 // 否则（向右滚进没 shape 过的那截）重 shape 一段更长的前缀。
-                Some((f, s, e, xs))
+                Some((f, s, e, xs, w))
                     if *f == font
                         && *s == size
                         && *e == epoch
+                        && *w == tab_width
                         && xs.len().saturating_sub(1) >= want =>
                 {
                     Some(xs.clone())
@@ -1317,15 +1324,16 @@ impl EditorCore {
                     // （e+1 == epoch；跨了两次编辑的旧表不能平移）；③申报的行就是
                     // 本行。其余一律回退整行 shaping（与改前逐字相同）。
                     let patched = match (&entry, hint) {
-                        (Some((f, s, e, old_xs)), Some((hint_line, col)))
+                        (Some((f, s, e, old_xs, w)), Some((hint_line, col)))
                             if *f == font
                                 && *s == size
+                                && *w == tab_width
                                 && *e != epoch
                                 && e.wrapping_add(1) == epoch
                                 && hint_line == line
                                 && want == lens =>
                         {
-                            patch_row_layout(old_xs, &text, col, font, size)
+                            patch_row_layout(old_xs, &text, col, font, size, tab_width)
                         }
                         _ => None,
                     };
@@ -1337,9 +1345,9 @@ impl EditorCore {
                             Rc::from(patched)
                         }
                         None => {
-                            let Some(xs) =
-                                shape_row_xs_covering(font, size, &text, want, band_right, lens)
-                            else {
+                            let Some(xs) = shape_row_xs_covering_with_width(
+                                font, size, &text, want, band_right, lens, tab_width,
+                            ) else {
                                 continue;
                             };
                             let xs: Rc<[f32]> = Rc::from(xs);
@@ -1354,7 +1362,7 @@ impl EditorCore {
                         self.row_layout_memo.clear();
                     }
                     self.row_layout_memo
-                        .insert(line, (font, size, epoch, xs.clone()));
+                        .insert(line, (font, size, epoch, xs.clone(), tab_width));
                     xs
                 }
             };
@@ -1424,7 +1432,7 @@ impl EditorCore {
         let size_ok = (self.row_layouts_font_size - self.font_size).abs() < 0.01;
         match self.row_layouts.get(&line) {
             Some(xs) if size_ok && xs.len().saturating_sub(1) >= col => xs[col],
-            _ => prefix_width(text, col) * self.char_width(),
+            _ => prefix_width_with_width(text, col, self.tab_width) * self.char_width(),
         }
     }
 
