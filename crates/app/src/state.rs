@@ -702,6 +702,15 @@ impl Editpad {
         self.find_status = false;
     }
 
+    /// 静默清空状态栏，同时复位错误与查找进度两项分类标记。
+    /// 直接 `status.clear()` 会留下「空文字却仍标错误／仍算查找进度」的裂脑：
+    /// 前者让后续编辑噪声判断失误，后者让关查找栏误以为空栏仍是自己的提示。
+    pub(crate) fn clear_status(&mut self) {
+        self.status.clear();
+        self.status_is_error = false;
+        self.find_status = false;
+    }
+
     /// 写入**查找进度**状态（「第 N/M 处匹配」）。与 [`Self::set_status`] 的
     /// 唯一差别是打上 [`Self::find_status`] 标记：关闭查找栏时据此清掉这条
     /// 自己写的提示（用户复报：关栏后左下角仍残留「第 1/23 处匹配」）。

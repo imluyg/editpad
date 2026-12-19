@@ -20,7 +20,7 @@ impl Editpad {
         let was_open = std::mem::replace(&mut self.settings_visible, false);
         if self.hotkey_capture.take().is_some() {
             // 状态栏那句"按下要绑定的组合键"是本态自己写的，作废它就在这里收
-            self.status.clear();
+            self.clear_status();
         }
         if was_open {
             // P151：弹窗把焦点交给了搜索框，关掉就要还回正文（否则 IME 在正文里失效）
@@ -188,7 +188,7 @@ impl Editpad {
             Message::HotkeyCaptureKey(combo) => self.commit_hotkey_capture(combo),
             Message::HotkeyCaptureCancel => {
                 self.hotkey_capture = None;
-                self.status.clear();
+                self.clear_status();
                 Task::none()
             }
             Message::HotkeysResetAll => {

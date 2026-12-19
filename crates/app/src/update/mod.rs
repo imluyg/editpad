@@ -372,8 +372,7 @@ impl Editpad {
             self.find_rescan_pending = true;
         }
         if page_changed {
-            self.status.clear();
-            self.status_is_error = false;
+            self.clear_status();
         }
     }
 
@@ -401,8 +400,7 @@ impl Editpad {
         self.active_tab = self.active_tab.saturating_sub(below);
         self.refresh_cur_handle();
         if active_removed {
-            self.status.clear();
-            self.status_is_error = false;
+            self.clear_status();
         }
     }
 
@@ -1150,9 +1148,7 @@ impl Editpad {
         // 只清自己写的那条（换过别的状态时标记已失效）
         had |= self.find_status;
         if self.find_status {
-            self.status.clear();
-            self.status_is_error = false;
-            self.find_status = false;
+            self.clear_status();
         }
         // S-2 第二步：两块停靠浮层并进本出口。它们与查找栏同槽停靠，此前各有
         // 自己的切换路径（Ctrl+Shift+A / F12）而 Esc 漏过——收起了查找栏却把

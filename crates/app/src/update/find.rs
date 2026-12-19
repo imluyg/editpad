@@ -289,9 +289,7 @@ impl Editpad {
                     // 用户复报：关栏后左下角仍留着「第 N/M 处匹配」——该文案
                     // 由查找流程写入状态栏，关栏即一并清掉（只清自己写的）
                     if self.find_status {
-                        self.status.clear();
-                        self.status_is_error = false;
-                        self.find_status = false;
+                        self.clear_status();
                     }
                     self.find_drag = None;
                     // P151：焦点还给正文（否则中文输入法在正文里失效）
@@ -438,7 +436,7 @@ impl Editpad {
                     return Task::none();
                 }
                 self.enter_busy();
-                self.status.clear();
+                self.clear_status();
                 Task::perform(
                     async { rfd::AsyncFileDialog::new().pick_folder().await },
                     |handle| Message::FifDirPicked(handle.map(|f| f.path().to_path_buf())),
@@ -1179,7 +1177,7 @@ impl Editpad {
                     self.goto_visible = false;
                     // 提交成功即关栏，焦点同样还给正文（与 GotoToggled 关闭分支同口径）
                     self.focus_editor();
-                    self.status.clear();
+                    self.clear_status();
                     Task::none()
                 }
                 None => {

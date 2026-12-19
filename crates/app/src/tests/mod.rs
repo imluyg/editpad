@@ -245,6 +245,8 @@ mod tab_status_cleanup;
 mod settings_save_errors;
 // 直接写状态栏不得留下旧错误/查找标记。
 mod status_classification;
+// 静默清空状态栏也必须复位错误/查找分类标记。
+mod status_clear_invariants;
 // M2/I3：渲染几何接入页面生效宽度。
 mod indent_i3;
 // 第 403 轮：转 Markdown 表格（选区作用域 / 已是表格的回声 / 只读闸）

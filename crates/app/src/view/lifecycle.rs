@@ -102,7 +102,7 @@ impl Editpad {
             self.untitled_next,
         ) {
             Ok(_) => {
-                self.status.clear();
+                self.clear_status();
                 self.close_window()
             }
             Err(error) => {

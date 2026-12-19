@@ -37,7 +37,7 @@ impl Editpad {
                     return Task::none();
                 }
                 self.enter_busy();
-                self.status.clear();
+                self.clear_status();
                 // P155：过滤器文案先取出（async 块不能捕获 &self——闭包
                 // 要 Send，而编辑器句柄是 Rc<RefCell<..>>）
                 let all_files = self.t(editpad_core::Key::StFileTypesAll);
@@ -313,7 +313,7 @@ impl Editpad {
                         self.confirm_visible = false;
                         self.pending_close = false;
                         self.reopen_encoding_confirm = None;
-                        self.status.clear();
+                        self.clear_status();
                         // 打开即聚焦：接收页就是活动页、且没有文本框/浮层占着
                         // 焦点时，把焦点还给正文（中文输入法首键落在正文）。
                         if target == self.active_tab {
@@ -602,7 +602,7 @@ impl Editpad {
                     self.set_status(text);
                 } else if self.save_all.is_none() {
                     // 批量在途：状态栏归进度那一行，别被逐页的「无事发生」清空
-                    self.status.clear();
+                    self.clear_status();
                 }
                 if self.pending_close {
                     // P147：「保存并关闭」= 存完**全部**置脏页再关窗——曾只存
@@ -1238,7 +1238,7 @@ impl Editpad {
         // 输入与渲染都走别名，表现为打开文件后敲字打进上一个文档
         // （P32 本轮发现并修复；既有测试均在断言前显式切换而未暴露）。
         self.set_active_tab(tab);
-        self.status.clear();
+        self.clear_status();
         Task::none()
     }
 
@@ -1522,7 +1522,7 @@ impl Editpad {
             // 名字没变：静默收摊
             self.renaming_tab = None;
             self.rename_input.clear();
-            self.status.clear();
+            self.clear_status();
             return Task::none();
         }
         if target.exists() {

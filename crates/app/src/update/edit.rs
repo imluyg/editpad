@@ -484,7 +484,7 @@ impl Editpad {
                 if self.hotkey_capture.is_some() {
                     if let keyboard::Key::Named(Named::Escape) = &key {
                         self.hotkey_capture = None;
-                        self.status.clear();
+                        self.clear_status();
                         return Task::none();
                     }
                     if let Some(combo) = combo_string(modifiers, &key) {
@@ -691,7 +691,7 @@ impl Editpad {
                         .status
                         .starts_with(self.t(editpad_core::Key::StSyntaxAnalyzing))
                     {
-                        self.status.clear();
+                        self.clear_status();
                     }
                 }
                 Task::none()
@@ -760,7 +760,7 @@ impl Editpad {
         match payload {
             Ok(text) => {
                 self.close_column_editor();
-                self.status.clear();
+                self.clear_status();
                 // 递归 update（Pasted 同款先例）：busy/只读守卫在
                 // apply_edit 总闸二次生效，这里不重复裁决
                 self.update(Message::Edit(EditOp::InsertText(text)))
@@ -1299,7 +1299,7 @@ impl Editpad {
             // 编辑噪声只清普通信息：错误提示（如「保存失败」）必须持久
             // 到用户做出下一个有效动作才让位，否则打一个字就消失
             if !self.status_is_error {
-                self.status.clear();
+                self.clear_status();
             }
             // 正文真的变了 ⇒ 在途拖拽的落点属于**改动前**的那套坐标系，作废它。
             // `EditorCore::cancel_dnd` 自己的注释早就承诺「Esc／其他键按下」取消，
