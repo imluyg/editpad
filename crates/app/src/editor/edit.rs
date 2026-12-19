@@ -61,12 +61,17 @@ impl EditorCore {
         let at = self.doc.line_to_char(self.cursor.line) + self.cursor.col;
         let merges = match (self.typing_run, single) {
             (Some(run_end), Some(c)) => {
-                c != '\n' && c != '\r' && self.selection_offsets().is_none() && at == run_end
+                !editpad_core::is_line_break(c)
+                    && self.selection_offsets().is_none()
+                    && at == run_end
             }
             _ => false,
         };
         // 本次插入是否合格为「组内一员」——决定下一字符能否继续并入
-        let eligible = matches!(single, Some(c) if c != '\n' && c != '\r')
+        // 行界全集以 core 的 `is_line_break` 为准（LF/CR 与 VT/FF/NEL/LS/PS 七种）：
+        // 异体行界同样是 ropey 的行分隔，若只排 `\n`/`\r`，连续输入会把跨行界
+        // 的字并进同一个撤销组，覆写态还会把它当普通字吃掉光标处字符（R-11 尾族）。
+        let eligible = matches!(single, Some(c) if !editpad_core::is_line_break(c))
             && self.selection_offsets().is_none();
         // O-4：本次是否为「纯插入」——既不替换选区、也不在覆写态吃字。
         // 只有那两种情形会**删掉**内容让行净变窄，高水位才可能过估。
@@ -79,11 +84,13 @@ impl EditorCore {
 
         // P125 覆写模式：单字符、无选区、行内有字符时先吃掉光标处字符
         // 再走常规插入（净长度不变 → 打字成组/光标推进/书签映射全兼容）；
-        // 行尾与换行字符不参与（在行尾照常追加）。多字符（粘贴/IME 上屏）
+        // 行尾与任何行界单元（含异体行界）不参与（在行尾照常追加）。多字符（粘贴/IME 上屏）
         // 恒为插入，与主流编辑器一致。
         let overwrite_char = if self.overwrite {
             match single {
-                Some(c) if c != '\n' && c != '\r' && self.selection_offsets().is_none() => {
+                Some(c)
+                    if !editpad_core::is_line_break(c) && self.selection_offsets().is_none() =>
+                {
                     let body_len = self.line_display_len(self.cursor.line);
                     if self.cursor.col < body_len {
                         self.char_at(at)

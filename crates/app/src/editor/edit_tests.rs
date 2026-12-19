@@ -885,6 +885,66 @@ fn overwrite_resets_on_document_change() {
     assert!(!c.overwrite, "换文档复位为插入模式");
 }
 
+/// R-11／R-22 的尾族：`insert_str` 的覆写判据只排 `\n`/`\r`，把 VT/FF/NEL/LS/PS
+/// 这类异体行界当成普通可覆盖字符。它们是 ropey 行模型里真正的换行单元，
+/// 覆写模式必须像遇到 `\n` 一样只插入分隔、不得吃掉后一个字符。
+#[test]
+fn overwrite_single_exotic_line_break_inserts_instead_of_eating_the_next_char() {
+    let rows = [
+        ("\n", "LF 对照"),
+        ("\u{000B}", "VT"),
+        ("\u{000C}", "FF"),
+        ("\u{0085}", "NEL"),
+        ("\u{2028}", "LS"),
+        ("\u{2029}", "PS"),
+    ];
+    for (sep, label) in rows {
+        let mut c = core_with("abcd");
+        c.overwrite = true;
+        c.cursor = CursorPos { line: 0, col: 1 };
+        c.insert_str(sep);
+        assert_eq!(
+            c.doc.to_text(),
+            format!("a{sep}bcd"),
+            "{label}: 单字符行界不得被覆写成普通字而吃掉 b"
+        );
+        assert!(c.undo(), "{label}: 这一步仍应可撤销");
+        assert_eq!(c.doc.to_text(), "abcd", "{label}: 撤销不得留下被吞掉的 b");
+    }
+}
+
+/// 行界必须是撤销打字组的分隔：`a`＋异体行界＋`b` 若被并进同一快照，一次
+/// Ctrl+Z 会把三字一起撤掉，而 LF 对照组只撤掉 b。用同一张表把两个口径钉成一份。
+#[test]
+fn exotic_line_break_breaks_the_typing_undo_group_like_lf() {
+    let rows = [
+        ("\n", "LF 对照"),
+        ("\u{000B}", "VT"),
+        ("\u{000C}", "FF"),
+        ("\u{0085}", "NEL"),
+        ("\u{2028}", "LS"),
+        ("\u{2029}", "PS"),
+    ];
+    for (sep, label) in rows {
+        let mut c = core_with("");
+        c.insert_str("a");
+        c.insert_str(sep);
+        c.insert_str("b");
+        assert_eq!(c.doc.to_text(), format!("a{sep}b"), "{label}: 夹具正文");
+        assert!(c.undo(), "{label}: 第一次撤销");
+        assert_eq!(
+            c.doc.to_text(),
+            format!("a{sep}"),
+            "{label}: 第一次撤销只应撤掉行界后的 b，不得越过行界"
+        );
+        assert!(c.undo(), "{label}: 第二次撤销");
+        assert_eq!(c.doc.to_text(), "a", "{label}: 第二次只撤掉行界");
+        assert!(c.undo(), "{label}: 第三次撤销");
+        assert_eq!(c.doc.to_text(), "", "{label}: 第三次才撤掉 a");
+        assert!(!c.undo(), "{label}: 历史应已清空且不得多造快照");
+    }
+}
+
 // ---------- 关态横向剔除的窗口求解（纯函数 + 退路门控） ----------
 //
 // xs 口径 = `shape_row_xs`：`len == 字符数 + 1`，`xs[i]` 为第 i 个字符左缘、
