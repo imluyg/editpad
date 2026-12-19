@@ -24,12 +24,38 @@ use crate::editor::{CursorPos, EditOp, Motion};
 /// 本轮引入的（`update/file.rs` 的装载成功路径同样会写），本仓口径＝凡走到
 /// `persist_settings` 的用例先设 override。
 fn turn_on(app: &mut Editpad) {
-    let dir = scratch_dir("p458-smart-indent");
+    // 测试并行跑；共用标签会让 `scratch_dir` 的清理删掉别的用例刚建的目录。
+    static NEXT_FIXTURE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let serial = NEXT_FIXTURE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = scratch_dir(&format!("p458-smart-indent-{serial}"));
     app.settings_path_override = Some(dir.join("config.toml"));
     dispatch(app, Message::SettingsSmartIndentToggled(true));
     assert!(
         app.settings.smart_indent,
         "用例前提：开关已开（默认关，所以每格都得自己开）"
+    );
+}
+
+/// 并行测试共用同一暂存目录会互删、互写配置文件；每次开启夹具必须各用一格。
+#[test]
+fn every_smart_indent_fixture_gets_an_isolated_settings_path() {
+    let mut a = Editpad::default();
+    turn_on(&mut a);
+    let mut b = Editpad::default();
+    turn_on(&mut b);
+    let pa = a
+        .settings_path_override
+        .clone()
+        .expect("夹具必须钉住设置路径");
+    let pb = b
+        .settings_path_override
+        .clone()
+        .expect("夹具必须钉住设置路径");
+    assert_ne!(pa, pb, "两次开启不得写同一个 config.toml");
+    assert_ne!(
+        pa.parent(),
+        pb.parent(),
+        "也不得共用会被 remove_dir_all 的父目录"
     );
 }
 
