@@ -2005,6 +2005,50 @@ fn p67_save_with_encoding_rejected_for_untitled() {
     assert!(app.status.contains("另存为"), "应提示先另存为");
 }
 
+/// 被只读锁拒收的「带编码保存」不得留下任何后果：旧实现先把 tab.save_encoding
+/// 改成所选编码，再让 save()->save_page 撞只读闸返回。磁盘一字未动、状态说
+/// 只读锁定，但偏好已经悄悄留下；解锁后下一次 Ctrl+S/自动保存会按那次被拒的
+/// 选择悄然换编码落盘。只读闸必须排在记偏好之前，解锁后明确再次选择才生效。
+#[test]
+fn rejected_save_with_encoding_on_read_only_leaves_no_preference_behind() {
+    let (mut app, path) = loaded_real_file_app("save-with-encoding-read-only");
+    let locked = app.t(editpad_core::Key::StDocReadOnlyLocked).to_owned();
+    let before = app.tabs[0].save_encoding;
+    assert_eq!(before, None, "夹具自证：刚从磁盘打开未显式选过编码");
+    app.cur_handle.borrow_mut().read_only = true;
+
+    dispatch(
+        &mut app,
+        Message::SaveWithEncoding(editpad_core::SaveEncoding::Gbk),
+    );
+
+    assert_eq!(
+        app.tabs[0].save_encoding, before,
+        "只读拒绝不得偷记编码偏好"
+    );
+    assert!(!app.busy, "被只读闸拒收不得假装启动保存");
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "base",
+        "磁盘一字不动"
+    );
+    assert_eq!(app.status, locked, "提示与其他只读写入口同一句");
+
+    // 正对照：解锁后用户明确再次选择，才记偏好并进入保存管线。
+    app.cur_handle.borrow_mut().read_only = false;
+    dispatch(
+        &mut app,
+        Message::SaveWithEncoding(editpad_core::SaveEncoding::Gbk),
+    );
+    assert_eq!(
+        app.tabs[0].save_encoding,
+        Some(editpad_core::SaveEncoding::Gbk),
+        "解锁后这次未被拒收，偏好应记住"
+    );
+    assert!(app.busy, "解锁后应进入保存管线");
+    let _ = std::fs::remove_file(&path);
+}
+
 #[test]
 fn p67_saved_reflects_target_label_and_unmappable_warning() {
     let (mut app, _path) = loaded_real_file_app("p67-saved-label");

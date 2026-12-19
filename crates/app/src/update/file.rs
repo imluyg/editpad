@@ -947,6 +947,13 @@ impl Editpad {
                     self.set_status(self.t(editpad_core::Key::StUntitledPickEncoding).to_owned());
                     return Task::none();
                 }
+                // 只读闸必须先于记偏好：save() 内部的 save_page 虽会拒收只读，
+                // 但那是设置 tab.save_encoding 之后。被拒的动作不许留下后果——
+                // 否则磁盘一字未动、状态说只读锁定，偏好却已偷偷改掉；用户解锁
+                // 后下一次 Ctrl+S/自动保存会按这次被拒的编码悄然落盘。
+                if self.read_only_blocks_write() {
+                    return Task::none();
+                }
                 // 记住偏好：此后本页每次保存（含自动保存）都沿用该编码
                 self.tab_mut().save_encoding = Some(encoding);
                 self.save()
