@@ -1413,6 +1413,100 @@ fn changing_autosave_delay_voids_and_replaces_the_pending_timer() {
     let _ = std::fs::remove_file(&path);
 }
 
+/// 关闭自动保存时只作废旧代次、保留 inflight 槽位等旧任务醒来解除；若用户立刻
+/// 重新开启，旧任务还带着原来那段长睡眠。旧开启分支只看 inflight=true 就不再
+/// 排新任务，结果关掉再马上打开仍要等旧防抖睡满。开启时应先释放 owner 已落后
+/// 于当前代次的陈旧槽位（旧任务已注定 Superseded），立即按当前延时排新任务；
+/// 同代次的真实在途任务仍保留。
+#[test]
+fn re_enabling_autosave_replaces_a_superseded_sleeping_task_immediately() {
+    use std::sync::atomic::Ordering;
+    let (mut app, path) = loaded_real_file_app("reenable-replaces-stale-sleep");
+    let config_dir = scratch_dir("reenable-replaces-stale-sleep-config");
+    app.settings_path_override = Some(config_dir.join("config.toml"));
+    app.settings.autosave_enabled = true;
+    app.settings.autosave_delay_secs = 60;
+    dispatch(
+        &mut app,
+        Message::Edit(EditOp::Motion(crate::editor::Motion::DocEnd, false)),
+    );
+    dispatch(&mut app, Message::Edit(EditOp::InsertText("XX".into())));
+    let old_gen = app.tabs[0].autosave_gen.load(Ordering::Relaxed);
+    assert_eq!(app.tabs[0].autosave_inflight_gen, Some(old_gen));
+    let stale = app.tabs[0].editor.borrow().doc.clone();
+    let (tid, version) = (app.tabs[0].id, app.tabs[0].version);
+    let enc = crate::autosave::autosave_encoding(&app.tabs[0]);
+    let gen_arc = app.tabs[0].autosave_gen.clone();
+
+    dispatch(&mut app, Message::SettingsAutosaveToggled(false));
+    assert!(app.tabs[0].autosave_inflight, "关闭先等旧任务回报解除");
+    assert_ne!(app.tabs[0].autosave_gen.load(Ordering::Relaxed), old_gen);
+    dispatch(&mut app, Message::SettingsAutosaveToggled(true));
+
+    let new_gen = app.tabs[0].autosave_gen.load(Ordering::Relaxed);
+    assert!(app.settings.autosave_enabled);
+    assert_ne!(new_gen, old_gen);
+    assert_eq!(
+        app.tabs[0].autosave_inflight_gen,
+        Some(new_gen),
+        "重开后陈旧槽位必须立即交给新任务，而不是等旧睡眠结束"
+    );
+    assert!(app.tabs[0].autosave_inflight);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "base");
+
+    // 旧任务按旧代次与新延迟参数无关地睡醒：被作废、不写盘。
+    let old_msg = block_on(drive_autosave_once(
+        tid,
+        path.clone(),
+        stale,
+        version,
+        gen_arc.clone(),
+        old_gen,
+        AutosaveTask {
+            encoding: enc,
+            expected_stamp: None,
+            delay: std::time::Duration::from_millis(20),
+            lang: editpad_core::Lang::default(),
+        },
+    ));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "base");
+    assert!(matches!(
+        old_msg,
+        Message::TabAutosaved(_, _, _, AutosaveOutcome::Superseded, my_gen) if my_gen == old_gen
+    ));
+    dispatch(&mut app, old_msg);
+    assert!(app.tabs[0].autosave_inflight, "旧回报不得清新任务槽位");
+    assert_eq!(app.tabs[0].autosave_inflight_gen, Some(new_gen));
+    assert!(app.tab().dirty);
+
+    // 新任务按新代次真正写盘并结算。
+    let fresh_doc = app.tabs[0].editor.borrow().doc.clone();
+    let new_msg = block_on(drive_autosave_once(
+        tid,
+        path.clone(),
+        fresh_doc,
+        version,
+        gen_arc,
+        new_gen,
+        AutosaveTask {
+            encoding: enc,
+            expected_stamp: None,
+            delay: std::time::Duration::from_millis(20),
+            lang: editpad_core::Lang::default(),
+        },
+    ));
+    assert!(matches!(
+        new_msg,
+        Message::TabAutosaved(_, _, _, AutosaveOutcome::Written(_), my_gen) if my_gen == new_gen
+    ));
+    dispatch(&mut app, new_msg);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "baseXX");
+    assert!(!app.tab().dirty);
+    assert!(!app.tabs[0].autosave_inflight);
+    assert_eq!(app.tabs[0].autosave_inflight_gen, None);
+    let _ = std::fs::remove_file(&path);
+}
+
 #[test]
 fn autosave_failure_traces_status_keeps_dirty_and_allows_requeue() {
     let mut app = loaded_txt_app();

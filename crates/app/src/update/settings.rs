@@ -371,6 +371,22 @@ impl Editpad {
             Message::SettingsAutosaveToggled(value) => {
                 self.settings.autosave_enabled = value;
                 let autosave = if value {
+                    // 关闭时只作废旧代次、把 inflight 槽位留给旧任务醒来解除；
+                    // 若用户立刻重新开启，旧任务还带着原来那段长睡眠，旧开启
+                    // 分支见 inflight=true 就不排新任务，关掉再打开仍要等旧防抖
+                    // 睡满。这里先释放 owner 已落后于当前代次的陈旧槽位：它的
+                    // 任务注定 Superseded，放掉后新任务可立即按当前延时排上；
+                    // owner 仍等于当前代次的真实在途任务不动（避免重叠）。
+                    for tab in &mut self.tabs {
+                        let stale_owner = tab.autosave_inflight
+                            && tab.autosave_inflight_gen.is_some_and(|owner| {
+                                owner != tab.autosave_gen.load(std::sync::atomic::Ordering::Relaxed)
+                            });
+                        if stale_owner {
+                            tab.autosave_inflight = false;
+                            tab.autosave_inflight_gen = None;
+                        }
+                    }
                     // 反向缺口：关闭期间编辑出来的脏页在重新开启时必须立即
                     // 起身排一轮防抖。旧实现只改字段+落盘，协助用户“停手后
                     // 自动保存”的任务要等下一次编辑才排；用户开启后就此停手
