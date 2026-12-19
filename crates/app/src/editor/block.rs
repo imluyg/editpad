@@ -356,8 +356,11 @@ impl EditorCore {
             return Err(editpad_core::md_table::TableSkip::NoDelimiter);
         };
         let src = self.doc.slice_text(start, end);
-        let out = editpad_core::md_table::to_markdown_table(&src)?;
-        self.replace_region(start, end, &out);
+        let (out, line_map) = editpad_core::md_table::to_markdown_table_with_map(
+            &src,
+            editpad_core::md_table::MdAlign::Left,
+        )?;
+        self.replace_region_mapped(start, end, &out, &line_map);
         Ok(())
     }
 
@@ -370,8 +373,8 @@ impl EditorCore {
             return Err(editpad_core::md_table::TableSkip::NoDelimiter);
         };
         let src = self.doc.slice_text(start, end);
-        let out = editpad_core::md_table::to_markdown_table_with(&src, align)?;
-        self.replace_region(start, end, &out);
+        let (out, line_map) = editpad_core::md_table::to_markdown_table_with_map(&src, align)?;
+        self.replace_region_mapped(start, end, &out, &line_map);
         Ok(())
     }
 
@@ -384,8 +387,8 @@ impl EditorCore {
             return Err(editpad_core::md_table::ExportSkip::NotTable);
         };
         let src = self.doc.slice_text(start, end);
-        let out = editpad_core::md_table::table_to_delimited(&src, delim)?;
-        self.replace_region(start, end, &out);
+        let (out, line_map) = editpad_core::md_table::table_to_delimited_with_map(&src, delim)?;
+        self.replace_region_mapped(start, end, &out, &line_map);
         Ok(())
     }
 
@@ -421,11 +424,66 @@ impl EditorCore {
     /// 有选区时把范围整体重新选中（终点按新文本长度重算，与 convert_case 一致）；
     /// 无选区时保留光标行、列按该行显示长度钳住。
     fn replace_region(&mut self, start: usize, end: usize, out: &str) {
+        self.replace_region_impl(start, end, out, None);
+    }
+
+    /// 行结构会改变的变换（CSV ↔ Markdown 表格）走这一支：`line_map[i]` 给出
+    /// 被替换区域第 i 个旧行在输出里的新局部行号，`None` 表示该旧行消失；
+    /// 区域之后的书签随文档净增减行数平移。仍由 [`Self::replace_region_impl`]
+    /// 统一快照、写回与归位。
+    fn replace_region_mapped(
+        &mut self,
+        start: usize,
+        end: usize,
+        out: &str,
+        line_map: &[Option<usize>],
+    ) {
+        self.replace_region_impl(start, end, out, Some(line_map));
+    }
+
+    fn replace_region_impl(
+        &mut self,
+        start: usize,
+        end: usize,
+        out: &str,
+        line_map: Option<&[Option<usize>]>,
+    ) {
+        let old_line_count = self.doc.line_count();
+        let start_line = self.doc.char_to_line(start);
+        let end_line = if end > start {
+            self.doc.char_to_line(end - 1)
+        } else {
+            start_line
+        };
         let had_selection = self.has_selection();
         let keep = self.cursor;
         self.snapshot();
         self.doc.remove_range(start, end);
         self.doc.insert(start, out);
+        if let Some(line_map) = line_map {
+            let old_span = end_line - start_line + 1;
+            debug_assert_eq!(
+                line_map.len(),
+                old_span,
+                "core 逐行映射必须覆盖整个被替换区域"
+            );
+            let delta = self.doc.line_count() as isize - old_line_count as isize;
+            let mut moved = BTreeSet::new();
+            for &bookmark in &self.bookmarks {
+                if bookmark < start_line {
+                    moved.insert(bookmark);
+                } else if bookmark <= end_line {
+                    // 区域内：按行的真实去向（空行与分隔行已消失 ⇒ 丢弃）。
+                    if let Some(Some(rel)) = line_map.get(bookmark - start_line) {
+                        moved.insert(start_line + rel);
+                    }
+                } else if let Ok(shifted) = usize::try_from(bookmark as isize + delta) {
+                    // 区域之后：整块内容增删多少行就平移多少行。
+                    moved.insert(shifted);
+                }
+            }
+            self.bookmarks = moved;
+        }
         self.invalidate_highlight_from(start);
         // 长度可能变（补空格是加长、标点同宽）：列高水位交惰性收敛（P45 口径）
         self.max_cols_stale = true;

@@ -164,3 +164,119 @@ fn the_command_is_reachable_from_the_palette() {
     assert_eq!(row.detail, "—", "无默认键");
     assert!(!row.title.trim().is_empty());
 }
+
+/// 书签是行号：转表格会为表头补分隔行，同时过滤掉选区内空行。
+/// 区域内书签要按真实行映射搬迁（空行丢、数据行落新行），区域后的整体平移。
+#[test]
+fn csv_to_table_carries_bookmarks_to_their_new_rows_and_drops_blank_lines() {
+    let original = "a,bb\n\nccc,d\ntail\n";
+    let mut app = app_with(original);
+    {
+        let mut ed = app.cur_handle.borrow_mut();
+        ed.anchor = Some(crate::editor::CursorPos { line: 0, col: 0 });
+        ed.cursor = crate::editor::CursorPos { line: 2, col: 5 };
+        ed.bookmarks.extend([0, 1, 2, 3]);
+    }
+    dispatch(&mut app, Message::Edit(EditOp::ToMarkdownTable));
+    assert_eq!(
+        app.cur_handle.borrow().doc.to_text(),
+        "| a   | bb |\n| --- | --- |\n| ccc | d |\ntail\n"
+    );
+    assert_eq!(
+        app.cur_handle.borrow().bookmarked_lines(),
+        vec![0, 2, 3],
+        "表头行留 0、空行书签丢弃、原数据行 2 落到新行 2、行 3 尾行仍为 3"
+    );
+    dispatch(&mut app, Message::Edit(EditOp::Undo));
+    assert_eq!(app.cur_handle.borrow().doc.to_text(), original);
+    assert_eq!(
+        app.cur_handle.borrow().bookmarked_lines(),
+        vec![0, 1, 2, 3],
+        "撤销把书签也带回原行号"
+    );
+    // 隔离验证「空行书签必须丢弃」：不能因新坐标恰好撞上表头/数据行而蒙混。
+    {
+        let mut ed = app.cur_handle.borrow_mut();
+        ed.bookmarks.clear();
+        ed.bookmarks.insert(1);
+    }
+    dispatch(&mut app, Message::Edit(EditOp::ToMarkdownTable));
+    assert!(
+        app.cur_handle.borrow().bookmarked_lines().is_empty(),
+        "空行 1 在输出里没有对应行，它自己的书签必须消失"
+    );
+}
+
+#[test]
+fn aligned_table_conversion_uses_the_same_bookmark_row_mapping() {
+    let mut app = app_with("a,b\nc,d\ntail\n");
+    {
+        let mut ed = app.cur_handle.borrow_mut();
+        ed.anchor = Some(crate::editor::CursorPos { line: 0, col: 0 });
+        ed.cursor = crate::editor::CursorPos { line: 1, col: 3 };
+        ed.bookmarks.extend([0, 1, 2]);
+    }
+    dispatch(
+        &mut app,
+        Message::Edit(EditOp::ToMarkdownTableAligned(
+            editpad_core::md_table::MdAlign::Center,
+        )),
+    );
+    assert!(app
+        .cur_handle
+        .borrow()
+        .doc
+        .to_text()
+        .contains("| :---: | :---: |"));
+    assert_eq!(
+        app.cur_handle.borrow().bookmarked_lines(),
+        vec![0, 2, 3],
+        "居中对齐入口也必须搬运书签：表头 0、数据行 1→2、尾行 2→3"
+    );
+}
+
+/// 反向导出会删掉分隔行与空行：分隔行/空行上的书签随行消失，数据行前移，
+/// 表格之后的尾行书签按净减少行数上移，不能留在越界的旧行号。
+#[test]
+fn table_export_maps_rows_and_drops_separator_and_blank_bookmarks() {
+    let original = "| a | b |\n\n| --- | --- |\n| 1 | 2 |\ntail\n";
+    let mut app = app_with(original);
+    {
+        let mut ed = app.cur_handle.borrow_mut();
+        ed.anchor = Some(crate::editor::CursorPos { line: 0, col: 0 });
+        ed.cursor = crate::editor::CursorPos { line: 3, col: 9 };
+        ed.bookmarks.extend([0, 1, 2, 3, 4]);
+    }
+    dispatch(&mut app, Message::Edit(EditOp::TableToDelimited(',')));
+    assert_eq!(app.cur_handle.borrow().doc.to_text(), "a,b\n1,2\ntail\n");
+    assert_eq!(
+        app.cur_handle.borrow().bookmarked_lines(),
+        vec![0, 1, 2],
+        "表头 0 保留、空行与分隔行书签消失、数据行 3→1、尾行 4→2"
+    );
+    assert!(
+        app.cur_handle
+            .borrow()
+            .bookmarked_lines()
+            .iter()
+            .all(|&l| l < app.cur_handle.borrow().doc.line_count()),
+        "导出后不得留下悬空书签"
+    );
+    dispatch(&mut app, Message::Edit(EditOp::Undo));
+    assert_eq!(app.cur_handle.borrow().doc.to_text(), original);
+    assert_eq!(
+        app.cur_handle.borrow().bookmarked_lines(),
+        vec![0, 1, 2, 3, 4]
+    );
+    // 隔离验证空行与分隔行的书签都真正丢弃（不与表头/数据行书签相撞）。
+    {
+        let mut ed = app.cur_handle.borrow_mut();
+        ed.bookmarks.clear();
+        ed.bookmarks.extend([1, 2]);
+    }
+    dispatch(&mut app, Message::Edit(EditOp::TableToDelimited(',')));
+    assert!(
+        app.cur_handle.borrow().bookmarked_lines().is_empty(),
+        "空行 1 与分隔行 2 均无输出行，它们自己的书签必须全部丢弃"
+    );
+}

@@ -48,12 +48,37 @@ pub fn to_markdown_table(src: &str) -> Result<String, TableSkip> {
 
 /// 同 to_markdown_table，但分隔行写成指定的对齐意图（居中/右对齐）。
 pub fn to_markdown_table_with(src: &str, align: MdAlign) -> Result<String, TableSkip> {
+    to_markdown_table_with_map(src, align).map(|(text, _)| text)
+}
+
+/// 同 [`to_markdown_table_with`]，另返回**源每个逻辑行 → 输出局部行号**的映射。
+///
+/// `line_map[i]` 对应 `src` 第 i 个逻辑行：空行被过滤为 `None`（其书签随行消失），
+/// 首个非空行（表头）映射到 0，其后第 r 个非空行映射到 `r + 1`（表头后插入
+/// 分隔行）。调用方用它在原地替换后按真实行重新安放书签。
+pub fn to_markdown_table_with_map(
+    src: &str,
+    align: MdAlign,
+) -> Result<(String, Vec<Option<usize>>), TableSkip> {
     let lines = crate::align::split_lines(src);
-    let rows: Vec<&str> = lines
-        .iter()
-        .map(|(content, _)| content.trim())
-        .filter(|content| !content.is_empty())
-        .collect();
+    let mut rows: Vec<&str> = Vec::new();
+    let mut line_map: Vec<Option<usize>> = Vec::with_capacity(lines.len());
+    let mut next_row = 0usize;
+    for (content, _) in &lines {
+        let trimmed = content.trim();
+        if trimmed.is_empty() {
+            line_map.push(None);
+        } else {
+            rows.push(trimmed);
+            line_map.push(Some(if next_row == 0 { 0 } else { next_row + 1 }));
+            next_row += 1;
+        }
+    }
+    // split_lines 给以行界收尾的 src 多补一个空幻影段；它不是旧文档的一行，
+    // 映射表只覆盖真实源行（空行仍以 None 留在中间）。
+    if src.chars().next_back().is_some_and(is_line_break) {
+        line_map.pop();
+    }
     if rows.len() < 2 {
         return Err(TableSkip::NoDelimiter);
     }
@@ -117,10 +142,13 @@ pub fn to_markdown_table_with(src: &str, align: MdAlign) -> Result<String, Table
         }
     }
     if ends_with_eol {
-        Ok(out)
+        Ok((out, line_map))
     } else {
         // 去掉最后一条行尾：输入的末尾没有换行，产出的末尾也不该有
-        Ok(out.strip_suffix(eol).map(str::to_owned).unwrap_or(out))
+        Ok((
+            out.strip_suffix(eol).map(str::to_owned).unwrap_or(out),
+            line_map,
+        ))
     }
 }
 
@@ -137,12 +165,39 @@ pub enum ExportSkip {
 /// 规则给「含分隔符、引号或换行」的格子加引号（内部引号两个一组）；制表符档不加
 /// 引号（TSV 没有公认的引号规则），只把格内换行折成空格。
 pub fn table_to_delimited(src: &str, delim: char) -> Result<String, ExportSkip> {
+    table_to_delimited_with_map(src, delim).map(|(text, _)| text)
+}
+
+/// 同 [`table_to_delimited`]，另返回**源每个逻辑行 → 输出局部行号**的映射。
+///
+/// `line_map[i]` 对应 `src` 第 i 个逻辑行：空行（`None`）与排名第二的非空行
+/// （分隔行，也 `None`）不进入输出；表头保留到局部行 0，其后第 r 个非空行
+/// 映射到 `r - 1`。调用方据此搬迁或丢弃原行上的书签。
+pub fn table_to_delimited_with_map(
+    src: &str,
+    delim: char,
+) -> Result<(String, Vec<Option<usize>>), ExportSkip> {
     let lines = crate::align::split_lines(src);
-    let rows: Vec<&str> = lines
-        .iter()
-        .map(|(content, _)| content.trim())
-        .filter(|content| !content.is_empty())
-        .collect();
+    let mut rows: Vec<&str> = Vec::new();
+    let mut line_map: Vec<Option<usize>> = Vec::with_capacity(lines.len());
+    let mut rank = 0usize;
+    for (content, _) in &lines {
+        let trimmed = content.trim();
+        if trimmed.is_empty() {
+            line_map.push(None);
+        } else {
+            rows.push(trimmed);
+            line_map.push(match rank {
+                0 => Some(0),
+                1 => None,
+                r => Some(r - 1),
+            });
+            rank += 1;
+        }
+    }
+    if src.chars().next_back().is_some_and(is_line_break) {
+        line_map.pop();
+    }
     if rows.len() < 2 || !rows[0].contains('|') || !is_separator_row(rows[1]) {
         return Err(ExportSkip::NotTable);
     }
@@ -172,9 +227,12 @@ pub fn table_to_delimited(src: &str, delim: char) -> Result<String, ExportSkip> 
         out.push_str(eol);
     }
     if ends_with_eol {
-        Ok(out)
+        Ok((out, line_map))
     } else {
-        Ok(out.strip_suffix(eol).map(str::to_owned).unwrap_or(out))
+        Ok((
+            out.strip_suffix(eol).map(str::to_owned).unwrap_or(out),
+            line_map,
+        ))
     }
 }
 
