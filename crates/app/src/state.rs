@@ -104,6 +104,10 @@ pub(crate) struct Editpad {
     /// 清除**（如「保存失败」必须持久到用户做出下一个有效动作才让位）。
     /// 写入一律走 [`Editpad::set_status`] / [`Editpad::set_status_error`]。
     pub(crate) status_is_error: bool,
+    /// 当前状态栏的红字是否正是 `persist_settings` 写下的「保存设置失败」。
+    /// 只用于下次设置写盘成功时撤下自己那条旧提示；任何别的状态接管状态栏，
+    /// 都经 setter／clear_status 把归属清零，成功后不得误清无关错误。
+    pub(crate) settings_save_error: bool,
     /// 手动保存时暂存的「已备份旧版」提示：备份消息在异步落盘完成前
     /// 写入会被 [`Message::Saved`] 分支立即覆盖/抹掉，故随保存请求暂存，
     /// 落盘成功且无转码提示时补显。
@@ -550,6 +554,7 @@ impl Default for Editpad {
             busy: false,
             status: String::new(),
             status_is_error: false,
+            settings_save_error: false,
             pending_backup_notice: None,
             launch: LaunchPlan::default(),
             settings: editpad_core::Settings::default(),
@@ -691,6 +696,7 @@ impl Editpad {
     pub(crate) fn set_status(&mut self, text: impl Into<String>) {
         self.status = text.into();
         self.status_is_error = false;
+        self.settings_save_error = false;
         // 已被别的状态顶替：查找进度标记失效（否则关查找栏会误清这条）
         self.find_status = false;
     }
@@ -699,6 +705,7 @@ impl Editpad {
     pub(crate) fn set_status_error(&mut self, text: impl Into<String>) {
         self.status = text.into();
         self.status_is_error = true;
+        self.settings_save_error = false;
         self.find_status = false;
     }
 
@@ -708,6 +715,7 @@ impl Editpad {
     pub(crate) fn clear_status(&mut self) {
         self.status.clear();
         self.status_is_error = false;
+        self.settings_save_error = false;
         self.find_status = false;
     }
 
@@ -717,6 +725,7 @@ impl Editpad {
     pub(crate) fn set_find_status(&mut self, text: impl Into<String>) {
         self.status = text.into();
         self.status_is_error = false;
+        self.settings_save_error = false;
         self.find_status = true;
     }
 }

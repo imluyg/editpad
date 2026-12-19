@@ -1541,10 +1541,12 @@ impl Editpad {
     /// （本函数一条＋core 的 `Settings::save()` 一条）把 `io::Result` 吞掉
     /// ⇒ 用户改完设置、磁盘一个字节都没写出去，界面却一片安静，下次启动
     /// 全部 revert＝看起来「这个编辑器的设置不生效」。
-    /// 成功时本函数**不动**状态栏：泛泛的「已保存」只会变成噪音；需要回报
-    /// 具体档位的设置臂（如缩进宽度/形态）取本函数返回值，再写操作结果回声。
-    /// 返回是否落盘成功（Secondary 不写盘视作成功）：调用方若要再写一条
-    /// 成功回声，必须先看这个布尔值，不能把刚写下的保存失败提示盖掉。
+    /// 成功时不写泛泛的「已保存」：那只会变成噪音；但若状态栏**仍是本函数
+    /// 上次写下的保存失败**（`settings_save_error` 归属未变），成功一次就撤下
+    /// 这条旧红字，免得用户不知道已恢复。需要报具体档位的设置臂（如缩进宽度/
+    /// 形态）取本函数返回值，再写操作结果回声。返回是否落盘成功（Secondary
+    /// 不写盘视作成功）：调用方若要再写成功回声，必须先看这个布尔值，不能把
+    /// 刚写下的保存失败提示盖掉。
     pub(crate) fn persist_settings(&mut self) -> bool {
         // issue #8：Secondary 不落盘设置。它启动时读到的是旧快照，写出去会
         // 覆盖 Primary 期间改过的字段（last-wins lost update）；窗口几何、
@@ -1562,7 +1564,14 @@ impl Editpad {
                 editpad_core::Key::StSettingsSaveFailed,
                 &error.to_string(),
             ));
+            // 标记这条红字归设置保存所有；下一次写盘成功且它仍未被别的状态接管，
+            // 才允许把旧失败提示撤下。
+            self.settings_save_error = true;
             return false;
+        }
+        // 恢复成功：只撤下自己上次留下的那条红字；别的操作写下的错误保持不动。
+        if self.settings_save_error {
+            self.clear_status();
         }
         true
     }
