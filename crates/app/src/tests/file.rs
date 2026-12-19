@@ -1256,6 +1256,50 @@ fn disabling_autosave_invalidates_in_flight_tokens_on_background_tabs_too() {
     }
 }
 
+/// 反向缺口：在自动保存关闭期间编辑出的脏页，用户重新打开开关并停手后，
+/// 旧处理只改字段+保存配置，不排任务；没有下一次编辑就没有任何触发点，
+/// 这份已命名未保存的正文永远不会自动落盘。开启时必须替已有脏页起身排盘。
+#[test]
+fn enabling_autosave_schedules_already_dirty_named_pages() {
+    let (mut app, path) = loaded_real_file_app("enable-autosave-already-dirty");
+    let config_dir = scratch_dir("enable-autosave-already-dirty-config");
+    app.settings_path_override = Some(config_dir.join("config.toml"));
+    app.settings.autosave_enabled = false;
+    dispatch(
+        &mut app,
+        Message::Edit(EditOp::Motion(crate::editor::Motion::DocEnd, false)),
+    );
+    dispatch(&mut app, Message::Edit(EditOp::InsertText("XX".into())));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "base");
+    assert!(app.tabs[0].dirty, "夹具自证：关闭期间编辑留下脏页");
+    assert!(
+        !app.tabs[0].autosave_inflight,
+        "夹具自证：关闭时不排任何自动保存任务"
+    );
+
+    dispatch(&mut app, Message::SettingsAutosaveToggled(true));
+
+    assert!(app.settings.autosave_enabled);
+    assert!(
+        app.tabs[0].autosave_inflight,
+        "重新开启后必须替已经脏的命名页排上防抖任务"
+    );
+    let msg = drive_reported_autosave(&mut app, &path);
+    assert!(matches!(
+        msg,
+        Message::TabAutosaved(_, _, _, AutosaveOutcome::Written(_))
+    ));
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "baseXX",
+        "开启后停手，已有编辑应在本轮防抖结束真正落盘"
+    );
+    dispatch(&mut app, msg);
+    assert!(!app.tab().dirty);
+    assert!(!app.tabs[0].autosave_inflight);
+    let _ = std::fs::remove_file(&path);
+}
+
 #[test]
 fn autosave_failure_traces_status_keeps_dirty_and_allows_requeue() {
     let mut app = loaded_txt_app();

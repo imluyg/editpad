@@ -370,7 +370,13 @@ impl Editpad {
             }
             Message::SettingsAutosaveToggled(value) => {
                 self.settings.autosave_enabled = value;
-                if !value {
+                let autosave = if value {
+                    // 反向缺口：关闭期间编辑出来的脏页在重新开启时必须立即
+                    // 起身排一轮防抖。旧实现只改字段+落盘，协助用户“停手后
+                    // 自动保存”的任务要等下一次编辑才排；用户开启后就此停手
+                    // ＝已命名未保存正文永远停在内存。
+                    self.maybe_schedule_autosave()
+                } else {
                     // 关闭＝立刻撤销**已经睡下**的防抖保存：旧实现只改开关，
                     // 在途任务醒来仍按调度时旧代次写盘并清脏，等于用户刚关掉
                     // 自动保存，它还在替他把旧快照覆写回磁盘。推进每页代次，
@@ -379,9 +385,10 @@ impl Editpad {
                     for tab in &mut self.tabs {
                         tab.invalidate_autosave();
                     }
-                }
+                    Task::none()
+                };
                 self.persist_settings();
-                Task::none()
+                autosave
             }
             Message::SettingsAutosaveDelayDelta(delta) => {
                 let next = (self.settings.autosave_delay_secs as i64 + delta as i64).clamp(
