@@ -519,9 +519,16 @@ pub fn preserve_broken_bytes(dir: &Path, stem: &str, bytes: &[u8]) -> Option<Pat
             // 同一份坏内容只留一份档
             Ok(existing) if existing == bytes => return Some(path),
             Ok(_) => seq += 1,
-            Err(_) => {
-                return fs::write(&path, bytes).ok().map(|_| path);
+            // 只有“确实不存在”才是可以占用的下一槽位。若同名目录、锁住或
+            // 权限不可读的旧档占着这一格，fs::write 撞上去只会失败（旧实现
+            // 直接返回 None，把坏清单/坏配置原文的备份彻底丢掉）；跳到下一
+            // 序号，既有占用物原封不动。
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                // 备份同样走原子写：写到一半失败不能留下半截 .toml 冒充
+                // 完整留档，也不能覆盖同一份坏原文的其他候选。
+                return crate::saver::write_atomic(&path, bytes).ok().map(|_| path);
             }
+            Err(_) => seq += 1,
         }
     }
 }
@@ -1051,6 +1058,44 @@ mod tests {
         // 没读到原文（读文件就失败）时不造空文件
         assert_eq!(preserve_broken_manifest(&dir, ""), None);
 
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 坏清单留档的槽位 `session.corrupt.toml` 若被同名目录或不可读旧档占着，
+    /// `fs::read` 返回的不是 NotFound。旧实现把这当成“文件不存在”转去
+    /// `fs::write`，撞上目录直接失败并返回 None，既不备份也不试下一个序号。
+    /// 已占/不可读的槽位必须跳过，下一空闲序号仍要落盘原文。
+    #[test]
+    fn broken_backup_skips_an_occupied_slot_and_still_preserves_the_bytes() {
+        let dir = scratch_dir("preserve-occupied-slot");
+        fs::create_dir_all(&dir).unwrap();
+        let occupied = dir.join("session.corrupt.toml");
+        fs::create_dir(&occupied).unwrap();
+        fs::write(occupied.join("keep"), "不是留档文件而是用户目录").unwrap();
+        let raw = "tabs = [{ broken\n";
+
+        let saved = preserve_broken_manifest(&dir, raw)
+            .expect("首槽被占用时必须继续尝试 session.corrupt-1.toml，不能直接放弃备份");
+
+        assert_eq!(
+            saved.file_name().and_then(|n| n.to_str()),
+            Some("session.corrupt-1.toml"),
+            "应落到下一个空闲序号"
+        );
+        assert_eq!(
+            fs::read(&saved).unwrap(),
+            raw.as_bytes(),
+            "备份字节必须完整一致"
+        );
+        assert!(
+            occupied.is_dir() && occupied.join("keep").exists(),
+            "已占的首槽不得被删除或覆盖"
+        );
+        assert_eq!(
+            preserve_broken_manifest(&dir, raw).as_deref(),
+            Some(saved.as_path()),
+            "再次留档同内容应复用刚写的下一序号文件"
+        );
         fs::remove_dir_all(&dir).ok();
     }
 
