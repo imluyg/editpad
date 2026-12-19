@@ -209,6 +209,7 @@ Default is literal matching; the find bar's ".* Regex" (".* 正则") toggle swit
 ## File Watching & Read-only
 
 **File watching (F8)**: When on, it patrols the current tab's (mtime, size) every 2 seconds — a clean tab changed externally is silently reloaded; a dirty tab is never silently reloaded (it's still left to the prompt bar for you to decide). **Tail follow**: if the view was at the bottom before a reload, after it the cursor lands at the end and scrolls to the bottom; otherwise the pre-reload view is restored. Great for watching logs. Watch state is session-only and isn't saved into the snapshot.
+An untitled tab has no on-disk file to watch yet: F8 refuses to enable watching and tells you to save first; named tabs toggle as usual.
 
 **`.LOG` auto-timestamp**: A file whose first line is exactly `.LOG` gets the current date/time appended to the end when opened normally (the classic `.LOG` convention); the session-restore path doesn't append, and after appending the file is truthfully marked dirty.
 

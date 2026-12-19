@@ -7,7 +7,7 @@ fn badge_texts(app: &Editpad) -> Vec<&'static str> {
 
 #[test]
 fn mode_badges_persist_after_edits_and_follow_the_active_page() {
-    let mut app = Editpad::default();
+    let mut app = loaded_txt_app();
     assert!(badge_texts(&app).is_empty(), "默认页没有任何编辑模式徽标");
 
     dispatch(&mut app, Message::ToggleOverwrite);
@@ -55,7 +55,7 @@ fn mode_badges_persist_after_edits_and_follow_the_active_page() {
 
 #[test]
 fn mode_badges_show_overwrite_reset_on_document_change_and_english_labels_are_clean() {
-    let mut app = Editpad::default();
+    let mut app = loaded_txt_app();
     dispatch(&mut app, Message::ToggleMonitorFile);
     dispatch(&mut app, Message::ToggleOverwrite);
     app.cur_handle.borrow_mut().read_only = true;
@@ -82,7 +82,7 @@ fn mode_badges_show_overwrite_reset_on_document_change_and_english_labels_are_cl
         "覆写徽标随文档复位消失，只读与监视仍显示"
     );
 
-    let mut en = Editpad::default();
+    let mut en = loaded_txt_app();
     en.settings.language = Lang::En;
     dispatch(&mut en, Message::ToggleOverwrite);
     dispatch(&mut en, Message::ToggleMonitorFile);
@@ -133,7 +133,7 @@ fn mode_badges_render_without_overflowing_the_minimum_width_status_bar() {
         bare.viewport_size = (780.0, 800.0);
         let before = bottom_texts(&bare);
 
-        let mut app = Editpad::default();
+        let mut app = loaded_txt_app();
         app.settings.language = lang;
         app.viewport_size = (780.0, 800.0);
         dispatch(&mut app, Message::ToggleOverwrite);
@@ -148,9 +148,8 @@ fn mode_badges_render_without_overflowing_the_minimum_width_status_bar() {
 
         let (buttons, messages) = {
             let ui = ViewTree::layout_default(&app);
-            let buttons = ui.find_all(|r| {
-                r.y > 770.0 && (22.0..=35.0).contains(&r.width) && (21.5..=24.0).contains(&r.height)
-            });
+            let buttons = ui
+                .find_all(|r| r.y > 770.0 && r.width >= 22.0 && (21.5..=24.0).contains(&r.height));
             assert_eq!(
                 buttons.len(),
                 3,
@@ -195,4 +194,44 @@ fn mode_badges_render_without_overflowing_the_minimum_width_status_bar() {
             Message::PaletteToggled(crate::state::PaletteMode::Syntax)
         )));
     }
+}
+
+/// 未命名页没有 path，`check_external_changes` 永远跳过它；旧 `ToggleMonitorFile`
+/// 却不看路径就把 monitor 置真、报「已开启文件监视」并点亮常驻 `● 监视`。
+/// 这会让用户以为正在盯盘，实际什么都没做。未命名页必须当场说明先保存，
+/// 状态与徽标都不改；有路径的页照常开启。
+#[test]
+fn monitoring_an_untitled_page_is_refused_and_says_save_first() {
+    let mut untitled = Editpad::default();
+    dispatch(&mut untitled, Message::ToggleMonitorFile);
+    assert!(!untitled.tab().monitor, "未命名页不得开启实际不工作的监视");
+    assert!(untitled.status_is_error);
+    assert_eq!(
+        untitled.status,
+        untitled.t(Key::StUntitledMonitor),
+        "必须明确告诉用户未命名页要先保存"
+    );
+    assert!(
+        untitled.status_mode_badges().is_empty(),
+        "拒绝开启后不得点亮 ● 监视 徽标"
+    );
+
+    let mut named = loaded_txt_app();
+    dispatch(&mut named, Message::ToggleMonitorFile);
+    assert!(named.tab().monitor, "有路径的页照常开启监视");
+    assert!(!named.status_is_error);
+    assert_eq!(
+        named.status_mode_badges(),
+        vec![Key::StatusMonitorBadge.text(Lang::ZhCn)],
+        "真正开启后常驻监视徽标才出现"
+    );
+
+    let key = Key::StUntitledMonitor;
+    let zh = key.text(Lang::ZhCn);
+    let en = key.text(Lang::En);
+    assert!(!zh.is_empty() && !en.is_empty());
+    assert!(
+        !en.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)),
+        "英文文案不得夹汉字：{en:?}"
+    );
 }

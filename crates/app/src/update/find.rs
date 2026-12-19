@@ -1029,6 +1029,14 @@ impl Editpad {
                 if self.busy {
                     return Task::none();
                 }
+                // 文件监视巡检只认有 path 的页（check_external_changes 对无名页
+                // 永远 continue）。未命名页若照旧翻转 monitor，会报「已开启文件
+                // 监视」并点亮常驻徽标，但实际没有任何被监视的磁盘文件——说清
+                // 要先保存，且不留下一个假开启的开关。
+                if self.tab().path.is_none() {
+                    self.set_status_error(self.t(editpad_core::Key::StUntitledMonitor).to_owned());
+                    return Task::none();
+                }
                 let on = {
                     let tab = self.tab_mut();
                     tab.monitor = !tab.monitor;
