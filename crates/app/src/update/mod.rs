@@ -1058,8 +1058,9 @@ impl Editpad {
             Message::RecentsCleared => {
                 // P20 隐私：立即写回空列表，config.toml 不再含历史路径
                 self.settings.clear_recent_files();
-                self.persist_settings();
-                self.set_status(self.t(editpad_core::Key::StRecentsCleared).to_owned());
+                if self.persist_settings() {
+                    self.set_status(self.t(editpad_core::Key::StRecentsCleared).to_owned());
+                }
                 Task::none()
             }
             Message::BarsDismissed => {
@@ -1474,11 +1475,12 @@ impl Editpad {
     ///
     /// 界面文案不需要任何「失效」动作——view 层每帧按 `Settings.language`
     /// 现取；这里只做两件有副作用的事：① 重新解析 UI 字体族（候选链按
-    /// 语言分派）；② 落盘 + 状态栏反馈（**用切换后的语言**书写，否则英文
-    /// 界面会蹦出一句中文）。正文/预览与行号族完全不受影响。
+    /// 语言分派）；② 落盘；成功才在状态栏写切换回声（**用切换后的语言**
+    /// 书写，否则英文界面会蹦出一句中文），失败则保留 `persist_settings` 刚
+    /// 写下的错误。正文/预览与行号族完全不受影响。
     pub(crate) fn apply_language(&mut self, lang: editpad_core::Lang) {
         self.settings.language = lang;
-        self.persist_settings();
+        let saved = self.persist_settings();
         self.ui_font_family = pick_ui_font_family(lang, &self.available_fonts)
             .map(|name| leak_font_family(name.to_owned()));
         let key = editpad_core::Key::StLanguageSwitched;
@@ -1494,7 +1496,9 @@ impl Editpad {
             }
             None => key.text(lang).to_owned(),
         };
-        self.set_status(status);
+        if saved {
+            self.set_status(status);
+        }
     }
     /// P355：把「有 `config.toml` 却读不出」这件事**留痕**。
     ///

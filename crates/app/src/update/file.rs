@@ -1570,12 +1570,14 @@ impl Editpad {
                         self.settings.recent_files[pos] = new_key.clone();
                     }
                 }
-                self.persist_settings();
+                let saved = self.persist_settings();
                 // 会话清单里记的是旧路径，下一拍重写
                 self.touch_manifest_stale();
                 self.renaming_tab = None;
                 self.rename_input.clear();
-                self.set_status(format!("{}{new_key}", self.t(editpad_core::Key::StRenamed)));
+                if saved {
+                    self.set_status(format!("{}{new_key}", self.t(editpad_core::Key::StRenamed)));
+                }
             }
             Err(error) => {
                 self.set_status_error(

@@ -241,6 +241,8 @@ mod tool_replacement;
 mod tab_pref_feedback;
 // 真正切换标签页后上一页的一次性状态栏回声必须清掉。
 mod tab_status_cleanup;
+// 配置写盘失败不得被后续成功状态掩盖。
+mod settings_save_errors;
 // M2/I3：渲染几何接入页面生效宽度。
 mod indent_i3;
 // 第 403 轮：转 Markdown 表格（选区作用域 / 已是表格的回声 / 只读闸）

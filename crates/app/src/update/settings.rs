@@ -193,9 +193,11 @@ impl Editpad {
             }
             Message::HotkeysResetAll => {
                 self.settings.hotkeys.clear();
-                self.persist_settings();
+                let saved = self.persist_settings();
                 self.hotkey_capture = None;
-                self.set_status(self.t(editpad_core::Key::StHotkeysDefault).to_owned());
+                if saved {
+                    self.set_status(self.t(editpad_core::Key::StHotkeysDefault).to_owned());
+                }
                 Task::none()
             }
             // ---------- 外观 ----------
@@ -407,14 +409,17 @@ impl Editpad {
                     BACKUP_MODE_SIMPLE
                 }
                 .to_owned();
-                self.persist_settings();
-                self.set_status(match self.settings.backup_mode.as_str() {
-                    BACKUP_MODE_SIMPLE => self.t(editpad_core::Key::StBackupSimpleShort).to_owned(),
-                    BACKUP_MODE_TIMESTAMPED => self
-                        .t(editpad_core::Key::StBackupTimestampedShort)
-                        .to_owned(),
-                    _ => self.t(editpad_core::Key::StBackupOffShort).to_owned(),
-                });
+                if self.persist_settings() {
+                    self.set_status(match self.settings.backup_mode.as_str() {
+                        BACKUP_MODE_SIMPLE => {
+                            self.t(editpad_core::Key::StBackupSimpleShort).to_owned()
+                        }
+                        BACKUP_MODE_TIMESTAMPED => self
+                            .t(editpad_core::Key::StBackupTimestampedShort)
+                            .to_owned(),
+                        _ => self.t(editpad_core::Key::StBackupOffShort).to_owned(),
+                    });
+                }
                 Task::none()
             }
             Message::SettingsRememberSessionToggled(value) => {

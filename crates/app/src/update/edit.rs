@@ -407,28 +407,37 @@ impl Editpad {
                 // 档3b：有路径就记进设置（键＝扩展名，或 `.env`/`dockerfile` 这类
                 // 取不到扩展名时的整文件名）；未命名页无处可记 ⇒ 如实说"重开回到自动判定"。
                 let path = self.tab().path.clone();
-                let note = match editpad_core::syntax_override_write_key(path.as_deref()) {
+                let (saved, note) = match editpad_core::syntax_override_write_key(path.as_deref()) {
                     Some(key) => {
                         self.settings.syntax_overrides.insert(key, name.clone());
-                        self.persist_settings();
-                        self.t(editpad_core::Key::HintSyntaxRemembered).to_owned()
+                        (
+                            self.persist_settings(),
+                            self.t(editpad_core::Key::HintSyntaxRemembered).to_owned(),
+                        )
                     }
-                    None => self.t(editpad_core::Key::HintReloadAutoDetect).to_owned(),
+                    None => (
+                        true,
+                        self.t(editpad_core::Key::HintReloadAutoDetect).to_owned(),
+                    ),
                 };
-                self.set_status(format!(
-                    "{} {}（{}）",
-                    self.t(editpad_core::Key::HintSyntaxSet),
-                    name,
-                    note
-                ));
+                // 覆盖写进内存照常生效；写盘失败时 persist 已写明错误，不许用成功回声盖掉。
+                if saved {
+                    self.set_status(format!(
+                        "{} {}（{}）",
+                        self.t(editpad_core::Key::HintSyntaxSet),
+                        name,
+                        note
+                    ));
+                }
                 Task::none()
             }
             // ---------- 档3b：取消这一类文件的手动指定 ----------
             Message::SyntaxAutoDetect => {
                 let path = self.tab().path.clone();
+                let mut saved = true;
                 if let Some(key) = editpad_core::syntax_override_write_key(path.as_deref()) {
                     self.settings.syntax_overrides.remove(&key);
-                    self.persist_settings();
+                    saved = self.persist_settings();
                 }
                 // 本页立刻收回自动判定那三层。样本取文档头一份，与装载／会话恢复
                 // 同一个口径（`head_sample`），否则首行判据会看不到内容。
@@ -443,7 +452,9 @@ impl Editpad {
                     ed.set_language_by_name(language.as_deref());
                     ed.apply_highlight_theme(self.dark_mode);
                 }
-                self.set_status(self.t(editpad_core::Key::HintSyntaxAutoRestored).to_owned());
+                if saved {
+                    self.set_status(self.t(editpad_core::Key::HintSyntaxAutoRestored).to_owned());
+                }
                 Task::none()
             }
             // ---------- 正文右键菜单（P308） ----------
@@ -1347,9 +1358,9 @@ impl Editpad {
             return Task::none();
         }
         self.settings.hotkeys.insert(id.to_owned(), combo.clone());
-        self.persist_settings();
+        let saved = self.persist_settings();
         self.hotkey_capture = None;
-        {
+        if saved {
             let lang = self.lang();
             let name = HOTKEY_ACTIONS
                 .iter()
