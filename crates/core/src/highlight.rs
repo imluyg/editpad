@@ -334,11 +334,18 @@ impl LazyHighlighter {
                     && keep * STRIDE > last_changed
                     && keep < self.checkpoints.len() =>
             {
-                self.stale_tail = Some((keep, self.checkpoints[keep..].to_vec(), total_lines));
+                // 单行编辑的常态（每次按键都会走到这里）：旧写法 `[keep..].to_vec()`
+                // 把尾部所有 ParseState/HighlightState 深拷贝一份（State 内部含
+                // Vec/String/ScopeStack），紧接着下面的 truncate 又把原件丢掉。
+                // split_off 直接把尾段所有权移进 stale_tail，前缀原位留下，零深拷贝。
+                let tail = self.checkpoints.split_off(keep);
+                self.stale_tail = Some((keep, tail, total_lines));
             }
-            _ => self.stale_tail = None,
+            _ => {
+                self.stale_tail = None;
+                self.checkpoints.truncate(keep.max(1));
+            }
         }
-        self.checkpoints.truncate(keep.max(1));
         if let Some(p) = self.phantom_from.take() {
             // 行缓存里落在垫付区之后的条目同样不可信
             self.line_cache.retain(|k, _| *k < line_idx && *k < p);
