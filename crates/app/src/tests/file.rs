@@ -1155,6 +1155,107 @@ fn reload_voids_the_autosave_still_in_flight_from_the_discarded_buffer() {
     }
 }
 
+/// 关闭「自动保存」必须作废已经在防抖睡眠中的那一轮。旧处理只把开关置 false
+/// 并落盘配置，不推进各页 autosave_gen；任务醒来仍照旧写盘并把页清脏，等于
+/// 用户刚关掉的设置还在替他把旧快照覆写到磁盘。对照组开启时必须真的写出。
+#[test]
+fn disabling_autosave_voids_the_still_sleeping_task() {
+    use std::sync::atomic::Ordering;
+    for disable in [false, true] {
+        let tag = format!("disable-voids-autosave-{disable}");
+        let (mut app, path) = loaded_real_file_app(&tag);
+        // 注入配置路径：SettingsAutosaveToggled 的落盘只进临时目录。
+        let config_dir = scratch_dir(&format!("{tag}-config"));
+        app.settings_path_override = Some(config_dir.join("config.toml"));
+        app.settings.autosave_enabled = true;
+        dispatch(
+            &mut app,
+            Message::Edit(EditOp::Motion(crate::editor::Motion::DocEnd, false)),
+        );
+        dispatch(&mut app, Message::Edit(EditOp::InsertText("XX".into())));
+        let stale = app.tabs[0].editor.borrow().doc.clone();
+        assert_eq!(stale.to_text(), "baseXX");
+        assert!(app.tabs[0].autosave_inflight, "编辑应排上一轮在途自动保存");
+        let (tid, version) = (app.tabs[0].id, app.tabs[0].version);
+        let gen = app.tabs[0].autosave_gen.clone();
+        let my_gen = gen.load(Ordering::Relaxed);
+        let enc = crate::autosave::autosave_encoding(&app.tabs[0]);
+
+        if disable {
+            dispatch(&mut app, Message::SettingsAutosaveToggled(false));
+            assert!(!app.settings.autosave_enabled);
+            assert!(app.tabs[0].dirty, "作废写盘不能替用户清掉未保存编辑");
+        }
+        let gen_advanced = gen.load(Ordering::Relaxed) != my_gen;
+
+        // 睡眠中的那一轮按调度时旧代次醒来（真实线程、真实落盘判断）。
+        let msg = block_on(drive_autosave_once(
+            tid,
+            path.clone(),
+            stale,
+            version,
+            gen,
+            my_gen,
+            AutosaveTask {
+                encoding: enc,
+                expected_stamp: None,
+                delay: std::time::Duration::from_millis(20),
+                lang: editpad_core::Lang::default(),
+            },
+        ));
+        let on_disk = std::fs::read_to_string(&path).unwrap();
+        if disable {
+            assert_eq!(on_disk, "base", "关闭自动保存后旧任务不得再把 XX 写盘");
+            assert!(gen_advanced, "关闭开关必须推进在途任务代次");
+            assert!(
+                matches!(
+                    msg,
+                    Message::TabAutosaved(_, _, _, AutosaveOutcome::Superseded)
+                ),
+                "回报必须是被代次作废，实得 {msg:?}"
+            );
+            dispatch(&mut app, msg);
+            assert!(!app.tabs[0].autosave_inflight, "挂起要随回报解除");
+            assert!(app.tabs[0].dirty, "未落盘的编辑必须继续置脏");
+        } else {
+            assert_eq!(
+                on_disk, "baseXX",
+                "反空转自证：不关闭时同一份在途任务必须真的写盘"
+            );
+            assert!(matches!(
+                msg,
+                Message::TabAutosaved(_, _, _, AutosaveOutcome::Written(_))
+            ));
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+}
+
+/// 自动保存是全局开关，关闭时要作废的是**所有页**已经排下的任务，不只是
+/// 此刻活动页那一份。
+#[test]
+fn disabling_autosave_invalidates_in_flight_tokens_on_background_tabs_too() {
+    use std::sync::atomic::Ordering;
+    let mut app = app_with_tabs(2);
+    let config_dir = scratch_dir("disable-autosave-all-tabs-config");
+    app.settings_path_override = Some(config_dir.join("config.toml"));
+    let before: Vec<u64> = app
+        .tabs
+        .iter()
+        .map(|t| t.autosave_gen.load(Ordering::Relaxed))
+        .collect();
+    assert_eq!(app.active_tab, 1, "夹具自证：第一页是后台页");
+
+    dispatch(&mut app, Message::SettingsAutosaveToggled(false));
+
+    for (idx, tab) in app.tabs.iter().enumerate() {
+        assert!(
+            tab.autosave_gen.load(Ordering::Relaxed) != before[idx],
+            "第 {idx} 页的在途自动保存代次也必须作废"
+        );
+    }
+}
+
 #[test]
 fn autosave_failure_traces_status_keeps_dirty_and_allows_requeue() {
     let mut app = loaded_txt_app();

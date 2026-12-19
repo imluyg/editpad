@@ -370,6 +370,16 @@ impl Editpad {
             }
             Message::SettingsAutosaveToggled(value) => {
                 self.settings.autosave_enabled = value;
+                if !value {
+                    // 关闭＝立刻撤销**已经睡下**的防抖保存：旧实现只改开关，
+                    // 在途任务醒来仍按调度时旧代次写盘并清脏，等于用户刚关掉
+                    // 自动保存，它还在替他把旧快照覆写回磁盘。推进每页代次，
+                    // 醒来走 Superseded；Superseded 的 maybe_schedule_autosave
+                    // 见开关已关不会再排。
+                    for tab in &mut self.tabs {
+                        tab.invalidate_autosave();
+                    }
+                }
                 self.persist_settings();
                 Task::none()
             }
