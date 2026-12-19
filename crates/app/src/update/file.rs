@@ -758,9 +758,10 @@ impl Editpad {
                             if !queue.contains(&tab_id) {
                                 queue.push(tab_id);
                             }
-                            self.status = self
-                                .t(editpad_core::Key::StExternallyModifiedSkip)
-                                .to_owned();
+                            self.set_status(
+                                self.t(editpad_core::Key::StExternallyModifiedSkip)
+                                    .to_owned(),
+                            );
                         }
                     }
                     AutosaveOutcome::Failed(error) => {
@@ -1199,7 +1200,7 @@ impl Editpad {
         }
         // P21 内存护栏（§3 P19 总则第 2 条的骨架实现）：判据见 [`Self::load_fits_mem_guard`]
         if !self.load_fits_mem_guard(&path) {
-            self.status = self.t(editpad_core::Key::StMemoryGuard).to_owned();
+            self.set_status(self.t(editpad_core::Key::StMemoryGuard).to_owned());
             // P215：拒开即作废随本次打开登记的一次性意图——与「save() 的每个
             // 拒绝出口都要顺手作废 pending_close」同一条规矩（本仓第三次应验），
             // 否则行号/命中选中会等到下一次无关装载才被兑现。
@@ -1850,7 +1851,7 @@ impl Editpad {
                     if !queue.contains(&tab_id) {
                         queue.push(tab_id);
                     }
-                    self.status = self.t(editpad_core::Key::StExternalPaused).to_owned();
+                    self.set_status(self.t(editpad_core::Key::StExternalPaused).to_owned());
                     return (Task::none(), false);
                 }
             }

@@ -611,12 +611,12 @@ impl Editpad {
                 };
                 if chars > FORMAT_JSON_MAX_CHARS {
                     // 单遍重排是同步操作，超大文件会冻结 UI——先挡下并提示
-                    self.status = format!(
+                    self.set_status(format!(
                         "{}{chars}{}{FORMAT_JSON_MAX_CHARS}{}",
                         self.t(editpad_core::Key::StTooLargeJsonPrefix),
                         self.t(editpad_core::Key::StTooLargeJsonMiddle),
                         self.t(editpad_core::Key::StTooLargeJsonSuffix)
-                    );
+                    ));
                     return Task::none();
                 }
                 match editpad_core::format_json(&text) {
@@ -1348,13 +1348,13 @@ impl Editpad {
             .find(|a| a.id != id && self.hotkey_capture_conflicts_with(a.id, &combo))
         {
             let lang = self.lang();
-            self.status = format!(
+            self.set_status(format!(
                 "{}{combo}{}{}{}",
                 editpad_core::Key::StHotkeyConflictPrefix.text(lang),
                 editpad_core::Key::StHotkeyConflictMiddle.text(lang),
                 other.desc.text(lang),
                 editpad_core::Key::StHotkeyConflictSuffix.text(lang),
-            );
+            ));
             return Task::none();
         }
         self.settings.hotkeys.insert(id.to_owned(), combo.clone());

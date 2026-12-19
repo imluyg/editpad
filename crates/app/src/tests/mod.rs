@@ -243,6 +243,8 @@ mod tab_pref_feedback;
 mod tab_status_cleanup;
 // 配置写盘失败不得被后续成功状态掩盖。
 mod settings_save_errors;
+// 直接写状态栏不得留下旧错误/查找标记。
+mod status_classification;
 // M2/I3：渲染几何接入页面生效宽度。
 mod indent_i3;
 // 第 403 轮：转 Markdown 表格（选区作用域 / 已是表格的回声 / 只读闸）
