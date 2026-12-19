@@ -233,6 +233,8 @@ mod menu_hints;
 mod tab_font_reset;
 // 本页自动换行三态循环必须回报落入哪一档。
 mod tab_wrap_feedback;
+// 书签跳转与清空空转时必须给出准确提示。
+mod bookmark_hints;
 // M2/I3：渲染几何接入页面生效宽度。
 mod indent_i3;
 // 第 403 轮：转 Markdown 表格（选区作用域 / 已是表格的回声 / 只读闸）

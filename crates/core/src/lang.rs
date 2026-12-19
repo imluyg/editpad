@@ -412,6 +412,7 @@ key_table! {
     { HintReloadAutoDetect => "重新打开该文件会回到自动判定", "reopening the file falls back to auto-detection" },
     { PaletteCurrentSyntax => "当前", "current" },
     { HintNoBracketPair => "光标不在括号旁（或未找到配对）", "Cursor is not next to a bracket (or no match found)" },
+    { HintNoOtherBookmark => "没有可跳转的其他书签", "No other bookmark to jump to" },
     // P312（路线图 C11）：跳转历史两条空栈提示 + 菜单项
     { HintNavNothingBack => "没有可返回的位置", "Nowhere to go back to" },
     { HintNavNothingFwd => "没有可前进的位置", "Nothing to go forward to" },

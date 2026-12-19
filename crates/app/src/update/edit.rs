@@ -1109,15 +1109,21 @@ impl Editpad {
                 false
             }
             E::BookmarkNext => {
-                editor.next_bookmark(true);
+                if !editor.next_bookmark(true) {
+                    hint = Some(self.t(editpad_core::Key::HintNoOtherBookmark).to_owned());
+                }
                 false
             }
             E::BookmarkPrev => {
-                editor.next_bookmark(false);
+                if !editor.next_bookmark(false) {
+                    hint = Some(self.t(editpad_core::Key::HintNoOtherBookmark).to_owned());
+                }
                 false
             }
             E::BookmarksClearAll => {
-                editor.clear_bookmarks();
+                if !editor.clear_bookmarks() {
+                    hint = Some(self.t(editpad_core::Key::StNoBookmarks).to_owned());
+                }
                 false
             }
             // 删除标记行是真编辑：照常置脏 + 排自动保存 + 触发查找重扫
