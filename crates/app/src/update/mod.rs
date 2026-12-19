@@ -392,10 +392,18 @@ impl Editpad {
     /// 而那只钳制上界：只有"活动页正好是末页"时钳制会碰巧落对，所以这一半场景
     /// 长期看不出来。活动页自己被移除时 `removed` 里没有比它更小的项要算，行为与
     /// 改前一致（落到邻页）。
+    ///
+    /// 活动页被移除也是一次换页，且不经过 `set_active_tab`：旧页的一次性状态栏
+    /// 回声（保存失败等）必须一并作废；只移除后台页时当前页身份没变，状态保留。
     pub(crate) fn realign_active_after_removal(&mut self, removed: &[usize]) {
+        let active_removed = removed.contains(&self.active_tab);
         let below = removed.iter().filter(|&&i| i < self.active_tab).count();
         self.active_tab = self.active_tab.saturating_sub(below);
         self.refresh_cur_handle();
+        if active_removed {
+            self.status.clear();
+            self.status_is_error = false;
+        }
     }
 
     /// 恢复队列里存的是**规划期记下的落点下标**（`view/restore.rs` 按 `tabs.len()`
