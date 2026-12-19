@@ -1,0 +1,198 @@
+use super::*;
+use editpad_core::{Document, Key, Lang};
+
+fn badge_texts(app: &Editpad) -> Vec<&'static str> {
+    app.status_mode_badges()
+}
+
+#[test]
+fn mode_badges_persist_after_edits_and_follow_the_active_page() {
+    let mut app = Editpad::default();
+    assert!(badge_texts(&app).is_empty(), "默认页没有任何编辑模式徽标");
+
+    dispatch(&mut app, Message::ToggleOverwrite);
+    assert_eq!(
+        badge_texts(&app),
+        vec![Key::StatusOverwriteBadge.text(Lang::ZhCn)]
+    );
+    // 后续编辑会清掉瞬时状态文字（防误报/进度等），但覆写模式仍然生效，
+    // 所以徽标必须继续在场，不能跟着 status 一起消失。
+    dispatch(&mut app, Message::Edit(EditOp::InsertText("X".into())));
+    assert!(app.cur_handle.borrow().overwrite);
+    assert!(
+        app.status.is_empty(),
+        "夹具自证：瞬时状态文字已消失，此时仍能靠常驻徽标识别覆写模式；实得 {:?}",
+        app.status
+    );
+    assert_eq!(
+        badge_texts(&app),
+        vec![Key::StatusOverwriteBadge.text(Lang::ZhCn)],
+        "输入后仍应看到覆写徽标"
+    );
+
+    dispatch(&mut app, Message::ToggleMonitorFile);
+    dispatch(&mut app, Message::ToggleReadOnly);
+    assert!(app.tab().monitor && app.cur_handle.borrow().read_only);
+    let all = vec![
+        Key::StatusOverwriteBadge.text(Lang::ZhCn),
+        Key::StatusReadOnlyBadge.text(Lang::ZhCn),
+        Key::StatusMonitorBadge.text(Lang::ZhCn),
+    ];
+    assert_eq!(badge_texts(&app), all);
+    // 另一个动作接管瞬时状态文字后，三个模式徽标仍常驻。
+    dispatch(&mut app, Message::OpenContainingFolder);
+    assert!(!app.status.is_empty());
+    assert_eq!(badge_texts(&app), all);
+
+    dispatch(&mut app, Message::NewTab);
+    assert!(
+        badge_texts(&app).is_empty(),
+        "新页是独立的插入/可写/未监视状态"
+    );
+    dispatch(&mut app, Message::SwitchTab(0));
+    assert_eq!(badge_texts(&app), all, "切回原页时三个模式仍按原页展示");
+}
+
+#[test]
+fn mode_badges_show_overwrite_reset_on_document_change_and_english_labels_are_clean() {
+    let mut app = Editpad::default();
+    dispatch(&mut app, Message::ToggleMonitorFile);
+    dispatch(&mut app, Message::ToggleOverwrite);
+    app.cur_handle.borrow_mut().read_only = true;
+    assert_eq!(
+        badge_texts(&app),
+        vec![
+            Key::StatusOverwriteBadge.text(Lang::ZhCn),
+            Key::StatusReadOnlyBadge.text(Lang::ZhCn),
+            Key::StatusMonitorBadge.text(Lang::ZhCn),
+        ]
+    );
+    // 换入新文档会复位本编辑器的覆写态（既有契约）；常驻徽标必须同步消失，
+    // 不能继续谎报 OVR，也不能把只读/监视这两个仍生效的态误清。
+    app.cur_handle
+        .borrow_mut()
+        .reset_document(Document::from_str("另一份文档"));
+    assert!(!app.cur_handle.borrow().overwrite);
+    assert_eq!(
+        badge_texts(&app),
+        vec![
+            Key::StatusReadOnlyBadge.text(Lang::ZhCn),
+            Key::StatusMonitorBadge.text(Lang::ZhCn),
+        ],
+        "覆写徽标随文档复位消失，只读与监视仍显示"
+    );
+
+    let mut en = Editpad::default();
+    en.settings.language = Lang::En;
+    dispatch(&mut en, Message::ToggleOverwrite);
+    dispatch(&mut en, Message::ToggleMonitorFile);
+    en.cur_handle.borrow_mut().read_only = true;
+    assert_eq!(
+        badge_texts(&en),
+        vec![
+            Key::StatusOverwriteBadge.text(Lang::En),
+            Key::StatusReadOnlyBadge.text(Lang::En),
+            Key::StatusMonitorBadge.text(Lang::En),
+        ]
+    );
+    for key in [
+        Key::StatusOverwriteBadge,
+        Key::StatusReadOnlyBadge,
+        Key::StatusMonitorBadge,
+    ] {
+        let zh = key.text(Lang::ZhCn);
+        let en = key.text(Lang::En);
+        assert!(
+            !zh.is_empty() && !en.is_empty(),
+            "徽标双语均不能为空：{key:?}"
+        );
+        assert!(
+            !en.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)),
+            "英文徽标不许夹汉字：{en:?}"
+        );
+        assert!(
+            zh.chars().count() <= 3 && en.chars().count() <= 5,
+            "状态栏徽标必须短小：zh={zh:?} en={en:?}"
+        );
+    }
+}
+
+/// 最小窗口宽度下，三个徽标都在场时也不能把状态栏右侧三颗身份按钮挤出视口。
+/// 视图树夹具读不到文字，改用底部行叶子数与按钮几何/点击消息共同作判据：
+/// 徽标确实渲染（叶子 +3）、右侧按钮仍在视口内且点得动。
+#[test]
+fn mode_badges_render_without_overflowing_the_minimum_width_status_bar() {
+    fn bottom_texts(app: &Editpad) -> usize {
+        ViewTree::layout_default(app)
+            .find_all(|r| r.y > 770.0 && (20.0..=21.5).contains(&r.height))
+            .len()
+    }
+    for lang in [Lang::ZhCn, Lang::En] {
+        let mut bare = Editpad::default();
+        bare.settings.language = lang;
+        bare.viewport_size = (780.0, 800.0);
+        let before = bottom_texts(&bare);
+
+        let mut app = Editpad::default();
+        app.settings.language = lang;
+        app.viewport_size = (780.0, 800.0);
+        dispatch(&mut app, Message::ToggleOverwrite);
+        dispatch(&mut app, Message::ToggleMonitorFile);
+        app.cur_handle.borrow_mut().read_only = true;
+        let after = bottom_texts(&app);
+        assert_eq!(
+            after,
+            before + 3,
+            "{lang:?}: 三个模式徽标必须真的画进状态栏底部行（裸页 {before} 个叶子，点亮后 {after} 个）"
+        );
+
+        let (buttons, messages) = {
+            let ui = ViewTree::layout_default(&app);
+            let buttons = ui.find_all(|r| {
+                r.y > 770.0 && (22.0..=35.0).contains(&r.width) && (21.5..=24.0).contains(&r.height)
+            });
+            assert_eq!(
+                buttons.len(),
+                3,
+                "{lang:?}: 行尾、编码、语法三颗按钮都必须有正宽高；实得 {buttons:?}\n{}",
+                ui.dump()
+            );
+            for button in &buttons {
+                assert!(
+                    button.x >= 0.0 && button.x + button.width <= 780.0 + 0.01,
+                    "{lang:?}: 状态栏按钮被徽标挤出窗口：{button:?}"
+                );
+            }
+            let mut messages = Vec::new();
+            let mut ui = ViewTree::layout_default(&app);
+            for button in &buttons {
+                let at = iced::Point::new(
+                    button.x + button.width / 2.0,
+                    button.y + button.height / 2.0,
+                );
+                messages.extend(ui.send(
+                    iced::Event::Mouse(iced::mouse::Event::ButtonPressed(
+                        iced::mouse::Button::Left,
+                    )),
+                    at,
+                ));
+                messages.extend(ui.send(
+                    iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                        iced::mouse::Button::Left,
+                    )),
+                    at,
+                ));
+            }
+            (buttons, messages)
+        };
+        assert!(!buttons.is_empty());
+        assert!(messages.iter().any(|m| matches!(m, Message::ToggleEolMenu)));
+        assert!(messages
+            .iter()
+            .any(|m| matches!(m, Message::ToggleEncodingMenu)));
+        assert!(messages.iter().any(|m| matches!(
+            m,
+            Message::PaletteToggled(crate::state::PaletteMode::Syntax)
+        )));
+    }
+}

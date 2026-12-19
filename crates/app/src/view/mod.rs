@@ -150,6 +150,32 @@ impl Editpad {
             .unwrap_or_else(|| "—".to_owned())
     }
 
+    /// 当前页的常驻编辑模式徽标（状态栏显示）：覆写、只读、文件监视。
+    ///
+    /// 这三种状态此前只在切换瞬间往状态栏写一句文字，下一次编辑、保存或
+    /// 别的提示一来就消失，用户随后打字时已看不出自己处于覆写/只读/监视。
+    /// 徽标每帧从当前页的真实状态现取，打字不把它清掉；换文档令编辑器复位
+    /// `overwrite` 时它会同步消失，不再出现“模式悄悄没了”的不可见切换。
+    /// 只读与监视按页保留各自状态，切页/切回自然跟当前页走。
+    ///
+    /// 顺序固定为 覆写 → 只读 → 监视；短标签保证状态栏在最小窗口宽度仍放得下。
+    pub(crate) fn status_mode_badges(&self) -> Vec<&'static str> {
+        let mut badges = Vec::new();
+        {
+            let editor = self.cur_handle.borrow();
+            if editor.overwrite {
+                badges.push(self.t(editpad_core::Key::StatusOverwriteBadge));
+            }
+            if editor.read_only {
+                badges.push(self.t(editpad_core::Key::StatusReadOnlyBadge));
+            }
+        }
+        if self.tab().monitor {
+            badges.push(self.t(editpad_core::Key::StatusMonitorBadge));
+        }
+        badges
+    }
+
     /// 正文字形族（P34 换装点，**只作用于正文与 Markdown 预览**）。
     /// 生效族名 Some → 以 `Family::Name` 引用（系统字体已在 fontdb 里，
     /// 无需装载字节）；None / 未配置 → 默认等宽（P33 的 CJK 钉字仍生效）。
@@ -1109,7 +1135,14 @@ impl Editpad {
                 ))
                 .size(uipx)
                 .font(uifont),
-            )
+            );
+        // 编辑模式徽标（B1）：不只是一次性状态文字，必须常驻到模式真正改变。
+        // 放在统计组末尾、弹性段之前；纯文本标签不抢点击，窄窗也先于右侧
+        // 文件身份按钮保留，用户随时能看出覆写/只读/监视是否仍开着。
+        for badge in self.status_mode_badges() {
+            status_bar = status_bar.push(text(format!("● {badge}")).size(uipx).font(uifont));
+        }
+        status_bar = status_bar
             // 弹性段吸收中部余量：左右两组竖线位置恒定
             .push(text("").width(Fill))
             .push(sep_v());

@@ -214,6 +214,8 @@ Default is literal matching; the find bar's ".* Regex" (".* 正则") toggle swit
 
 **Read-only lock (Ctrl+R)**: Every content-changing action (including undo/redo) is rejected at the master gate; unrecognized new actions fail-safe to a default deny. Navigation, bookmarks, copy, and other read-only actions still work; a rejected action only warns and never marks dirty.
 
+**Persistent mode badges**: After the position readout, the status bar keeps showing the active modes of the current tab — `● OVR` (overwrite), `● RO` (read-only), and `● WATCH` (file watching) — in the current interface language. They do not disappear on the next edit or when another transient status message arrives; switching tabs updates them from the newly active page, and `● OVR` disappears when loading another document resets overwrite mode. Even with all three badges visible, the line-ending, encoding and syntax controls stay inside and clickable at the minimum window width.
+
 ## Session Snapshots & Startup Restore
 
 Closing the window with unsaved changes **usually no longer asks for confirmation** (except while a recovery prompt is pending — see below): all dirty tabs (including unnamed ones) are automatically written to the snapshot area (`%APPDATA%\editpad\instances\<instance key>\snapshot\`) and then it exits directly — asking "save or not?" is deferred to the next launch. Writes use a write-ahead order of page files first and the manifest second, so a power cut or crash at any moment never leaves a half-written session; when snapshots total more than 64MB the oldest are evicted first. When no recovery prompt is pending, the confirmation bar's "Discard Changes" ("放弃更改") means discarding this session's snapshots too.
