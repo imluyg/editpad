@@ -296,6 +296,14 @@ impl Editpad {
                 let tab = self.tab_mut();
                 tab.wrap_override = next;
                 tab.editor.borrow_mut().set_word_wrap(effective);
+                // 命令面板与自赋热键没有菜单勾选可看：每次真实切换都把
+                // 落入的那一档写进状态栏，三种文案复用菜单既有键。
+                let hint = self.t(match next {
+                    None => editpad_core::Key::MenuTabWrapFollow,
+                    Some(true) => editpad_core::Key::MenuTabWrapOn,
+                    Some(false) => editpad_core::Key::MenuTabWrapOff,
+                });
+                self.set_status(hint.to_owned());
                 Task::none()
             }
             // ---------- 设置弹窗（P27） ----------
