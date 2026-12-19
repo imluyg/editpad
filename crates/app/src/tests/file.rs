@@ -4026,6 +4026,110 @@ fn a_torn_batch_file_still_yields_its_intact_lines() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A4：批次读取成功后若 `remove_file` 失败（杀软/占用/磁盘抖动；无头测试用
+/// 删除注入确定复现），认领残骸仍以 `pending_open.*.txt` 留在目录里。它已经
+/// 投递过一次，下一拍绝不能再被当成新批次重复打开；同时这条删不掉的旧残骸
+/// 不能占住认领名额，把后来真正的新批次挡在门外。
+#[test]
+fn a_batch_left_behind_after_failed_remove_is_not_delivered_again_and_does_not_block_new_ones() {
+    let dir = scratch_dir("pending-failed-remove");
+    std::fs::write(dir.join("pending_open.444.txt"), "C:/ro/once.txt\n").unwrap();
+    let deny_remove = |_: &Path| -> std::io::Result<()> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "注入：读取成功但删除失败",
+        ))
+    };
+
+    let first = crate::single_instance::take_pending_open_in_with_cleanup(
+        &dir,
+        deny_remove,
+        |from: &Path, to: &Path| std::fs::rename(from, to),
+    );
+    // 残骸仍在时连续再取一轮：不应重复投递。
+    let second = crate::single_instance::take_pending_open_in_with_cleanup(
+        &dir,
+        deny_remove,
+        |from: &Path, to: &Path| std::fs::rename(from, to),
+    );
+    // 随后真的来了新批次，同样删除失败也要能取到它，不被旧残骸挡住。
+    std::fs::write(dir.join("pending_open.555.txt"), "C:/ro/second.txt\n").unwrap();
+    let third = crate::single_instance::take_pending_open_in_with_cleanup(
+        &dir,
+        deny_remove,
+        |from: &Path, to: &Path| std::fs::rename(from, to),
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert_eq!(
+        first,
+        vec![PathBuf::from("C:/ro/once.txt")],
+        "夹具自证：第一轮批次必须能读出并投递"
+    );
+    assert!(
+        second.is_empty(),
+        "读成功但删不掉的残骸不得下一轮重复投递成重复页签；实得 {second:?}"
+    );
+    assert_eq!(
+        third,
+        vec![PathBuf::from("C:/ro/second.txt")],
+        "删不掉的旧残骸不得占住认领名而挡住后续新批次；实得 {third:?}"
+    );
+}
+
+/// 最坏情形：读取成功后 remove 与改名清理**都失败**。已投递的认领残骸必须靠
+/// 进程内「已投递路径」兜底跳过，而且认领名必须是每批唯一的，否则新批次仍会
+/// 因目标名被占而永远取不到。
+#[test]
+fn failed_remove_and_retire_skip_delivered_leftovers_and_new_batches_use_fresh_claims() {
+    let dir = scratch_dir("pending-failed-retire");
+    std::fs::write(dir.join("pending_open.666.txt"), "C:/ro/once.txt\n").unwrap();
+    let deny_remove = |_: &Path| -> std::io::Result<()> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "注入：删除失败",
+        ))
+    };
+    let deny_retire = |_: &Path, _: &Path| -> std::io::Result<()> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "注入：改名清理也失败",
+        ))
+    };
+
+    let first =
+        crate::single_instance::take_pending_open_in_with_cleanup(&dir, deny_remove, deny_retire);
+    let second =
+        crate::single_instance::take_pending_open_in_with_cleanup(&dir, deny_remove, deny_retire);
+    std::fs::write(dir.join("pending_open.777.txt"), "C:/ro/second.txt\n").unwrap();
+    let third =
+        crate::single_instance::take_pending_open_in_with_cleanup(&dir, deny_remove, deny_retire);
+    let lingering = std::fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .filter(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            name.starts_with("pending_open.") && name.ends_with(".txt")
+        })
+        .count();
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert_eq!(first, vec![PathBuf::from("C:/ro/once.txt")]);
+    assert!(
+        lingering >= 1,
+        "夹具自证：清理失败后认领残骸确实留在目录里；实得 {lingering} 个"
+    );
+    assert!(
+        second.is_empty(),
+        "清理全失败时已投递残骸仍不得下一轮重复投递；实得 {second:?}"
+    );
+    assert_eq!(
+        third,
+        vec![PathBuf::from("C:/ro/second.txt")],
+        "旧残骸不匹配当前进程的已投递名单也必须让新批次用新认领名送达；实得 {third:?}"
+    );
+}
+
 /// 转发批次里的**相对路径**必须按发送方的工作目录锚成绝对路径。
 ///
 /// `editpad a.txt` 是帮助里写明的用法；可已运行实例的 CWD 是它自己启动时的

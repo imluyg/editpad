@@ -177,22 +177,56 @@ pub(crate) fn take_pending_open() -> Vec<std::path::PathBuf> {
 /// 双击的文件会不会被静默吞掉」（P148）。测试据此在临时目录里跑，绝不碰
 /// 真实实例目录。
 pub(crate) fn take_pending_open_in(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    take_pending_open_in_with_cleanup(
+        dir,
+        |path: &std::path::Path| std::fs::remove_file(path),
+        |from: &std::path::Path, to: &std::path::Path| std::fs::rename(from, to),
+    )
+}
+
+/// [`take_pending_open_in`] 的清理注入版：文件系统删除/改名失败（杀软/占用/磁盘
+/// 抖动）在无头测试里无法稳定制造，故把「读完认领件后的清理动作」作为参数传入。
+/// 生产调用只传 `fs::remove_file` 与 `fs::rename`；测试可注入持久失败，钉住删不掉
+/// 的残骸不会重复投递、也不会占住认领名额挡住后续新批次。
+pub(crate) fn take_pending_open_in_with_cleanup<F, G>(
+    dir: &std::path::Path,
+    mut remove_file: F,
+    mut retire_file: G,
+) -> Vec<std::path::PathBuf>
+where
+    F: FnMut(&std::path::Path) -> std::io::Result<()>,
+    G: FnMut(&std::path::Path, &std::path::Path) -> std::io::Result<()>,
+{
     let mut out = Vec::new();
     let Ok(entries) = std::fs::read_dir(dir) else {
         return out;
     };
-    // M7（认领名保持 P148 的 taking-<pid>）：曾考虑再补一个 per-call nonce，
-    // 理由是"本进程自己的半途文件与认领目标同名 ⇒ rename(源 → 自身) 会失败而
-    // 永远认不回"——**本机实测不成立**（同路径 rename 是空操作、返回成功），
-    // 相应用例在把命名改回只带 pid 之后照样绿＝恒绿的守卫比没有更糟，故撤掉。
-    // 真正有牙、且被用例钉住的是下面两句：读失败不许删，且要把残骸放回它自己的名字。
-    let claimed = dir.join(format!("pending_open.taking-{}.txt", std::process::id()));
+    // P148 的 rename 原子抢占保留；认领名从固定 `taking-<pid>` 改为每批唯一的
+    // `taking-<pid>-<seq>`。A4：读取成功后若 remove_file 失败，过去残骸仍以
+    // pending_open.*.txt 留在目录，下一拍按同名认领又读一遍 ⇒ 每 400ms 重复投递、
+    // 同一批文件开成成堆重复页签；固定名还让残骸与未来批次共用同一 rename 目标，
+    // 无法区分「已投递旧内容」与「新批次」。现在每批唯一名，读成功后的残骸改名成
+    // 不匹配批次的 `.spent-*.bin`；
+    // 连改名也失败的极端情形只把该路径记入进程内已投递名单，不再当新批次读。
+    // 读失败仍走下面的「改名放回原名等重试」，与删除失败严格分开。
     for entry in entries.flatten() {
         let name = entry.file_name();
         let name = name.to_string_lossy();
         if !name.starts_with("pending_open.") || !name.ends_with(".txt") {
             continue;
         }
+        if delivered_leftovers()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&entry.path())
+        {
+            continue;
+        }
+        let seq = CLAIM_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let claimed = dir.join(format!(
+            "pending_open.taking-{}-{seq}.txt",
+            std::process::id()
+        ));
         if std::fs::rename(entry.path(), &claimed).is_err() {
             continue; // 已被并发轮询认领 / 目录抖动
         }
@@ -208,7 +242,21 @@ pub(crate) fn take_pending_open_in(dir: &std::path::Path) -> Vec<std::path::Path
             let _ = std::fs::rename(&claimed, entry.path());
             continue;
         };
-        let _ = std::fs::remove_file(&claimed);
+        if remove_file(&claimed).is_err() {
+            // 已成功读出这一批，不能再让它以任意 pending_open.*.txt 名字留在
+            // 待认领集合里。优先改成筛选不认的 .bin；若连改名也失败，至少本进程
+            // 后续轮询记住「这个路径已经投递过」，新批次仍用新的唯一名照常取。
+            let spent = dir.join(format!(
+                "pending_open.spent-{}-{seq}.bin",
+                std::process::id()
+            ));
+            if retire_file(&claimed, &spent).is_err() {
+                delivered_leftovers()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(claimed);
+            }
+        }
         let text = String::from_utf8_lossy(&bytes);
         out.extend(
             text.lines()
@@ -218,6 +266,20 @@ pub(crate) fn take_pending_open_in(dir: &std::path::Path) -> Vec<std::path::Path
         );
     }
     out
+}
+
+/// 本进程每批认领的唯一序号：固定 `taking-<pid>` 在面对删除失败残骸时会相撞，
+/// 且同进程并发轮询也无法互斥；序列号让每次 rename 目标都是新的。
+static CLAIM_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// 已成功投递、但 remove 与改名清理都失败的认领件路径（只用进程内记忆兜底，
+/// 防止同一份内容每拍重复投递）。`OnceLock` 延迟初始化，正常路径不分配。
+fn delivered_leftovers() -> &'static std::sync::Mutex<std::collections::HashSet<std::path::PathBuf>>
+{
+    static DELIVERED_LEFTOVERS: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashSet<std::path::PathBuf>>,
+    > = std::sync::OnceLock::new();
+    DELIVERED_LEFTOVERS.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
 }
 
 #[cfg(windows)]
