@@ -349,6 +349,18 @@ impl Editpad {
                     self.set_status(self.t(editpad_core::Key::StNoClosedTab).to_owned());
                     return Task::none();
                 }
+                // 栈顶文件可能已被删除/移走。先验存在，缺失就报错并原样保留：
+                // 出栈发生在异步装载之前，旧实现照旧弹出并启动注定失败的加载，
+                // 失败后条目已永久消失，用户把文件放回原处也无法再经此入口重试。
+                // 与 RecentSelected 的缺失预检同一句文案/同一口径。
+                let top = &self.closed_stack[0];
+                if !top.exists() {
+                    let entry = top.display().to_string();
+                    self.set_status_error(
+                        self.t_suffix(editpad_core::Key::StRecentMissing, &entry),
+                    );
+                    return Task::none();
+                }
                 let path = self.closed_stack.remove(0);
                 // 被拒的打开不许留下状态后果（P351／P463／P473 那条：没有后果的动作
                 // 才有后果 ⇒ 反过来，没兑现的动作不许留后果）。本臂在调装载**之前**

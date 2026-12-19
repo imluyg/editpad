@@ -568,12 +568,16 @@ fn reopen_last_closed_takes_front_and_guards_empty() {
     assert!(app.status.contains("没有可恢复"), "空栈应有状态栏提示");
     assert!(app.active_load.is_none());
     // 栈非空：取栈顶那一格并走打开管线（Task 被 dispatch 丢弃，仅查状态）
-    app.closed_stack = vec![std::path::PathBuf::from(r"C:\tmp\gone.txt")];
+    let dir = scratch_dir("reopen-front-real-file");
+    let file = dir.join("recent.txt");
+    std::fs::write(&file, "x").unwrap();
+    app.closed_stack = vec![file.clone()];
     app.recents_visible = true;
     dispatch(&mut app, Message::ReopenLastClosedFile);
     assert!(app.closed_stack.is_empty(), "恢复即出栈");
     assert!(app.active_load.is_some(), "复用打开管线进入 busy");
     assert!(!app.recents_visible, "面板随动作收起");
+    let _ = std::fs::remove_file(&file);
 }
 
 /// 「上次关闭」那颗按钮**显示的是 `closed_stack[0]`**（`view/mod.rs:471`），按下去发的
@@ -583,8 +587,11 @@ fn reopen_last_closed_takes_front_and_guards_empty() {
 #[test]
 fn reopen_last_closed_takes_the_most_recently_closed_page() {
     let mut app = Editpad::default();
-    let recent = std::path::PathBuf::from(r"C:\tmp\just-closed.txt");
-    let older = std::path::PathBuf::from(r"C:\tmp\closed-long-ago.txt");
+    let dir = scratch_dir("reopen-front-order-real-files");
+    let recent = dir.join("just-closed.txt");
+    let older = dir.join("closed-long-ago.txt");
+    std::fs::write(&recent, "recent").unwrap();
+    std::fs::write(&older, "older").unwrap();
     app.closed_stack = vec![recent.clone(), older.clone()];
     assert_eq!(
         app.closed_stack[0], recent,
@@ -594,10 +601,12 @@ fn reopen_last_closed_takes_the_most_recently_closed_page() {
     dispatch(&mut app, Message::ReopenLastClosedFile);
     assert_eq!(
         app.closed_stack,
-        vec![older],
+        vec![older.clone()],
         "该取走栈顶，留下的是更旧那一格（改前取的是末尾，剩下的是栈顶）"
     );
     assert!(app.active_load.is_some(), "取到就该进入打开管线");
+    let _ = std::fs::remove_file(&recent);
+    let _ = std::fs::remove_file(&older);
 }
 
 /// 被拒的打开不许吃掉「上次关闭」里那一格（P351／P463／P473 那条：没有后果的动作
@@ -666,6 +675,59 @@ fn refused_reopen_leaves_the_closed_stack_entry_intact() {
     assert!(app.closed_stack.is_empty(), "兑现即出栈");
 
     std::fs::remove_dir_all(&dir).ok();
+}
+
+/// 重开最近关闭的文件时，栈顶路径可能已被删除或移走。出栈发生在真正读盘之前，
+/// 旧实现照旧出栈并启动装载；异步失败只报错、条目已永久消失，之后用户把文件
+/// 放回原处也无法靠「重新打开」重试。缺失时必须像内存护栏拒开那样原样保留栈顶。
+#[test]
+fn reopening_a_missing_closed_file_keeps_the_stack_entry_for_retry() {
+    let dir = scratch_dir("reopen-missing-keeps-entry");
+    let file = dir.join("gone.txt");
+    std::fs::write(&file, "x").unwrap();
+    let mut app = Editpad::default();
+    dispatch(&mut app, Message::FileDropped(file.clone()));
+    let seq = app.job_seq;
+    dispatch(
+        &mut app,
+        Message::Loaded(
+            seq,
+            Ok((
+                editpad_core::Document::from_str("x"),
+                String::new(),
+                "UTF-8".to_owned(),
+            )),
+        ),
+    );
+    dispatch(&mut app, Message::CloseTabAt(0));
+    assert_eq!(app.closed_stack, vec![file.clone()], "夹具自证：关页进栈");
+    std::fs::remove_file(&file).unwrap();
+    assert!(!file.exists());
+
+    dispatch(&mut app, Message::ReopenLastClosedFile);
+
+    assert!(app.active_load.is_none(), "缺失路径不应启动必然失败的装载");
+    assert!(app.status_is_error, "缺失应明确报错；实际 {:?}", app.status);
+    assert_eq!(
+        app.status,
+        editpad_core::fmt_suffix(
+            app.lang(),
+            editpad_core::Key::StRecentMissing,
+            &app.closed_stack[0].display().to_string()
+        )
+    );
+    assert_eq!(
+        app.closed_stack,
+        vec![file.clone()],
+        "未兑现的重开不得吃掉栈顶，恢复文件后还要能重试"
+    );
+
+    // 文件被放回原处：同一格照常能兑现并出栈。
+    std::fs::write(&file, "restored").unwrap();
+    dispatch(&mut app, Message::ReopenLastClosedFile);
+    assert!(app.active_load.is_some(), "文件恢复后重开应进入装载");
+    assert!(app.closed_stack.is_empty(), "兑现后才出栈");
+    let _ = std::fs::remove_file(&file);
 }
 
 #[test]
