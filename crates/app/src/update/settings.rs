@@ -266,6 +266,16 @@ impl Editpad {
             }
             Message::TabFontSizeReset => {
                 let global = editor::normalize_font_size(self.settings.font_size);
+                // 无本页覆盖时字号本来就是这个全局值：什么都没重置，不能回
+                // 「已重置」。命令面板与自赋热键没有菜单项的 disabled 闸，旧
+                // 实现会在这条可达路径上谎报成功；如实报告当前跟随值即可。
+                if self.tab().font_size_override.is_none() {
+                    self.set_status(format!(
+                        "{}{global:.0}",
+                        self.t(editpad_core::Key::StTabFontAlreadyGlobal)
+                    ));
+                    return Task::none();
+                }
                 let tab = self.tab_mut();
                 tab.font_size_override = None;
                 tab.editor.borrow_mut().set_font_size(global);

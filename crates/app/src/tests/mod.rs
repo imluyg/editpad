@@ -229,6 +229,8 @@ mod indent_i2;
 mod esc_priority;
 // 菜单栏与正文右键菜单的键位提示跟随用户重映射后的生效组合。
 mod menu_hints;
+// 无本页字号覆盖时「重置字号」不得谎报已经重置。
+mod tab_font_reset;
 // M2/I3：渲染几何接入页面生效宽度。
 mod indent_i3;
 // 第 403 轮：转 Markdown 表格（选区作用域 / 已是表格的回声 / 只读闸）

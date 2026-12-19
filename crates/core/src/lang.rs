@@ -506,6 +506,7 @@ key_table! {
     { StHotkeysDefault => "已恢复默认热键", "Default shortcuts restored" },
     { StLanguageSwitched => "界面语言已切换", "Interface language switched" },
     { StTabFontReset => "本页字号已重置为全局默认 ", "This tab's font size was reset to the global default " },
+    { StTabFontAlreadyGlobal => "本页字号已在跟随全局默认 ", "This tab's font size already follows the global default " },
     { StBackupSimple => "保存时备份：同目录 name.bak 覆盖式", "Backup on save: name.bak in the same folder (overwrite)" },
     { StBackupTimestamped => "保存时备份：name.bak/ 目录按时间戳留存", "Backup on save: timestamped copies under name.bak/" },
     { StBackupOff => "保存时备份：已关闭", "Backup on save: off" },
