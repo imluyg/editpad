@@ -1671,6 +1671,14 @@ pub(crate) fn edit_op_mutates(op: &EditOp) -> bool {
 /// explorer 自身退出码不可靠，只校验进程能否启动。
 #[cfg(windows)]
 fn reveal_in_explorer(path: &std::path::Path) -> std::io::Result<()> {
+    // 测试态不真开系统程序（与 open_external 同口径）。旧实现漏了这道闸：
+    // 用例在有路径页上派发 OpenContainingFolder 时会真的执行
+    // `explorer /select,C:/doc/note.txt`，每跑一轮测试桌面就冒出资源管理器。
+    #[cfg(test)]
+    let _ = path;
+    #[cfg(test)]
+    return Ok(());
+    #[cfg(not(test))]
     std::process::Command::new("explorer")
         .arg(format!("/select,{}", path.display()))
         .spawn()

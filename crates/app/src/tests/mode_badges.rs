@@ -40,7 +40,9 @@ fn mode_badges_persist_after_edits_and_follow_the_active_page() {
     ];
     assert_eq!(badge_texts(&app), all);
     // 另一个动作接管瞬时状态文字后，三个模式徽标仍常驻。
-    dispatch(&mut app, Message::OpenContainingFolder);
+    // 用复制路径（返回的剪贴板 Task 在测试里被丢弃，不会动系统剪贴板）；
+    // 不要在有路径页上派发 OpenContainingFolder——它会真的拉起 Explorer。
+    dispatch(&mut app, Message::CopyFilePath(None));
     assert!(!app.status.is_empty());
     assert_eq!(badge_texts(&app), all);
 
@@ -51,6 +53,15 @@ fn mode_badges_persist_after_edits_and_follow_the_active_page() {
     );
     dispatch(&mut app, Message::SwitchTab(0));
     assert_eq!(badge_texts(&app), all, "切回原页时三个模式仍按原页展示");
+}
+
+#[cfg(windows)]
+#[test]
+fn revealing_in_explorer_is_inert_in_test_builds() {
+    let mut app = loaded_txt_app();
+    dispatch(&mut app, Message::OpenContainingFolder);
+    assert_eq!(app.status, app.t(Key::StRevealedInExplorer));
+    assert!(!app.status_is_error);
 }
 
 #[test]
