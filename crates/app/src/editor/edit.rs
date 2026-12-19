@@ -449,8 +449,12 @@ impl EditorCore {
     ///
     /// - 仅作用于非空选区（无选区 → Err 提示）；
     /// - 摘要输出小写十六进制并替换选区；解码失败 → Err 不动文档；
-    /// - 结果与原文相同时幂等 no-op（Ok(false) 不产快照）；
+    /// - 结果（按文档主导行尾归一后）与原文相同时幂等 no-op（Ok(false) 不产快照）；
     /// - 转换后选区保持覆盖新文本（与 convert_case 同款偏移重建）。
+    ///
+    /// 与 `insert_str` 同一套文本不变量：解码结果可能带 CRLF/LF（甚至把多行
+    /// 压成一行、或把一行展开成多行），入文前先按文档主导行尾归一；跨行替换
+    /// 与新增行都走既有书签再映射，不能留下错行或越界的旧书签。
     pub fn apply_tool(&mut self, kind: ToolKind) -> Result<bool, EditErr> {
         let (start, end) = match self.selection_offsets() {
             Some((s, e)) if s < e => (s, e),
@@ -471,13 +475,31 @@ impl EditorCore {
             ToolKind::ToolMd5 => editpad_core::toolkit::md5_hex(src.as_bytes()),
             ToolKind::ToolSha256 => editpad_core::toolkit::sha256_hex(src.as_bytes()),
         };
+        // Base64 可把任意换行解码出来，URL 解码的 `%0A`／`%0D%0A` 更是直接
+        // 引入异种行尾；与粘贴/输入同口径，先在入文前归一到文档主导行尾。
+        let out = self.doc.line_ending().normalize(&out);
         if out == src {
             return Ok(false); // 幂等 no-op
         }
+        // 与 insert_str 的 replaced_span 同口径：跨行选区被替换时先记录
+        // 起点行是否还有前缀、终点行与净消失行数，供书签重映射。
+        let replaced_span = self.ordered_selection().and_then(|(s, e)| {
+            (e.line > s.line).then(|| {
+                let vanished = Self::vanished_lines(s, e);
+                (s.line, s.col > 0, e.line, vanished)
+            })
+        });
+        let (new_lines, _) = measure_insertion(&out);
         let had_selection = self.has_selection();
         self.snapshot();
         self.doc.remove_range(start, end);
         self.doc.insert(start, &out);
+        let first_line = self.doc.char_to_line(start);
+        if let Some((sa, keeps, eb, van)) = replaced_span {
+            self.remap_replaced_span(sa, keeps, eb, van);
+        }
+        // 输出自身的换行把替换结果行之后的坐标整体下推（同一行内展开也适用）。
+        self.remap_shift_below(first_line, new_lines as isize);
         self.invalidate_highlight_from(start);
         // 摘要/编码可能大幅改变长度——列高水位交惰性收敛（P45 口径）
         self.max_cols_stale = true;

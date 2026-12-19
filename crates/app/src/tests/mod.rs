@@ -235,6 +235,8 @@ mod tab_font_reset;
 mod tab_wrap_feedback;
 // 书签跳转与清空空转时必须给出准确提示。
 mod bookmark_hints;
+// 选区文本工具替换必须归一化行尾并重映射书签。
+mod tool_replacement;
 // M2/I3：渲染几何接入页面生效宽度。
 mod indent_i3;
 // 第 403 轮：转 Markdown 表格（选区作用域 / 已是表格的回声 / 只读闸）
