@@ -237,6 +237,8 @@ mod tab_wrap_feedback;
 mod bookmark_hints;
 // 选区文本工具替换必须归一化行尾并重映射书签。
 mod tool_replacement;
+// 缩进偏好的循环/步进命令必须回报当前宽度与 Tab 形态。
+mod tab_pref_feedback;
 // M2/I3：渲染几何接入页面生效宽度。
 mod indent_i3;
 // 第 403 轮：转 Markdown 表格（选区作用域 / 已是表格的回声 / 只读闸）

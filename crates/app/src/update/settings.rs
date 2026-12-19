@@ -126,13 +126,39 @@ impl Editpad {
                     as u8;
                 self.settings.tab_width = next;
                 self.sync_tab_settings_to_tabs();
-                self.persist_settings();
+                // 落盘成功才报档位；失败时 persist_settings 已写错误，不能盖掉。
+                if self.persist_settings() {
+                    let shown = if next == TAB_WIDTH_AUTO {
+                        self.t(editpad_core::Key::TabBehaviorAuto).to_owned()
+                    } else {
+                        next.to_string()
+                    };
+                    let hint = format!("{}{shown}", self.t(editpad_core::Key::StTabWidthFeedback));
+                    self.set_status(hint);
+                }
                 Task::none()
             }
             Message::SettingsTabBehaviorCycled => {
                 self.settings.tab_behavior = self.settings.tab_behavior.next();
                 self.sync_tab_settings_to_tabs();
-                self.persist_settings();
+                if self.persist_settings() {
+                    let label = self.t(match self.settings.tab_behavior {
+                        editpad_core::settings::TabBehavior::Auto => {
+                            editpad_core::Key::TabBehaviorAuto
+                        }
+                        editpad_core::settings::TabBehavior::Tabs => {
+                            editpad_core::Key::TabBehaviorTabs
+                        }
+                        editpad_core::settings::TabBehavior::Spaces => {
+                            editpad_core::Key::TabBehaviorSpaces
+                        }
+                    });
+                    let hint = format!(
+                        "{}{label}",
+                        self.t(editpad_core::Key::StTabBehaviorFeedback)
+                    );
+                    self.set_status(hint);
+                }
                 Task::none()
             }
             // P316 同款包装：命令只做「取下一档」再交回既有设置臂，

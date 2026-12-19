@@ -1525,14 +1525,16 @@ impl Editpad {
     /// （本函数一条＋core 的 `Settings::save()` 一条）把 `io::Result` 吞掉
     /// ⇒ 用户改完设置、磁盘一个字节都没写出去，界面却一片安静，下次启动
     /// 全部 revert＝看起来「这个编辑器的设置不生效」。
-    /// 成功侧**不动**状态栏：改一项就冒一句「已保存」会把状态栏变成噪音，
-    /// 用户也就分不清哪一次是真失败。
-    pub(crate) fn persist_settings(&mut self) {
+    /// 成功时本函数**不动**状态栏：泛泛的「已保存」只会变成噪音；需要回报
+    /// 具体档位的设置臂（如缩进宽度/形态）取本函数返回值，再写操作结果回声。
+    /// 返回是否落盘成功（Secondary 不写盘视作成功）：调用方若要再写一条
+    /// 成功回声，必须先看这个布尔值，不能把刚写下的保存失败提示盖掉。
+    pub(crate) fn persist_settings(&mut self) -> bool {
         // issue #8：Secondary 不落盘设置。它启动时读到的是旧快照，写出去会
         // 覆盖 Primary 期间改过的字段（last-wins lost update）；窗口几何、
         // 最近文件、显式设置三项共享写也一并由这一闸兜住。
         if !self.launch.persists_settings() {
-            return;
+            return true;
         }
         let result = match &self.settings_path_override {
             Some(path) => self.settings.save_to(path),
@@ -1544,7 +1546,9 @@ impl Editpad {
                 editpad_core::Key::StSettingsSaveFailed,
                 &error.to_string(),
             ));
+            return false;
         }
+        true
     }
 
     /// 本次启动可用的会话目录：Secondary 恒 `None`（不读、不写、不清场）。
