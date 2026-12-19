@@ -345,7 +345,11 @@ impl Editpad {
     /// ⇒ 一并收进本函数。
     /// **只收浮层，不代做编辑**：旧页的列块与对话框草稿都保留。
     pub(crate) fn set_active_tab(&mut self, idx: usize) {
-        self.active_tab = idx.min(self.tabs.len() - 1);
+        let next = idx.min(self.tabs.len() - 1);
+        // 状态栏回声（保存失败、已重命名、上一页命令结果…）属于产生它的那页：
+        // 真正换页就作废，不能挂在新页上冒充本次操作结果；同下标重激活原样保留。
+        let page_changed = next != self.active_tab;
+        self.active_tab = next;
         self.cur_handle = self.tabs[self.active_tab].editor.clone();
         // 走唯一出口：对话框带走了键盘焦点，换页把它关掉的同时必须还给**新页**正文
         self.close_column_editor();
@@ -366,6 +370,10 @@ impl Editpad {
         // 目录模式（FIF）不在此列（那套结果与页无关）。
         if self.find_visible && !self.find_query.is_empty() && !self.fif_visible {
             self.find_rescan_pending = true;
+        }
+        if page_changed {
+            self.status.clear();
+            self.status_is_error = false;
         }
     }
 
