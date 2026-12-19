@@ -630,6 +630,15 @@ impl Editpad {
                         // 不长第二个归一器；JSON 串里的换行都以 `\n` 转义形式写出（json.rs:315），
                         // 所以输出里每个裸换行都是结构换行，整体归一是安全的。
                         let pretty = eol.normalize(&pretty);
+                        // 与 ConvertEol 的 `new_text == text`、大小写转换的
+                        // `out == src` 同一条 no-op 口径：已经规范的 JSON 再格式化
+                        // 一次，逐字没有变化就不该 replace_whole_document。否则
+                        // 干净页被置脏、版本推进排无谓自动保存、撤销栈多一格、
+                        // 选区与光标被重置到文首，还回报「已格式化」制造假后果。
+                        // 归一后的输出与原文比，CRLF/LF 已规范的两档都能正确命中。
+                        if pretty == text {
+                            return Task::none();
+                        }
                         // replace_whole_document 内部快照 → 可撤销；光标复位到文首
                         self.cur()
                             .borrow_mut()

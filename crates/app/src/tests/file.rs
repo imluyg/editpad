@@ -294,6 +294,57 @@ fn format_json_pretty_prints_and_is_revertible() {
     );
 }
 
+/// 已经规范的 JSON 再按一次格式化：输出与原文逐字相同就没有任何后果。
+/// 旧实现无条件 replace_whole_document ⇒ 干净页被置脏、内容版本推进（排一次
+/// 无意义的自动保存）、撤销栈多一格、选区与光标被重置到文首，还回报
+/// 「已格式化 JSON」。这与 ConvertEol/大小写/排序的 no-op 口径分叉。
+#[test]
+fn format_json_of_an_already_formatted_document_has_no_side_effects() {
+    for eol in [editpad_core::LineEnding::Lf, editpad_core::LineEnding::CrLf] {
+        let pretty = eol.normalize("{\n  \"b\": 1,\n  \"a\": [\n    2,\n    3\n  ]\n}");
+        let mut app = json_app(&pretty);
+        {
+            let mut ed = app.cur_handle.borrow_mut();
+            ed.cursor = crate::editor::CursorPos { line: 3, col: 2 };
+            ed.anchor = Some(crate::editor::CursorPos { line: 1, col: 1 });
+        }
+        let cursor_before = app.cur_handle.borrow().cursor;
+        let anchor_before = app.cur_handle.borrow().anchor;
+        let version_before = app.tab().version;
+        let undo_before = app.cur_handle.borrow().undo_stack.len();
+        let status_before = app.status.clone();
+        let status_error_before = app.status_is_error;
+        assert!(!app.tab().dirty, "夹具自证：刚加载的页是干净的");
+
+        dispatch(&mut app, Message::FormatJson);
+
+        assert_eq!(app.cur_handle.borrow().doc.to_text(), pretty, "{eol:?}");
+        assert!(!app.tab().dirty, "{eol:?}: 无变化不得把干净页置脏");
+        assert_eq!(
+            app.tab().version,
+            version_before,
+            "{eol:?}: 无变化不得推进内容版本/排无谓自动保存"
+        );
+        assert_eq!(
+            app.cur_handle.borrow().undo_stack.len(),
+            undo_before,
+            "{eol:?}: 无变化不得多产一格撤销快照"
+        );
+        assert_eq!(
+            app.cur_handle.borrow().cursor,
+            cursor_before,
+            "{eol:?}: 无变化不得把光标弹回文首"
+        );
+        assert_eq!(
+            app.cur_handle.borrow().anchor,
+            anchor_before,
+            "{eol:?}: 无变化不得清掉选区"
+        );
+        assert_eq!(app.status, status_before, "{eol:?}: 不得谎报已格式化");
+        assert_eq!(app.status_is_error, status_error_before);
+    }
+}
+
 #[test]
 fn format_json_keeps_the_document_line_ending_instead_of_forcing_lf() {
     // P384：`format_json` 的输出只发 `"\n"`，而调用方把那份文本直接 `from_str` 回写
