@@ -1209,6 +1209,22 @@ pub(crate) fn effective_combos<'a>(
     action.default_combos.to_vec()
 }
 
+/// 菜单项只放得下一个键位提示：取对应动作**当前生效**的首个组合。
+///
+/// 与命令面板键位列、设置页、运行期分发共用 [`effective_combos`]；
+/// 动作没有默认键且用户尚未赋值时返回 `None`，菜单不显示任何键位后缀。
+/// 用户把键改走之后这里必须返回新键，旧默认键已让出、不能再当提示。
+pub(crate) fn primary_effective_combo(
+    hotkeys: &HashMap<String, String>,
+    action_id: &str,
+) -> Option<String> {
+    HOTKEY_ACTIONS
+        .iter()
+        .find(|a| a.id == action_id)
+        .and_then(|a| effective_combos(hotkeys, a).into_iter().next())
+        .map(str::to_owned)
+}
+
 /// 面板条目：动作 id + 展示标题。键位列不在这里算——它取决于用户的重映射表，
 /// 而这张表只有 `Editpad` 持有（P320，见 [`effective_combos`]）。
 pub(crate) struct PaletteCommand {

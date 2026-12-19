@@ -35,6 +35,18 @@ fn item_label(
 }
 
 impl Editpad {
+    /// 菜单项的键位提示走**生效值**：用户重映射到别的键后立刻显示新键，
+    /// 旧默认键已让出、不再出现在菜单里；动作没有默认键且尚未赋值时无后缀。
+    /// 口径与命令面板键位列、设置热键页、运行期分发共用 `effective_combos`。
+    pub(crate) fn action_item_label(
+        &self,
+        key: editpad_core::Key,
+        checked: bool,
+        action_id: &str,
+    ) -> String {
+        let combo = crate::hotkeys::primary_effective_combo(&self.settings.hotkeys, action_id);
+        item_label(self.lang(), key, checked, combo.as_deref())
+    }
     /// P39：标签右键菜单浮层——整窗透明背板（点击即收起）+ 锚在指针
     /// 位置、贴边钳制后的菜单卡片。opaque 双层防穿透：背板捕获菜单外
     /// 点击不落到正文，卡片捕获卡片内空白处点击不触发背板关闭。
@@ -152,119 +164,94 @@ impl Editpad {
         let writable = self.menu_writable();
         let named = self.tab().path.is_some();
         let hits = self.cur_handle.borrow().has_find_hits();
-        let item = |label: K, combo: Option<&str>, msg: Option<Message>| {
-            button(
-                container(
-                    text(item_label(lang, label, false, combo))
-                        .size(uipx)
-                        .font(uifont),
-                )
-                .width(Fill),
-            )
-            .width(Fill)
-            .padding([5, 10])
-            .style(chrome_menu_item_style)
-            .on_press_maybe(msg)
+        let item = |label: String, msg: Option<Message>| {
+            button(container(text(label).size(uipx).font(uifont)).width(Fill))
+                .width(Fill)
+                .padding([5, 10])
+                .style(chrome_menu_item_style)
+                .on_press_maybe(msg)
         };
         // 菜单项 = 「收起自身 + 转交」，故每项只需包一层
         let cmd = |msg: Message| Some(Message::EditorCtxCommand(Box::new(msg)));
         let edit = |op: crate::editor::EditOp| cmd(Message::Edit(op));
         column![
             item(
-                K::MenuUndo,
-                Some("Ctrl+Z"),
+                self.action_item_label(K::MenuUndo, false, "undo"),
                 edit(EditOp::Undo).filter(|_| writable)
             ),
             item(
-                K::MenuRedo,
-                Some("Ctrl+Y"),
+                self.action_item_label(K::MenuRedo, false, "redo"),
                 edit(EditOp::Redo).filter(|_| writable)
             ),
             rule::horizontal(1),
             item(
-                K::MenuCut,
-                Some("Ctrl+X"),
+                self.action_item_label(K::MenuCut, false, "cut"),
                 cmd(Message::CutRequested).filter(|_| writable)
             ),
             item(
-                K::MenuCopy,
-                Some("Ctrl+C"),
+                self.action_item_label(K::MenuCopy, false, "copy"),
                 cmd(Message::CopyRequested).filter(|_| interactive)
             ),
             item(
-                K::MenuPaste,
-                Some("Ctrl+V"),
+                self.action_item_label(K::MenuPaste, false, "paste"),
                 cmd(Message::PasteRequested).filter(|_| writable)
             ),
             item(
-                K::MenuSelectAll,
-                Some("Ctrl+A"),
+                self.action_item_label(K::MenuSelectAll, false, "select_all"),
                 edit(EditOp::SelectAll).filter(|_| interactive)
             ),
             rule::horizontal(1),
             item(
-                K::HkDelLine,
-                Some("Ctrl+L"),
+                self.action_item_label(K::HkDelLine, false, "del_line"),
                 edit(EditOp::DeleteLines).filter(|_| writable)
             ),
             item(
-                K::HkDupLine,
-                Some("Ctrl+D"),
+                self.action_item_label(K::HkDupLine, false, "dup_line"),
                 edit(EditOp::DuplicateLines).filter(|_| writable)
             ),
             item(
-                K::MenuToggleComment,
-                Some("Ctrl+Q"),
+                self.action_item_label(K::MenuToggleComment, false, "toggle_line_comment"),
                 edit(EditOp::ToggleLineComment).filter(|_| writable)
             ),
             item(
-                K::HkBookmarkToggle,
-                Some("Ctrl+F2"),
+                self.action_item_label(K::HkBookmarkToggle, false, "bookmark_toggle"),
                 edit(EditOp::ToggleBookmark).filter(|_| interactive)
             ),
             rule::horizontal(1),
             item(
-                K::MenuFind,
-                Some("Ctrl+F"),
+                self.action_item_label(K::MenuFind, false, "find"),
                 cmd(Message::FindToggled).filter(|_| interactive)
             ),
             item(
-                K::MenuGoto,
-                Some("Ctrl+G"),
+                self.action_item_label(K::MenuGoto, false, "goto"),
                 cmd(Message::GotoToggled).filter(|_| interactive)
             ),
             // P312（C11）：跳转历史。空栈时点了给一句状态栏提示（不静默）
             item(
-                K::MenuNavBack,
-                Some("Alt+←"),
+                item_label(lang, K::MenuNavBack, false, Some("Alt+←")),
                 edit(EditOp::NavBack).filter(|_| interactive)
             ),
             item(
-                K::MenuNavForward,
-                Some("Alt+→"),
+                item_label(lang, K::MenuNavForward, false, Some("Alt+→")),
                 edit(EditOp::NavForward).filter(|_| interactive)
             ),
             item(
-                K::FifTitle,
-                Some("F12"),
+                self.action_item_label(K::FifTitle, false, "find_in_files"),
                 cmd(Message::FindInFilesToggled).filter(|_| interactive)
             ),
             // P310（A6）：命中↔书签联动。只在有命中时放行（否则点了只会
             // 得到一句「当前没有查找命中」，不如直接灰掉）
             item(
-                K::MenuMarkHitLines,
-                None,
+                self.action_item_label(K::MenuMarkHitLines, false, "mark_hit_lines"),
                 edit(EditOp::MarkHitLinesAsBookmarks).filter(|_| interactive && hits)
             ),
             item(
-                K::MenuCopyHitLines,
-                None,
+                self.action_item_label(K::MenuCopyHitLines, false, "copy_hit_lines"),
                 edit(EditOp::CopyHitLines).filter(|_| interactive && hits)
             ),
             rule::horizontal(1),
             item(
-                K::TabCopyPath,
-                None,
+                self.action_item_label(K::TabCopyPath, false, "copy_file_path"),
                 cmd(Message::CopyFilePath(None)).filter(|_| interactive && named)
             ),
         ]
@@ -341,29 +328,33 @@ impl Editpad {
             0 => {
                 panel = panel
                     .push(item(
-                        item_label(lang, editpad_core::Key::MenuNew, false, Some("Ctrl+N")),
+                        self.action_item_label(editpad_core::Key::MenuNew, false, "new_tab"),
                         interactive.then_some(Message::NewTab),
                     ))
                     .push(item(
-                        item_label(lang, editpad_core::Key::MenuOpen, false, Some("Ctrl+O")),
+                        self.action_item_label(editpad_core::Key::MenuOpen, false, "open"),
                         interactive.then_some(Message::OpenRequested),
                     ))
                     .push(item(
-                        item_label(lang, editpad_core::Key::MenuSave, false, Some("Ctrl+S")),
+                        self.action_item_label(editpad_core::Key::MenuSave, false, "save"),
                         (interactive && self.tab().dirty).then_some(Message::SaveRequested),
                     ))
                     .push(item(
-                        item_label(lang, editpad_core::Key::MenuSaveAs, false, None),
+                        self.action_item_label(editpad_core::Key::MenuSaveAs, false, "save_as"),
                         interactive.then_some(Message::SaveAsRequested),
                     ))
                     // P402：全部保存（任一页置脏时才可点；未命名页在汇总里点名）
                     .push(item(
-                        item_label(lang, editpad_core::Key::MenuSaveAll, false, None),
+                        self.action_item_label(editpad_core::Key::MenuSaveAll, false, "save_all"),
                         (interactive && self.tabs.iter().any(|t| t.dirty))
                             .then_some(Message::SaveAllRequested),
                     ))
                     .push(item(
-                        item_label(lang, editpad_core::Key::MenuReopenWithEncoding, false, None),
+                        self.action_item_label(
+                            editpad_core::Key::MenuReopenWithEncoding,
+                            false,
+                            "reopen_with_encoding",
+                        ),
                         (interactive && self.tab().path.is_some())
                             .then_some(Message::ReopenEncodingMenu),
                     ))
@@ -371,11 +362,10 @@ impl Editpad {
                     .push(item(
                         format!(
                             "{}{}",
-                            item_label(
-                                lang,
+                            self.action_item_label(
                                 editpad_core::Key::MenuReopenClosed,
                                 false,
-                                Some("Ctrl+Shift+W")
+                                "reopen_closed_tab",
                             ),
                             if self.closed_stack.is_empty() {
                                 self.t(editpad_core::Key::RecentsEmpty)
@@ -387,7 +377,7 @@ impl Editpad {
                             .then_some(Message::ReopenLastClosedFile),
                     ))
                     .push(item(
-                        item_label(lang, editpad_core::Key::MenuRecents, false, None),
+                        self.action_item_label(editpad_core::Key::MenuRecents, false, "recents"),
                         interactive.then_some(Message::RecentsToggled),
                     ));
             }
@@ -395,109 +385,142 @@ impl Editpad {
             1 => {
                 panel = panel
                     .push(item(
-                        item_label(lang, editpad_core::Key::MenuUndo, false, Some("Ctrl+Z")),
+                        self.action_item_label(editpad_core::Key::MenuUndo, false, "undo"),
                         interactive.then_some(Message::Edit(EditOp::Undo)),
                     ))
                     .push(item(
-                        item_label(lang, editpad_core::Key::MenuRedo, false, Some("Ctrl+Y")),
+                        self.action_item_label(editpad_core::Key::MenuRedo, false, "redo"),
                         interactive.then_some(Message::Edit(EditOp::Redo)),
                     ))
                     .push(sep())
                     .push(item(
-                        item_label(lang, editpad_core::Key::MenuCut, false, Some("Ctrl+X")),
+                        self.action_item_label(editpad_core::Key::MenuCut, false, "cut"),
                         interactive.then_some(Message::CutRequested),
                     ))
                     .push(item(
-                        item_label(lang, editpad_core::Key::MenuCopy, false, Some("Ctrl+C")),
+                        self.action_item_label(editpad_core::Key::MenuCopy, false, "copy"),
                         interactive.then_some(Message::CopyRequested),
                     ))
                     .push(item(
-                        item_label(lang, editpad_core::Key::MenuPaste, false, Some("Ctrl+V")),
+                        self.action_item_label(editpad_core::Key::MenuPaste, false, "paste"),
                         interactive.then_some(Message::PasteRequested),
                     ))
                     .push(item(
-                        item_label(
-                            lang,
+                        self.action_item_label(
                             editpad_core::Key::MenuSelectAll,
                             false,
-                            Some("Ctrl+A"),
+                            "select_all",
                         ),
                         interactive.then_some(Message::Edit(EditOp::SelectAll)),
                     ))
                     .push(sep())
                     .push(item(
-                        item_label(lang, editpad_core::Key::MenuFind, false, Some("Ctrl+F")),
+                        self.action_item_label(editpad_core::Key::MenuFind, false, "find"),
                         interactive.then_some(Message::FindToggled),
                     ))
                     .push(item(
-                        item_label(lang, editpad_core::Key::MenuGoto, false, Some("Ctrl+G")),
+                        self.action_item_label(editpad_core::Key::MenuGoto, false, "goto"),
                         interactive.then_some(Message::GotoToggled),
                     ))
                     // P310（A6）：命中↔书签联动，无命中时灰掉
                     .push(item(
-                        item_label(lang, editpad_core::Key::MenuMarkHitLines, false, None),
+                        self.action_item_label(
+                            editpad_core::Key::MenuMarkHitLines,
+                            false,
+                            "mark_hit_lines",
+                        ),
                         (interactive && hits)
                             .then_some(Message::Edit(EditOp::MarkHitLinesAsBookmarks)),
                     ))
                     .push(item(
-                        item_label(lang, editpad_core::Key::MenuCopyHitLines, false, None),
+                        self.action_item_label(
+                            editpad_core::Key::MenuCopyHitLines,
+                            false,
+                            "copy_hit_lines",
+                        ),
                         (interactive && hits).then_some(Message::Edit(EditOp::CopyHitLines)),
                     ))
                     .push(sep())
                     .push(item(
-                        item_label(
-                            lang,
+                        self.action_item_label(
                             editpad_core::Key::MenuInsertDateTime,
                             false,
-                            Some("F5"),
+                            "insert_date_time",
                         ),
                         interactive.then_some(Message::Edit(EditOp::InsertDateTime)),
                     ))
                     .push(item(
-                        item_label(
-                            lang,
+                        self.action_item_label(
                             editpad_core::Key::MenuToggleComment,
                             false,
-                            Some("Ctrl+Q"),
+                            "toggle_line_comment",
                         ),
                         interactive.then_some(Message::Edit(EditOp::ToggleLineComment)),
                     ))
                     .push(sep())
                     .push(item(
-                        item_label(lang, editpad_core::Key::MenuColumnEditor, false, Some("F6")),
+                        self.action_item_label(
+                            editpad_core::Key::MenuColumnEditor,
+                            false,
+                            "column_editor",
+                        ),
                         interactive.then_some(Message::ColumnEditorToggled),
                     ))
                     // P398：全角/半角互转（中文标点与代码符号的常见卫生动作）
                     .push(sep())
                     .push(item(
-                        item_label(lang, editpad_core::Key::MenuToHalfwidth, false, None),
+                        self.action_item_label(
+                            editpad_core::Key::MenuToHalfwidth,
+                            false,
+                            "tool_to_halfwidth",
+                        ),
                         interactive.then_some(Message::Edit(EditOp::ConvertWidth(
                             editpad_core::toolkit::Width::Half,
                         ))),
                     ))
                     .push(item(
-                        item_label(lang, editpad_core::Key::MenuToFullwidth, false, None),
+                        self.action_item_label(
+                            editpad_core::Key::MenuToFullwidth,
+                            false,
+                            "tool_to_fullwidth",
+                        ),
                         interactive.then_some(Message::Edit(EditOp::ConvertWidth(
                             editpad_core::toolkit::Width::Full,
                         ))),
                     ))
                     // P399：中文排版两件（补空格、半角标点转全角）
                     .push(item(
-                        item_label(lang, editpad_core::Key::MenuCjkSpacing, false, None),
+                        self.action_item_label(
+                            editpad_core::Key::MenuCjkSpacing,
+                            false,
+                            "tool_cjk_spacing",
+                        ),
                         interactive.then_some(Message::Edit(EditOp::SpaceCjkLatin)),
                     ))
                     .push(item(
-                        item_label(lang, editpad_core::Key::MenuCjkPunctuation, false, None),
+                        self.action_item_label(
+                            editpad_core::Key::MenuCjkPunctuation,
+                            false,
+                            "tool_cjk_punct",
+                        ),
                         interactive.then_some(Message::Edit(EditOp::NormalizeCjkPunctuation)),
                     ))
                     // 第 401 轮：按分隔符对齐（表格 / 键值对的列对齐）
                     .push(item(
-                        item_label(lang, editpad_core::Key::MenuAlignColumns, false, None),
+                        self.action_item_label(
+                            editpad_core::Key::MenuAlignColumns,
+                            false,
+                            "tool_align_columns",
+                        ),
                         interactive.then_some(Message::Edit(EditOp::AlignColumns)),
                     ))
                     // 第 403 轮：把 CSV/TSV/竖线文本转成 Markdown 表格
                     .push(item(
-                        item_label(lang, editpad_core::Key::MenuMdTable, false, None),
+                        self.action_item_label(
+                            editpad_core::Key::MenuMdTable,
+                            false,
+                            "tool_md_table",
+                        ),
                         interactive.then_some(Message::Edit(EditOp::ToMarkdownTable)),
                     ));
             }
@@ -524,34 +547,35 @@ impl Editpad {
                         interactive.then_some(Message::FontSizeDelta(-step)),
                     ))
                     .push(item(
-                        item_label(
-                            lang,
+                        self.action_item_label(
                             editpad_core::Key::MenuZoomReset,
                             false,
-                            Some("Ctrl+Shift+0"),
+                            "zoom_reset",
                         ),
                         interactive.then_some(Message::ZoomResetDefault),
                     ))
                     .push(item(
-                        item_label(lang, editpad_core::Key::MenuThemeToggle, false, None),
+                        self.action_item_label(
+                            editpad_core::Key::MenuThemeToggle,
+                            false,
+                            "toggle_theme",
+                        ),
                         interactive.then_some(Message::ThemeToggled),
                     ))
                     .push(sep())
                     .push(item(
-                        item_label(
-                            lang,
+                        self.action_item_label(
                             editpad_core::Key::MenuShowWhitespace,
                             self.settings.show_whitespace,
-                            None,
+                            "toggle_whitespace",
                         ),
                         interactive.then_some(Message::ToggleWhitespace),
                     ))
                     .push(item(
-                        item_label(
-                            lang,
+                        self.action_item_label(
                             editpad_core::Key::MenuShowLineEndings,
                             self.settings.show_line_endings,
-                            None,
+                            "toggle_line_endings",
                         ),
                         interactive.then_some(Message::ToggleLineEndings),
                     ))
@@ -559,11 +583,10 @@ impl Editpad {
                     // P316：三条"翻转当前态"都改走包装消息——菜单与命令面板
                     // 共用一份取反逻辑（`dispatch_action` 是纯函数拿不到现值）
                     .push(item(
-                        item_label(
-                            lang,
+                        self.action_item_label(
                             editpad_core::Key::MenuWordWrap,
                             self.settings.word_wrap,
-                            None,
+                            "toggle_word_wrap",
                         ),
                         interactive.then_some(Message::ToggleWordWrap),
                     ))
@@ -571,21 +594,31 @@ impl Editpad {
                     // 本页关；有覆盖时全局项旁标注（标签条目自身即状态显示）
                     .push(item(
                         match self.tab().wrap_override {
-                            None => {
-                                item_label(lang, editpad_core::Key::MenuTabWrapFollow, false, None)
-                            }
-                            Some(true) => {
-                                item_label(lang, editpad_core::Key::MenuTabWrapOn, true, None)
-                            }
-                            Some(false) => {
-                                item_label(lang, editpad_core::Key::MenuTabWrapOff, false, None)
-                            }
+                            None => self.action_item_label(
+                                editpad_core::Key::MenuTabWrapFollow,
+                                false,
+                                "tab_wrap_override",
+                            ),
+                            Some(true) => self.action_item_label(
+                                editpad_core::Key::MenuTabWrapOn,
+                                true,
+                                "tab_wrap_override",
+                            ),
+                            Some(false) => self.action_item_label(
+                                editpad_core::Key::MenuTabWrapOff,
+                                false,
+                                "tab_wrap_override",
+                            ),
                         },
                         interactive.then_some(Message::TabWrapOverrideToggled),
                     ))
                     // P134（C7）：本页字号重置——仅在有覆盖时可用
                     .push(item(
-                        item_label(lang, editpad_core::Key::MenuTabFontReset, false, None),
+                        self.action_item_label(
+                            editpad_core::Key::MenuTabFontReset,
+                            false,
+                            "tab_font_reset",
+                        ),
                         (interactive && self.tab().font_size_override.is_some())
                             .then_some(Message::TabFontSizeReset),
                     ))
@@ -594,40 +627,60 @@ impl Editpad {
                     .push(sep())
                     .push(item(
                         if self.preview_visible {
-                            item_label(lang, editpad_core::Key::MenuPreviewClose, false, None)
+                            self.action_item_label(
+                                editpad_core::Key::MenuPreviewClose,
+                                false,
+                                "markdown_preview",
+                            )
                         } else {
-                            item_label(lang, editpad_core::Key::MenuPreview, false, None)
+                            self.action_item_label(
+                                editpad_core::Key::MenuPreview,
+                                false,
+                                "markdown_preview",
+                            )
                         },
                         (interactive && is_markdown).then_some(Message::PreviewToggled),
                     ))
                     // P398：文档统计（只读卡片；行数/字符/汉字/单词/段落）
                     .push(sep())
                     .push(item(
-                        item_label(lang, editpad_core::Key::MenuDocStats, false, None),
+                        self.action_item_label(editpad_core::Key::MenuDocStats, false, "doc_stats"),
                         interactive.then_some(Message::StatsToggled),
                     ));
             }
             // ---------- 设置 ----------
             _ => {
+                let backup_mode = match self.settings.backup_mode.as_str() {
+                    editpad_core::settings::BACKUP_MODE_SIMPLE => {
+                        self.t(editpad_core::Key::BackupSimpleShort)
+                    }
+                    editpad_core::settings::BACKUP_MODE_TIMESTAMPED => {
+                        self.t(editpad_core::Key::BackupTimestampedShort)
+                    }
+                    _ => self.t(editpad_core::Key::BackupOff),
+                };
+                let backup_label = format!(
+                    "{}：{backup_mode}",
+                    self.t(editpad_core::Key::MenuBackupMode)
+                );
+                let backup_label = match crate::hotkeys::primary_effective_combo(
+                    &self.settings.hotkeys,
+                    "toggle_backup_mode",
+                ) {
+                    Some(combo) => format!("{backup_label}  {combo}"),
+                    None => backup_label,
+                };
                 panel = panel
                     .push(item(
-                        item_label(lang, editpad_core::Key::MenuOpenSettings, false, None),
+                        self.action_item_label(
+                            editpad_core::Key::MenuOpenSettings,
+                            false,
+                            "open_settings",
+                        ),
                         interactive.then_some(Message::SettingsToggled),
                     ))
                     .push(item(
-                        format!(
-                            "{}：{}",
-                            self.t(editpad_core::Key::MenuBackupMode),
-                            match self.settings.backup_mode.as_str() {
-                                editpad_core::settings::BACKUP_MODE_SIMPLE => {
-                                    self.t(editpad_core::Key::BackupSimpleShort)
-                                }
-                                editpad_core::settings::BACKUP_MODE_TIMESTAMPED => {
-                                    self.t(editpad_core::Key::BackupTimestampedShort)
-                                }
-                                _ => self.t(editpad_core::Key::BackupOff),
-                            }
-                        ),
+                        backup_label,
                         interactive.then_some(Message::SettingsBackupModeToggled),
                     ));
             }
