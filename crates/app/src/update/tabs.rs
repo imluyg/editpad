@@ -306,12 +306,26 @@ impl Editpad {
             Message::OpenContainingFolder => {
                 let path = self.tab().path.clone();
                 match path {
-                    Some(path) => match reveal_in_explorer(&path) {
-                        Ok(()) => self
-                            .set_status(self.t(editpad_core::Key::StRevealedInExplorer).to_owned()),
+                    Some(path) => match std::fs::metadata(&path) {
+                        // 文件打开后已被删除/移走：explorer /select,<missing>
+                        // 的 spawn 仍会成功，旧实现因此报「已在资源管理器中
+                        // 定位」而 Explorer 只停在桌面。先验目标存在，缺失
+                        // 时明说并不调用系统程序。
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => self
+                            .set_status_error(
+                                self.t(editpad_core::Key::StRevealMissing).to_owned(),
+                            ),
                         Err(e) => self.set_status_error(
                             self.t_suffix(editpad_core::Key::StRevealFailed, &e.to_string()),
                         ),
+                        Ok(_) => match reveal_in_explorer(&path) {
+                            Ok(()) => self.set_status(
+                                self.t(editpad_core::Key::StRevealedInExplorer).to_owned(),
+                            ),
+                            Err(e) => self.set_status_error(
+                                self.t_suffix(editpad_core::Key::StRevealFailed, &e.to_string()),
+                            ),
+                        },
                     },
                     None => {
                         self.set_status(self.t(editpad_core::Key::StRevealNeedsSave).to_owned())

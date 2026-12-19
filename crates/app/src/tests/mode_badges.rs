@@ -58,10 +58,45 @@ fn mode_badges_persist_after_edits_and_follow_the_active_page() {
 #[cfg(windows)]
 #[test]
 fn revealing_in_explorer_is_inert_in_test_builds() {
-    let mut app = loaded_txt_app();
+    let (mut app, path) = loaded_real_file_app("reveal-inert-existing-target");
     dispatch(&mut app, Message::OpenContainingFolder);
     assert_eq!(app.status, app.t(Key::StRevealedInExplorer));
     assert!(!app.status_is_error);
+    let _ = std::fs::remove_file(&path);
+}
+
+/// 命名页指向的文件在打开后已被删除/移走时，旧实现仍 spawn 一个
+/// `explorer /select,<已不存在路径>` 并报「已在资源管理器中定位文件」；
+/// Explorer 只停在桌面，用户得到假成功。定位前必须 metadata，NotFound
+/// 明确报错且不调用系统程序（测试态的惰性定位也挡不住旧 handler 的假成功）。
+#[cfg(windows)]
+#[test]
+fn revealing_a_deleted_file_reports_missing_instead_of_fake_success() {
+    let (mut app, path) = loaded_real_file_app("reveal-deleted-target");
+    std::fs::remove_file(&path).unwrap();
+    assert!(!path.exists(), "夹具自证：目标已被删除");
+
+    dispatch(&mut app, Message::OpenContainingFolder);
+
+    assert!(
+        app.status_is_error,
+        "已删除文件不得报告定位成功，实际状态 {:?}",
+        app.status
+    );
+    assert_eq!(
+        app.status,
+        app.t(Key::StRevealMissing),
+        "应明确说明文件已不存在"
+    );
+    assert_ne!(app.status, app.t(Key::StRevealedInExplorer));
+    let key = Key::StRevealMissing;
+    let zh = key.text(Lang::ZhCn);
+    let en = key.text(Lang::En);
+    assert!(!zh.is_empty() && !en.is_empty());
+    assert!(
+        !en.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)),
+        "英文文案不得夹汉字：{en:?}"
+    );
 }
 
 #[test]

@@ -507,6 +507,7 @@ key_table! {
     { StNoBlockCommentForSyntax => "这门语法没有可用的块注释成对标记（Python／YAML／bash／Makefile／JSON 等；成对标记要独占整行的也不算，如 MATLAB）", "This syntax has no usable block-comment pair (Python, YAML, bash, Makefile, JSON, ...; pairs that must sit on their own line, like MATLAB's, also do not count)" },
     { StRevealedInExplorer => "已在资源管理器中定位文件", "Revealed in File Explorer" },
     { StRevealFailed => "打开所在文件夹失败：", "Failed to open the containing folder: " },
+    { StRevealMissing => "文件已不存在，无法在资源管理器中定位", "The file no longer exists, so it cannot be revealed in File Explorer" },
     { StRevealNeedsSave => "未命名页需先保存才能定位所在文件夹", "Save this untitled tab first to locate it in its folder" },
     { StNoClosedTab => "没有可恢复的已关闭文件", "No closed file to reopen" },
     { StPinnedMustUnpin => "固定标签页需先取消固定再关闭", "Unpin the tab before closing it" },
