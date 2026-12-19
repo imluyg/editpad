@@ -191,6 +191,11 @@ fn prune_timestamped_backups(dir: &Path, name: &str) {
     let mut archive: Vec<(ArchiveKey, std::path::PathBuf)> = entries
         .flatten()
         .filter_map(|e| {
+            // 只回收本项目写的普通文件档；同名目录/链接不是历史档，不能占
+            // 留存名额（否则一个“最新”的目录就会挤掉真实的旧备份）。
+            if !e.file_type().ok()?.is_file() {
+                return None;
+            }
             let file = e.path();
             let stem = file.file_name()?.to_string_lossy().into_owned();
             if !(stem.starts_with(&prefix) && stem.ends_with(".bak")) {
@@ -201,6 +206,14 @@ fn prune_timestamped_backups(dir: &Path, name: &str) {
             // 历史档，也扛不住下标切分——起止倒置会当场 panic，而这条清扫
             // 路径挂在**保存**的同步调用链上。
             let tail = stem.get(prefix.len()..stem.len() - ".bak".len())?;
+            if !archive_tail_is_project_shaped(tail) {
+                // 只按前缀/后缀还能撞上 `{name}.1.bak`、`{name}.manual.bak`：
+                // 前者被 ArchiveKey 当成时间戳 "1" 排到最旧而删掉手工文件，
+                // 后者被当成最新占住留存名额、挤掉项目自己的真实旧备份。
+                // 本项目只会写 15 位 `YYYYMMDD-HHMMSS`（同秒追加 `-正整数`）；
+                // 其余同前缀同后缀的文件一律放过，不计数也不删除。
+                return None;
+            }
             Some((ArchiveKey::of(tail), file))
         })
         .collect();
@@ -211,6 +224,26 @@ fn prune_timestamped_backups(dir: &Path, name: &str) {
     for (_, stale) in archive.into_iter().rev().skip(MAX_TIMESTAMPED_BACKUPS) {
         let _ = std::fs::remove_file(stale);
     }
+}
+
+/// 备份文件名去掉 `{name}.` 前缀与 `.bak` 后缀后的尾巴，是否为本项目生成
+/// 的时间戳形状：`YYYYMMDD-HHMMSS`（8 位数字＋`-`＋6 位数字），同秒追加
+/// `-正整数` 序号。只验形状不验日历合法性（允许范围由生成侧墙钟给出）。
+fn archive_tail_is_project_shaped(tail: &str) -> bool {
+    let bytes = tail.as_bytes();
+    if bytes.len() < 15
+        || !bytes[..8].iter().all(|b| b.is_ascii_digit())
+        || bytes[8] != b'-'
+        || !bytes[9..15].iter().all(|b| b.is_ascii_digit())
+    {
+        return false;
+    }
+    let rest = &bytes[15..];
+    rest.is_empty()
+        || (rest.len() > 1
+            && rest[0] == b'-'
+            && rest[1..].iter().all(|b| b.is_ascii_digit())
+            && tail[16..].parse::<u32>().is_ok_and(|seq| seq >= 1))
 }
 
 /// 写前备份磁盘旧版（⑭）。返回状态栏提示文本；None = 无事发生。
@@ -432,6 +465,75 @@ mod tests {
             "最新的档不能被删：{names:?}"
         );
 
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 回收只该动本项目命名的时间戳档（`{name}.YYYYMMDD-HHMMSS[-序号].bak`）。
+    /// 旧筛选只认前缀 `{name}.` 与后缀 `.bak`：同步工具/用户放进 .bak.d 的
+    /// `note.txt.1.bak` 被按“时间戳 1”当成最旧档直接删掉；
+    /// `note.txt.manual.bak` 被当成最新档占住留存名额，挤掉真正的旧备份。
+    /// 形状对不上的一律原样放过，也不计入上限。
+    #[test]
+    fn pruning_ignores_foreign_bak_files_in_the_backup_directory() {
+        let dir = scratch_dir("p-backup-foreign");
+        fs::create_dir_all(&dir).unwrap();
+        for i in 0..MAX_TIMESTAMPED_BACKUPS {
+            fs::write(
+                dir.join(format!("note.txt.20260101-{:06}.bak", 100_000 + i)),
+                b"old",
+            )
+            .unwrap();
+        }
+        fs::write(dir.join("note.txt.20260102-000000.bak"), b"new").unwrap();
+        fs::write(dir.join("note.txt.1.bak"), b"manual a").unwrap();
+        fs::write(dir.join("note.txt.manual.bak"), b"manual b").unwrap();
+        fs::write(dir.join("note.txt.20260101-000000-extra.bak"), b"manual c").unwrap();
+        fs::write(dir.join("note.txt.20260101-000000-0.bak"), b"manual d").unwrap();
+        fs::create_dir(dir.join("note.txt.20260103-000000.bak")).unwrap();
+
+        prune_timestamped_backups(&dir, "note.txt");
+
+        let names: Vec<String> = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        let valid: Vec<&String> = names
+            .iter()
+            .filter(|n| {
+                dir.join(n).is_file()
+                    && n.strip_prefix("note.txt.")
+                        .and_then(|t| t.strip_suffix(".bak"))
+                        .is_some_and(archive_tail_is_project_shaped)
+            })
+            .collect();
+        assert_eq!(
+            valid.len(),
+            MAX_TIMESTAMPED_BACKUPS,
+            "非项目档不计入上限，真实历史档仍须留存满 {MAX_TIMESTAMPED_BACKUPS} 份：{names:?}"
+        );
+        assert_eq!(fs::read(dir.join("note.txt.1.bak")).unwrap(), b"manual a");
+        assert_eq!(
+            fs::read(dir.join("note.txt.manual.bak")).unwrap(),
+            b"manual b"
+        );
+        assert_eq!(
+            fs::read(dir.join("note.txt.20260101-000000-extra.bak")).unwrap(),
+            b"manual c"
+        );
+        assert_eq!(
+            fs::read(dir.join("note.txt.20260101-000000-0.bak")).unwrap(),
+            b"manual d"
+        );
+        assert!(dir.join("note.txt.20260103-000000.bak").is_dir());
+        assert!(
+            !names.iter().any(|n| n == "note.txt.20260101-100000.bak"),
+            "真实旧档应被正常回收：{names:?}"
+        );
+        assert!(
+            names.iter().any(|n| n == "note.txt.20260102-000000.bak"),
+            "真实新档必须留住：{names:?}"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
