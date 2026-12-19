@@ -123,14 +123,37 @@ pub(crate) fn forward_pending_open(files: &[std::path::PathBuf]) -> bool {
 /// 目录——同一个 `a.txt` 会打开另一个同名文件（或装载失败），用户敲的是
 /// 一个路径、看到的是另一份内容。绝对路径原样转发（`\\?\` 前缀、
 /// 非 Unicode 名都不在这里改写）。`current_dir` 取不到时退回旧行为。
+///
+/// 写入必须原子：先落到接收端筛选不认的 `.pending_open.<pid>.tmp`，全部字节
+/// 写成功后再 rename 成正式 `pending_open.<pid>.txt`。旧实现直接写正式名，
+/// 磁盘满/写到一半失败会留下半截批——接收端把它当完整批次，截断的末条路径
+/// 打不开，用户以为被转发的文件丢了。写或改名任一步失败都清临时件。
 pub(crate) fn forward_pending_open_in(dir: &std::path::Path, files: &[std::path::PathBuf]) -> bool {
+    forward_pending_open_with_writer(dir, files, |path, bytes| std::fs::write(path, bytes))
+}
+
+/// [`forward_pending_open_in`] 的写入注入版：无头测试无法稳定制造磁盘写满/写到
+/// 一半失败，故把「落字节」这一动作作为参数传入，钉住写失败时不能暴露半截批次。
+pub(crate) fn forward_pending_open_with_writer<W>(
+    dir: &std::path::Path,
+    files: &[std::path::PathBuf],
+    mut write_bytes: W,
+) -> bool
+where
+    W: FnMut(&std::path::Path, &[u8]) -> std::io::Result<()>,
+{
     let batch = dir.join(format!("pending_open.{}.txt", std::process::id()));
     let mut content = String::new();
     for f in files {
         content.push_str(&absolutize_for_forward(f).to_string_lossy());
         content.push('\n');
     }
-    std::fs::write(&batch, content.as_bytes()).is_ok()
+    let tmp = dir.join(format!(".pending_open.{}.tmp", std::process::id()));
+    let result = write_bytes(&tmp, content.as_bytes()).and_then(|_| std::fs::rename(&tmp, &batch));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result.is_ok()
 }
 
 /// 把待转发路径锚到当前进程的工作目录（发送方＝敲命令的那一侧）。

@@ -4167,6 +4167,54 @@ fn forwarded_relative_paths_are_anchored_to_the_sender_working_directory() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 握手文件写到一半失败（磁盘满、配额/IO 错误）：绝不能让半截内容以正式
+/// `pending_open.<pid>.txt` 名字暴露给接收端。接收端会把它当完整批次解析，
+/// 已写下的第一条可能还能打开，但被截断的末条会变成坏路径，用户以为转发的
+/// 文件丢了。生产者必须只写进筛选不认的临时件，成功后才原子改名。
+#[test]
+fn a_failed_partial_handshake_write_exposes_no_pending_batch() {
+    let dir = scratch_dir("forward-partial-write");
+    let files = vec![
+        PathBuf::from("C:/partial/first.txt"),
+        PathBuf::from("C:/partial/second.txt"),
+    ];
+    let mut partially_wrote = 0usize;
+    let ok = crate::single_instance::forward_pending_open_with_writer(
+        &dir,
+        &files,
+        |path: &Path, bytes: &[u8]| {
+            let split = (bytes.len() / 2).max(1);
+            std::fs::write(path, &bytes[..split])?;
+            partially_wrote = split;
+            Err(std::io::Error::other("注入：写到一半磁盘失败"))
+        },
+    );
+    let leftovers: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    let received = crate::single_instance::take_pending_open_in(&dir);
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert!(!ok, "写入失败必须如实返回 false");
+    assert!(partially_wrote > 0, "夹具自证：失败前确实落下了半截字节");
+    assert!(
+        received.is_empty(),
+        "写到一半的握手不得被当作正常批次接收；实得 {received:?}，目录残留 {leftovers:?}"
+    );
+    assert!(
+        !leftovers
+            .iter()
+            .any(|n| n.starts_with("pending_open.") && n.ends_with(".txt")),
+        "半截内容不得占用正式批次名；残留 {leftovers:?}"
+    );
+    assert!(
+        !leftovers.iter().any(|n| n.ends_with(".tmp")),
+        "失败后必须清理临时件；残留 {leftovers:?}"
+    );
+}
+
 /// 主实例自己那条腿：`editpad notes.txt`（帮助里写明的用法）打开后，页路径
 /// 必须已经锚成绝对路径。
 ///
