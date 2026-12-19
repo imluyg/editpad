@@ -992,16 +992,18 @@ pub struct EditorCore {
     /// 光标导航/书签标注照常。每页独立、不持久化，跨重载保持（用户
     /// 显式设定，静默重载不得擅改）。
     pub(crate) read_only: bool,
-    /// P449（路线图 B11）：本功能刚在**光标处**补上的那个闭括号字符；None = 没有。
+    /// P449（路线图 B11）：本功能自动补上的闭括号字符栈（栈顶＝离光标最近、
+    /// 应先被消费的那一个）；空 = 没有本功能补的闭括号。
     ///
-    /// 记字符而不是记偏移：`(|)` 里继续打字会把那个闭括号一路右移，绝对偏移每插
-    /// 一个字符都得跟着搬，漏搬一次就指错地方。字符标记加"每次现量左右邻居重验"，
-    /// 陈旧这一整类就不存在了——嵌套 `((|))` 因此能连按两个 `)` 一路越过。
+    /// 记字符而不是偏移：`(|)` 里继续打字会把闭括号一路右移，绝对偏移每插一个
+    /// 字符都得跟着搬；字符标记每次现量左右邻居重验，不存在陈旧偏移。栈而不是
+    /// 单个字符：嵌套 `([` 依次补出外层 `)` 再内层 `]`，得到 `[')', ']']`；连续
+    /// 越过或整对退格各弹栈顶一次，全部消费完后紧接着的用户既有闭括号不再被误认。
     ///
-    /// 它只用来认"这个右括号是我们补的"，所以清的地方与打字组同一汇点
-    /// （[`Self::break_typing`]）与换文档（[`Self::drop_stale_coordinate_state`]）；
-    /// 每页独立、不持久化、不入快照（同 `overwrite` 那一族）。
-    pub(crate) auto_closer: Option<char>,
+    /// 清空点是打字组汇点 [`Self::break_typing`] 与换文档
+    /// [`Self::drop_stale_coordinate_state`]；每页独立、不持久化、不入快照
+    /// （同 `overwrite` 那一族）。
+    pub(crate) auto_closers: Vec<char>,
 }
 
 /// 光标闪烁半周期。
@@ -1153,7 +1155,7 @@ impl Default for EditorCore {
             overwrite: false,
             read_only: false,
             // P449：没有"刚补上的右括号"这一说（新页什么都没打过）
-            auto_closer: None,
+            auto_closers: Vec::new(),
         }
     }
 }
@@ -1690,8 +1692,8 @@ impl EditorCore {
         //（书签集在 reset_document 里另有条目清空）
         self.nav_back.clear();
         self.nav_fwd.clear();
-        // P449：上一页"刚补上的那个右括号"在新文档里没有指代对象
-        self.auto_closer = None;
+        // P449：上一页自动补上的闭括号在新文档里没有指代对象
+        self.auto_closers.clear();
     }
 
     /// 用新文档整体替换（加载文件时用），清空历史。

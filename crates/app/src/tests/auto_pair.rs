@@ -452,3 +452,87 @@ fn a_motion_away_and_back_retires_the_marker() {
         "光标挪开过又挪回来，那对括号不再算「刚补的」，退格只该删一个字符"
     );
 }
+
+/// 第 20 格：不同类型嵌套时，内层 `]` 与外层 `)` 都是本功能补的，要按真顺序逐个越过。
+/// 旧实现只记最后一个闭括号字符：越过内层 `]` 后外层 `)` 认不出来，会再补一个。
+#[test]
+fn nested_different_bracket_kinds_each_skip_their_own_auto_closer() {
+    let mut app = Editpad::default();
+    turn_on(&mut app);
+    type_char(&mut app, '(');
+    type_char(&mut app, '[');
+    assert_eq!(doc(&app), "([])");
+    assert_eq!(caret(&app), CursorPos { line: 0, col: 2 });
+    type_char(&mut app, ']');
+    assert_eq!(doc(&app), "([])", "越过内层补的 ] 不得多插字符");
+    assert_eq!(caret(&app), CursorPos { line: 0, col: 3 });
+    type_char(&mut app, ')');
+    assert_eq!(doc(&app), "([])", "外层补的 ) 也必须被越过");
+    assert_eq!(caret(&app), CursorPos { line: 0, col: 4 });
+    type_char(&mut app, ')');
+    assert_eq!(
+        doc(&app),
+        "([]))",
+        "两个自动闭括号都消费完后，第三下才是普通插入"
+    );
+    assert_eq!(caret(&app), CursorPos { line: 0, col: 5 });
+}
+
+/// 第 21 格：自动补的闭括号只用一次；紧随其后的是用户文件里原有的 `)`，必须原样保留。
+/// 旧实现靠不弹出标记让同型嵌套连越两次，代价是把任何相邻的同字符都当成自己的。
+#[test]
+fn a_preexisting_closer_after_an_auto_pair_is_never_skipped_as_our_own() {
+    let mut app = Editpad::default();
+    turn_on(&mut app);
+    dispatch(&mut app, Message::Edit(EditOp::InsertText(")".to_owned())));
+    app.cur_handle.borrow_mut().cursor = CursorPos { line: 0, col: 0 };
+    type_char(&mut app, '(');
+    assert_eq!(doc(&app), "())", "夹具：自动补的一对插在既有右括号前");
+    assert_eq!(caret(&app), CursorPos { line: 0, col: 1 });
+    type_char(&mut app, ')');
+    assert_eq!(doc(&app), "())", "第一下越过的是自动补的那一个");
+    assert_eq!(caret(&app), CursorPos { line: 0, col: 2 });
+    type_char(&mut app, ')');
+    assert_eq!(doc(&app), "()))", "第二下必须作为普通字符插在既有右括号前");
+    assert_eq!(caret(&app), CursorPos { line: 0, col: 3 });
+}
+
+/// 第 22 格：嵌套的同型自动括号，退格先删内层整对、再删外层整对；全部删净。
+#[test]
+fn nested_auto_pairs_backspace_one_whole_pair_at_a_time() {
+    let mut app = Editpad::default();
+    turn_on(&mut app);
+    type_char(&mut app, '(');
+    type_char(&mut app, '[');
+    assert_eq!(doc(&app), "([])");
+    assert_eq!(caret(&app), CursorPos { line: 0, col: 2 });
+    dispatch(&mut app, Message::Edit(EditOp::Backspace));
+    assert_eq!(doc(&app), "()", "第一下只删内层自动补的 []");
+    assert_eq!(caret(&app), CursorPos { line: 0, col: 1 });
+    dispatch(&mut app, Message::Edit(EditOp::Backspace));
+    assert_eq!(doc(&app), "", "第二下删外层自动补的 ()，不能留下孤立闭括号");
+    assert_eq!(caret(&app), CursorPos { line: 0, col: 0 });
+}
+
+/// 第 23 格：Delete 向前删掉本功能补的闭括号后，该标记也必须同步出栈。
+/// 否则光标移到用户原有的 `)` 前再打 `)`，会被错当自动闭括号而静默吞掉。
+#[test]
+fn forward_delete_removes_the_auto_closer_marker_with_the_character() {
+    let mut app = Editpad::default();
+    turn_on(&mut app);
+    dispatch(&mut app, Message::Edit(EditOp::InsertText(")".to_owned())));
+    app.cur_handle.borrow_mut().cursor = CursorPos { line: 0, col: 0 };
+    type_char(&mut app, '(');
+    assert_eq!(doc(&app), "())");
+    assert_eq!(caret(&app), CursorPos { line: 0, col: 1 });
+    dispatch(&mut app, Message::Edit(EditOp::Delete));
+    assert_eq!(doc(&app), "()", "Delete 删掉的是自动补的闭括号，留下原有的");
+    assert_eq!(caret(&app), CursorPos { line: 0, col: 1 });
+    type_char(&mut app, ')');
+    assert_eq!(
+        doc(&app),
+        "())",
+        "自动闭括号已不在，用户这一下必须作为第二个闭括号照常插入"
+    );
+    assert_eq!(caret(&app), CursorPos { line: 0, col: 2 });
+}

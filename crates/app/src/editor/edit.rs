@@ -38,7 +38,7 @@ impl EditorCore {
         self.typing_run_multi = None;
         // P449：光标一挪／集合一改／撤销重做，"刚补上的那个右括号"就不再是
         // 光标处那一个了——清在这里而不是各处自己清，免得又开一条"只清一半"的漏口
-        self.auto_closer = None;
+        self.auto_closers.clear();
     }
 
     /// 在光标处插入文本（先吃掉当前选区）。支持多行文本。
@@ -586,7 +586,7 @@ impl EditorCore {
             typed,
             before: if at == 0 { None } else { self.char_at(at - 1) },
             after: self.char_at(at),
-            auto_closer: self.auto_closer,
+            auto_closer: self.auto_closers.last().copied(),
             // "有选区"的口径与 insert_str 的成组判据同一份（那里问的也是这个）
             has_selection: self.has_selection(),
             overwrite: self.overwrite,
@@ -608,7 +608,7 @@ impl EditorCore {
         // 光标退回中间：第二个字符（闭括号）刚插在它前面
         let between = self.cursor_offset() - 1;
         self.cursor = self.pos_at_offset(between);
-        self.auto_closer = Some(close);
+        self.auto_closers.push(close);
         // 重新 arm 打字组——`insert_str` 把组结束写在了闭括号**之后**，光标退回来
         // 之后下一个字符必须接得上这一组（护栏：a_paired_insert_stays_in_one_undo_group…）
         self.typing_run = Some(between);
@@ -617,10 +617,15 @@ impl EditorCore {
 
     /// 越过本功能刚补的那个右括号：不吃字符、不记跳转历史、不碎打字组。
     ///
+    /// 只消费栈顶那一个：越过内层后外层自动闭括号仍在栈里，外层若是同字符
+    /// 才能继续越，若是别的字符（`([]`）也不会被整串吞掉；栈空后再打的闭
+    /// 括号就是普通输入，紧邻的用户既有闭括号不归本功能管。
+    ///
     /// ⚠️ 不走 `apply_motion`——那条会 `break_typing`，把刚开的打字组碎成两步撤销；
     /// 也不走 `jump_to_matching_bracket`——那条会 `note_nav_origin`，而"一个手势只留
     /// 一条历史记录"是 P448 立下的规矩，打字不是跳转。
     pub(crate) fn skip_auto_closer(&mut self) {
+        self.auto_closers.pop();
         self.goal_px = None; // 非竖向操作，与 insert_str/backspace 同口径
         let after = self.cursor_offset() + 1;
         self.cursor = self.pos_at_offset(after);
@@ -642,9 +647,10 @@ impl EditorCore {
         if at == 0 {
             return false;
         }
-        // 标记一旦被这次删除消耗掉就作废：留着它，`(())`（外层是用户手打的）里
-        // 删掉内层那对之后，第二下退格会连用户自己打的括号一起吃掉
-        self.auto_closer = None;
+        // 只弹出被这次整对删消耗的栈顶：嵌套自动补对（`([])`）删掉内层后，
+        // 外层仍是本功能补的那一对，第二下退格该继续删它；用户手打的外层
+        // 从未入栈，自然不会被连坐。
+        self.auto_closers.pop();
         self.anchor = Some(self.pos_at_offset(at - 1));
         self.cursor = self.pos_at_offset(at + 1);
         self.delete_selection()
@@ -696,12 +702,18 @@ impl EditorCore {
         if offset >= self.doc.text_len() {
             return false;
         }
+        // 向前 Delete 若删掉的正是栈顶那个自动闭括号，标记必须同步弹出；
+        // 否则紧邻其后的用户既有同字符会被下一次打字误当成本功能补的而跳过。
+        let removed_auto_closer = self.auto_closers.last().copied() == self.char_at(offset);
         // 第 60 轮：光标已在行尾（显示口径）= 将删掉换行单元并下一行进来
         let merges_down = self.cursor.col >= self.line_display_len(self.cursor.line);
         self.snapshot();
         // P9：行尾 Delete 同样按 EOL 单元处理，一下删掉整个 `\r\n`
         let end = offset + 1 + usize::from(self.is_crlf_at(offset));
         self.doc.remove_range(offset, end);
+        if removed_auto_closer {
+            self.auto_closers.pop();
+        }
         if merges_down {
             // 幸存行 = 当前行，被吞行 = 下一行（文档末尾的孤立换行也适用：
             // 幻影行消失，并集与平移都是无害 no-op）
