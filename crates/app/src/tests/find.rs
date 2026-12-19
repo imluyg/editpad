@@ -343,6 +343,9 @@ fn p338_late_autosave_must_not_clear_dirty_after_replace_current() {
     );
     let scheduled = app.tab().version;
     let tid = app.tabs[0].id;
+    let scheduled_gen = app.tabs[0]
+        .autosave_gen
+        .load(std::sync::atomic::Ordering::Relaxed);
     // 命中位置按**插入之后**的正文算（"!foo bar foo" 里 bar 在第 5 列）
     let hits = {
         let ed = app.cur_handle.borrow();
@@ -360,14 +363,13 @@ fn p338_late_autosave_must_not_clear_dirty_after_replace_current() {
     );
 
     // 迟到的「保存成功」拿着调度时刻的旧版本
-    dispatch(
+    dispatch_tab_autosaved_with_gen(
         &mut app,
-        Message::TabAutosaved(
-            tid,
-            scheduled,
-            path.clone(),
-            crate::autosave::AutosaveOutcome::Written(editpad_core::TextEncoding::UTF8),
-        ),
+        tid,
+        scheduled,
+        path.clone(),
+        crate::autosave::AutosaveOutcome::Written(editpad_core::TextEncoding::UTF8),
+        scheduled_gen,
     );
     assert!(
         app.tab().dirty,
@@ -376,14 +378,12 @@ fn p338_late_autosave_must_not_clear_dirty_after_replace_current() {
 
     // 正对照：版本对得上时该清就清——否则上面那句红是"永远不清脏"造成的假守卫
     let current = app.tab().version;
-    dispatch(
+    dispatch_tab_autosaved(
         &mut app,
-        Message::TabAutosaved(
-            tid,
-            current,
-            path,
-            crate::autosave::AutosaveOutcome::Written(editpad_core::TextEncoding::UTF8),
-        ),
+        tid,
+        current,
+        path,
+        crate::autosave::AutosaveOutcome::Written(editpad_core::TextEncoding::UTF8),
     );
     assert!(
         !app.tab().dirty,

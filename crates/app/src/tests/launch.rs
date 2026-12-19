@@ -349,7 +349,7 @@ fn locking_a_page_voids_an_autosave_still_in_flight() {
             assert!(
                 matches!(
                     msg,
-                    Message::TabAutosaved(_, _, _, AutosaveOutcome::Superseded)
+                    Message::TabAutosaved(_, _, _, AutosaveOutcome::Superseded, _)
                 ),
                 "回报必须是\"已被作废\"，而不是写完了还说没写"
             );

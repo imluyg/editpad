@@ -395,9 +395,29 @@ impl Editpad {
                     editpad_core::settings::MIN_AUTOSAVE_DELAY_SECS as i64,
                     editpad_core::settings::MAX_AUTOSAVE_DELAY_SECS as i64,
                 ) as u32;
+                let changed = next != self.settings.autosave_delay_secs;
                 self.settings.autosave_delay_secs = next;
                 self.persist_settings();
-                Task::none()
+                if !changed || !self.settings.autosave_enabled {
+                    return Task::none();
+                }
+                // 已经睡下的旧任务带着旧 delay：延长时它会提前落盘，缩短时
+                // 它仍按旧长睡眠。让出槽位并作废旧代次，立即按新延时重排；
+                // 旧任务迟到的回报凭 my_gen 对不上而被忽略，不会清掉新任务。
+                let mut replaced = false;
+                for tab in &mut self.tabs {
+                    if tab.autosave_inflight {
+                        tab.invalidate_autosave();
+                        tab.autosave_inflight = false;
+                        tab.autosave_inflight_gen = None;
+                        replaced = true;
+                    }
+                }
+                if replaced {
+                    self.maybe_schedule_autosave()
+                } else {
+                    Task::none()
+                }
             }
             Message::SettingsRememberRecentToggled(value) => {
                 self.settings.remember_recent_files = value;

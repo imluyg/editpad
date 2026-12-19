@@ -611,6 +611,9 @@ fn edit_schedules_single_inflight_autosave_and_success_clears_dirty() {
     assert!(app.tabs[0].autosave_inflight, "首次编辑应排队本页防抖任务");
     let scheduled_version = app.tab().version;
     let tid = app.tabs[0].id;
+    let scheduled_gen = app.tabs[0]
+        .autosave_gen
+        .load(std::sync::atomic::Ordering::Relaxed);
 
     // 连续再编辑：inflight 去重不重复排队；版本继续推进
     dispatch(&mut app, Message::Edit(EditOp::InsertText("y".into())));
@@ -618,14 +621,13 @@ fn edit_schedules_single_inflight_autosave_and_success_clears_dirty() {
     assert_eq!(app.tab().version, scheduled_version + 1);
 
     // 任务回报且版本一致 → 清脏解除挂起
-    dispatch(
+    dispatch_tab_autosaved_with_gen(
         &mut app,
-        Message::TabAutosaved(
-            tid,
-            scheduled_version + 1,
-            PathBuf::from("C:/doc/note.txt"),
-            AutosaveOutcome::Written(editpad_core::TextEncoding::UTF8),
-        ),
+        tid,
+        scheduled_version + 1,
+        PathBuf::from("C:/doc/note.txt"),
+        AutosaveOutcome::Written(editpad_core::TextEncoding::UTF8),
+        scheduled_gen,
     );
     assert!(!app.tab().dirty, "版本一致时落盘应清脏");
     assert!(!app.tabs[0].autosave_inflight);
@@ -641,14 +643,12 @@ fn autosave_stale_version_keeps_dirty() {
     let tid = app.tabs[0].id;
     dispatch(&mut app, Message::Edit(EditOp::InsertText("y".into())));
 
-    dispatch(
+    dispatch_tab_autosaved(
         &mut app,
-        Message::TabAutosaved(
-            tid,
-            stale,
-            PathBuf::from("C:/doc/note.txt"),
-            AutosaveOutcome::Written(editpad_core::TextEncoding::UTF8),
-        ),
+        tid,
+        stale,
+        PathBuf::from("C:/doc/note.txt"),
+        AutosaveOutcome::Written(editpad_core::TextEncoding::UTF8),
     );
 
     assert!(
@@ -679,14 +679,12 @@ fn autosave_written_with_stale_version_rearms_debounce() {
     dispatch(&mut app, Message::Edit(EditOp::InsertText("y".into())));
     app.tabs[0].autosave_inflight = true;
 
-    dispatch(
+    dispatch_tab_autosaved(
         &mut app,
-        Message::TabAutosaved(
-            tid,
-            stale,
-            path,
-            AutosaveOutcome::Written(editpad_core::TextEncoding::UTF8),
-        ),
+        tid,
+        stale,
+        path,
+        AutosaveOutcome::Written(editpad_core::TextEncoding::UTF8),
     );
 
     assert!(app.tabs[0].dirty, "版本不符应保持置脏");
@@ -706,14 +704,12 @@ fn acknowledging_external_change_rearms_autosave() {
     let (tid, version) = (app.tabs[0].id, app.tabs[0].version);
     std::fs::write(&path, "externally replaced").unwrap();
 
-    dispatch(
+    dispatch_tab_autosaved(
         &mut app,
-        Message::TabAutosaved(
-            tid,
-            version,
-            path.clone(),
-            AutosaveOutcome::SkippedExternalChange,
-        ),
+        tid,
+        version,
+        path.clone(),
+        AutosaveOutcome::SkippedExternalChange,
     );
     assert_eq!(
         app.external_change,
@@ -742,14 +738,12 @@ fn reload_clicked_while_a_load_is_running_keeps_the_prompt() {
     dispatch(&mut app, Message::Edit(EditOp::InsertText("x".into())));
     let (tid, version) = (app.tabs[0].id, app.tabs[0].version);
     std::fs::write(&path, "externally replaced").unwrap();
-    dispatch(
+    dispatch_tab_autosaved(
         &mut app,
-        Message::TabAutosaved(
-            tid,
-            version,
-            path.clone(),
-            AutosaveOutcome::SkippedExternalChange,
-        ),
+        tid,
+        version,
+        path.clone(),
+        AutosaveOutcome::SkippedExternalChange,
     );
     let page = app.tabs[0].id;
     assert!(
@@ -1141,7 +1135,7 @@ fn reload_voids_the_autosave_still_in_flight_from_the_discarded_buffer() {
             assert!(
                 matches!(
                     msg,
-                    Message::TabAutosaved(_, _, _, AutosaveOutcome::Superseded)
+                    Message::TabAutosaved(_, _, _, AutosaveOutcome::Superseded, _)
                 ),
                 "回报必须是\"已被作废\"，而不是写完了还说没写"
             );
@@ -1210,7 +1204,7 @@ fn disabling_autosave_voids_the_still_sleeping_task() {
             assert!(
                 matches!(
                     msg,
-                    Message::TabAutosaved(_, _, _, AutosaveOutcome::Superseded)
+                    Message::TabAutosaved(_, _, _, AutosaveOutcome::Superseded, _)
                 ),
                 "回报必须是被代次作废，实得 {msg:?}"
             );
@@ -1224,7 +1218,7 @@ fn disabling_autosave_voids_the_still_sleeping_task() {
             );
             assert!(matches!(
                 msg,
-                Message::TabAutosaved(_, _, _, AutosaveOutcome::Written(_))
+                Message::TabAutosaved(_, _, _, AutosaveOutcome::Written(_), _)
             ));
         }
         let _ = std::fs::remove_file(&path);
@@ -1287,7 +1281,7 @@ fn enabling_autosave_schedules_already_dirty_named_pages() {
     let msg = drive_reported_autosave(&mut app, &path);
     assert!(matches!(
         msg,
-        Message::TabAutosaved(_, _, _, AutosaveOutcome::Written(_))
+        Message::TabAutosaved(_, _, _, AutosaveOutcome::Written(_), _)
     ));
     assert_eq!(
         std::fs::read_to_string(&path).unwrap(),
@@ -1300,6 +1294,125 @@ fn enabling_autosave_schedules_already_dirty_named_pages() {
     let _ = std::fs::remove_file(&path);
 }
 
+/// 改自动保存延时不只该影响“下一次编辑新排的任务”：已经在防抖睡眠中的
+/// 旧任务仍带着旧 delay 的睡眠时长。必须作废旧代次并按新延时重排，否则把
+/// 60 秒缩到 1 秒后，停手仍要等原来那 60 秒才落盘。
+#[test]
+fn changing_autosave_delay_voids_and_replaces_the_pending_timer() {
+    use std::sync::atomic::Ordering;
+    let (mut app, path) = loaded_real_file_app("autosave-delay-reschedule");
+    let config_dir = scratch_dir("autosave-delay-reschedule-config");
+    app.settings_path_override = Some(config_dir.join("config.toml"));
+    app.settings.autosave_enabled = true;
+    app.settings.autosave_delay_secs = 60;
+    dispatch(
+        &mut app,
+        Message::Edit(EditOp::Motion(crate::editor::Motion::DocEnd, false)),
+    );
+    dispatch(&mut app, Message::Edit(EditOp::InsertText("XX".into())));
+    assert!(app.tabs[0].autosave_inflight);
+    let old_gen = app.tabs[0].autosave_gen.load(Ordering::Relaxed);
+    let stale = app.tabs[0].editor.borrow().doc.clone();
+    let (tid, version) = (app.tabs[0].id, app.tabs[0].version);
+    let enc = crate::autosave::autosave_encoding(&app.tabs[0]);
+    let gen_arc = app.tabs[0].autosave_gen.clone();
+
+    dispatch(&mut app, Message::SettingsAutosaveDelayDelta(-59));
+
+    assert_eq!(app.settings.autosave_delay_secs, 1);
+    assert_ne!(
+        app.tabs[0].autosave_gen.load(Ordering::Relaxed),
+        old_gen,
+        "修改延时必须作废带旧睡眠时长的在途任务并重排"
+    );
+    assert!(app.tabs[0].autosave_inflight, "新延时的任务应继续占住槽位");
+    let new_gen = app.tabs[0].autosave_gen.load(Ordering::Relaxed);
+    assert_eq!(
+        app.tabs[0].autosave_inflight_gen,
+        Some(new_gen),
+        "槽位应归新代次任务持有"
+    );
+
+    // 旧任务按旧 delay 与新 gen 不符醒来：不写盘，回报 Superseded 并带旧 my_gen。
+    let old_msg = block_on(drive_autosave_once(
+        tid,
+        path.clone(),
+        stale,
+        version,
+        gen_arc.clone(),
+        old_gen,
+        AutosaveTask {
+            encoding: enc,
+            expected_stamp: None,
+            delay: std::time::Duration::from_millis(20),
+            lang: editpad_core::Lang::default(),
+        },
+    ));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "base");
+    assert!(
+        matches!(
+            old_msg,
+            Message::TabAutosaved(_, _, _, AutosaveOutcome::Superseded, my_gen)
+                if my_gen == old_gen
+        ),
+        "旧任务必须被代次作废并带自己的 my_gen 回报"
+    );
+    // 旧回报迟到：不得把新任务刚占住的槽位清掉，也不得改脏态。
+    dispatch(&mut app, old_msg);
+    assert!(app.tabs[0].autosave_inflight, "旧回报不得清掉新任务槽位");
+    assert_eq!(app.tabs[0].autosave_inflight_gen, Some(new_gen));
+    assert!(app.tab().dirty, "尚未写盘，脏页必须保持脏");
+
+    // 另一种可能的迟到回报：旧任务已越过代次检查、写盘失败后才回来。
+    // 它同样带着旧 my_gen，不得把新任务的槽位清掉并把旧失败写进当前状态。
+    let status_before = app.status.clone();
+    let status_error_before = app.status_is_error;
+    dispatch_tab_autosaved_with_gen(
+        &mut app,
+        tid,
+        version,
+        path.clone(),
+        AutosaveOutcome::Failed("stale old failure".into()),
+        old_gen,
+    );
+    assert_eq!(app.status, status_before, "旧任务失败不得污染新任务状态");
+    assert_eq!(app.status_is_error, status_error_before);
+    assert!(app.tabs[0].autosave_inflight);
+    assert_eq!(app.tabs[0].autosave_inflight_gen, Some(new_gen));
+    assert!(app.tab().dirty);
+
+    // 新代次任务按新 delay 醒来：真实写出 baseXX 并正常结算。
+    let fresh_doc = app.tabs[0].editor.borrow().doc.clone();
+    let new_msg = block_on(drive_autosave_once(
+        tid,
+        path.clone(),
+        fresh_doc,
+        version,
+        gen_arc,
+        new_gen,
+        AutosaveTask {
+            encoding: enc,
+            expected_stamp: None,
+            delay: std::time::Duration::from_millis(20),
+            lang: editpad_core::Lang::default(),
+        },
+    ));
+    assert!(
+        matches!(
+            new_msg,
+            Message::TabAutosaved(_, _, _, AutosaveOutcome::Written(_), my_gen)
+                if my_gen == new_gen
+        ),
+        "新任务必须按新代次正常写盘"
+    );
+    dispatch(&mut app, new_msg);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "baseXX");
+    assert!(!app.tab().dirty);
+    assert!(!app.tabs[0].autosave_inflight);
+    assert_eq!(app.tabs[0].autosave_inflight_gen, None);
+    let _ = std::fs::remove_file(&path);
+}
+
 #[test]
 fn autosave_failure_traces_status_keeps_dirty_and_allows_requeue() {
     let mut app = loaded_txt_app();
@@ -1309,14 +1422,12 @@ fn autosave_failure_traces_status_keeps_dirty_and_allows_requeue() {
 
     let version = app.tab().version;
     let tid = app.tabs[0].id;
-    dispatch(
+    dispatch_tab_autosaved(
         &mut app,
-        Message::TabAutosaved(
-            tid,
-            version,
-            PathBuf::from("C:/doc/note.txt"),
-            AutosaveOutcome::Failed("disk full".into()),
-        ),
+        tid,
+        version,
+        PathBuf::from("C:/doc/note.txt"),
+        AutosaveOutcome::Failed("disk full".into()),
     );
 
     assert!(!app.tabs[0].autosave_inflight, "失败也要解除挂起");
@@ -1443,14 +1554,12 @@ fn p63_autosave_skip_on_external_change_queues_prompt_and_keeps_dirty() {
 
     fs::write(&path, "external edit made this longer").unwrap();
 
-    dispatch(
+    dispatch_tab_autosaved(
         &mut app,
-        Message::TabAutosaved(
-            tid,
-            version,
-            path.clone(),
-            AutosaveOutcome::SkippedExternalChange,
-        ),
+        tid,
+        version,
+        path.clone(),
+        AutosaveOutcome::SkippedExternalChange,
     );
     assert!(app.tab().dirty, "拒写必须保持置脏");
     assert!(!app.tabs[0].autosave_inflight, "挂起照常解除，可重新排队");
@@ -1483,28 +1592,24 @@ fn p63_written_outcome_clears_dirty_and_mismatched_path_report_is_dropped() {
     // 先来一条路径不符的回报（另存为/改名竞态）——账目整条丢弃，
     // 不得清脏；但 inflight 必须解除（P146：曾提前 return 漏清，
     // 该页本会话永久失去自动保存）；随后正确路径的同版本回报照常生效
-    dispatch(
+    dispatch_tab_autosaved(
         &mut app,
-        Message::TabAutosaved(
-            tid,
-            v,
-            PathBuf::from("C:/other/renamed.txt"),
-            AutosaveOutcome::Written(editpad_core::TextEncoding::UTF8),
-        ),
+        tid,
+        v,
+        PathBuf::from("C:/other/renamed.txt"),
+        AutosaveOutcome::Written(editpad_core::TextEncoding::UTF8),
     );
     assert!(
         app.tab().dirty && !app.tabs[0].autosave_inflight,
         "路径不符的回报丢弃账目但必须解除挂起"
     );
 
-    dispatch(
+    dispatch_tab_autosaved(
         &mut app,
-        Message::TabAutosaved(
-            tid,
-            v,
-            path,
-            AutosaveOutcome::Written(editpad_core::TextEncoding::UTF8),
-        ),
+        tid,
+        v,
+        path,
+        AutosaveOutcome::Written(editpad_core::TextEncoding::UTF8),
     );
     assert!(!app.tab().dirty && !app.tabs[0].autosave_inflight);
 }
@@ -3563,7 +3668,7 @@ fn autosave_superseded_by_generation_bump_skips_write() {
     );
     gen.store(8, std::sync::atomic::Ordering::Relaxed);
     match block_on(fut) {
-        Message::TabAutosaved(_, _, _, AutosaveOutcome::Superseded) => {}
+        Message::TabAutosaved(_, _, _, AutosaveOutcome::Superseded, _) => {}
         other => panic!("应回报 Superseded，实际 {other:?}"),
     }
     assert!(!path.exists(), "作废任务不得写盘");
@@ -3585,7 +3690,7 @@ fn autosave_superseded_by_generation_bump_skips_write() {
         task,
     );
     match block_on(fut) {
-        Message::TabAutosaved(_, _, _, AutosaveOutcome::Written(_)) => {}
+        Message::TabAutosaved(_, _, _, AutosaveOutcome::Written(_), _) => {}
         other => panic!("代次一致应照常落盘，实际 {other:?}"),
     }
     assert!(path.exists());

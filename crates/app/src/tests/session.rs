@@ -973,14 +973,12 @@ fn restored_dirty_pages_stay_dirty_when_undo_revisits_snapshot_state() {
     // 真正落盘一次后基线重建，撤销回清能力恢复正常语义
     let v = app.tabs[1].version;
     let tid = app.tabs[1].id;
-    dispatch(
+    dispatch_tab_autosaved(
         &mut app,
-        Message::TabAutosaved(
-            tid,
-            v,
-            PathBuf::from("C:/w/report.txt"),
-            AutosaveOutcome::Written(editpad_core::TextEncoding::UTF8),
-        ),
+        tid,
+        v,
+        PathBuf::from("C:/w/report.txt"),
+        AutosaveOutcome::Written(editpad_core::TextEncoding::UTF8),
     );
     assert!(!app.tabs[1].dirty);
     dispatch(&mut app, Message::Edit(EditOp::InsertText("!".into())));
@@ -2353,6 +2351,9 @@ fn p63_late_skip_after_own_manual_save_is_silently_dropped() {
     dispatch(&mut app, Message::Edit(EditOp::InsertText("x".into())));
     let v = app.tab().version;
     let tid = app.tabs[0].id;
+    let scheduled_gen = app.tabs[0]
+        .autosave_gen
+        .load(std::sync::atomic::Ordering::Relaxed);
 
     // 手动保存走完整链路：进入 busy → Saved 回报清脏并按新磁盘重记戳
     dispatch(&mut app, Message::SaveRequested);
@@ -2366,9 +2367,13 @@ fn p63_late_skip_after_own_manual_save_is_silently_dropped() {
     let fresh_stamp = app.tabs[0].file_stamp;
 
     // 迟到的拒写回报（线程的期望戳仍是载入时刻的旧戳）
-    dispatch(
+    dispatch_tab_autosaved_with_gen(
         &mut app,
-        Message::TabAutosaved(tid, v, path.clone(), AutosaveOutcome::SkippedExternalChange),
+        tid,
+        v,
+        path.clone(),
+        AutosaveOutcome::SkippedExternalChange,
+        scheduled_gen,
     );
     assert!(
         app.external_change.is_none(),
@@ -2381,9 +2386,12 @@ fn p63_late_skip_after_own_manual_save_is_silently_dropped() {
     std::fs::write(&path, "genuinely external").unwrap();
     dispatch(&mut app, Message::Edit(EditOp::InsertText("y".into())));
     let v2 = app.tab().version;
-    dispatch(
+    dispatch_tab_autosaved(
         &mut app,
-        Message::TabAutosaved(tid, v2, path, AutosaveOutcome::SkippedExternalChange),
+        tid,
+        v2,
+        path,
+        AutosaveOutcome::SkippedExternalChange,
     );
     assert_eq!(
         app.external_change,
@@ -2605,14 +2613,12 @@ fn heartbeat_refreshes_manifest_after_autosave_cleans_tab() {
     // 模拟 auto-save 成功清脏：内存比已提交清单「更干净」→ 过期标记
     let version = app.tabs[0].version;
     let tid = app.tabs[0].id;
-    dispatch(
+    dispatch_tab_autosaved(
         &mut app,
-        Message::TabAutosaved(
-            tid,
-            version,
-            PathBuf::from("C:/doc/note.txt"),
-            AutosaveOutcome::Written(editpad_core::TextEncoding::UTF8),
-        ),
+        tid,
+        version,
+        PathBuf::from("C:/doc/note.txt"),
+        AutosaveOutcome::Written(editpad_core::TextEncoding::UTF8),
     );
     assert!(!app.tab().dirty);
     assert!(app.manifest_stale(), "清脏后下一拍必须重写清单");

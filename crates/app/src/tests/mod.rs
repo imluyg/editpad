@@ -64,6 +64,36 @@ fn dispatch(app: &mut Editpad, message: Message) {
     let _ = app.update(message);
 }
 
+/// 测试里模拟一轮自动保存回报：按发起页当前代次补齐 `TabAutosaved` 的任务
+/// 代次字段（生产由 `drive_autosave_once` 携带调度时的 my_gen）。
+fn dispatch_tab_autosaved(
+    app: &mut Editpad,
+    tid: u64,
+    version: u64,
+    path: PathBuf,
+    outcome: crate::autosave::AutosaveOutcome,
+) {
+    let gen = app
+        .tabs
+        .iter()
+        .find(|t| t.id == tid)
+        .map(|t| t.autosave_gen.load(std::sync::atomic::Ordering::Relaxed))
+        .unwrap_or(0);
+    dispatch_tab_autosaved_with_gen(app, tid, version, path, outcome, gen);
+}
+
+/// 模拟指定调度代次的自动保存回报（用于“先排任务、后编辑/替换，再让旧任务迟到”）。
+fn dispatch_tab_autosaved_with_gen(
+    app: &mut Editpad,
+    tid: u64,
+    version: u64,
+    path: PathBuf,
+    outcome: crate::autosave::AutosaveOutcome,
+    gen: u64,
+) {
+    dispatch(app, Message::TabAutosaved(tid, version, path, outcome, gen));
+}
+
 /// 测试便捷：默认（无重映射）热键分发（自 settings.rs 迁入，多域共用）。
 fn handle_key_defaults(key: keyboard::Key, mods: keyboard::Modifiers) -> Option<Message> {
     handle_key(key, mods, &std::collections::HashMap::new())

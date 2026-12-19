@@ -364,7 +364,7 @@ enum Message {
     /// 自动保存完成（P63 载荷扩展）：(页 id, 快照版本, 调度时页路径,
     /// 结局)。版本不符 = 期间又有编辑，不清脏；页 id 解析不到 = 页已被
     /// 关（账目整条丢弃）；结局四分见 [`AutosaveOutcome`]。
-    TabAutosaved(u64, u64, PathBuf, AutosaveOutcome),
+    TabAutosaved(u64, u64, PathBuf, AutosaveOutcome, u64),
     /// P67：状态栏「编码」标签点开的弹出菜单开关
     ToggleEncodingMenu,
     /// P67：状态栏「行尾」标签点开的弹出菜单开关

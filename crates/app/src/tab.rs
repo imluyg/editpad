@@ -52,6 +52,11 @@ pub(crate) struct Tab {
     pub(crate) version: u64,
     /// 本页自动保存任务在途标记
     pub(crate) autosave_inflight: bool,
+    /// 当前占住 `autosave_inflight` 槽位的任务代次（调度时的 autosave_gen 值）。
+    /// 改延时等场景会让出槽位、把代次推进后立即重排新任务；旧任务迟到完成时
+    /// 凭回报里的任务代次对不上，不得清掉新任务的槽位。旧测试手工置 inflight
+    /// 而不填此字段时按 None 兼容为无主任务。
+    pub(crate) autosave_inflight_gen: Option<u64>,
     /// P146：自动保存代次（与在途任务共享的原子计数器）。调度时任务
     /// 带走当前值；编辑（[`Self::note_mutation`]）、撤销回基线、改路径、
     /// 关页都会推进代次——睡满防抖窗的任务醒来发现代次不符即放弃写盘
@@ -123,6 +128,7 @@ impl Tab {
             pending_save_encoding: None,
             version: 0,
             autosave_inflight: false,
+            autosave_inflight_gen: None,
             autosave_gen: std::default::Default::default(),
             untitled_num: None,
             monitor: false,

@@ -32,14 +32,12 @@ fn autosave_external_skip_is_normal_status_and_clears_find_marker() {
     let (tid, version) = (app.tabs[0].id, app.tabs[0].version);
     std::fs::write(&path, "externally replaced").unwrap();
     app.set_find_status("第 1/1 处匹配".to_owned());
-    dispatch(
+    dispatch_tab_autosaved(
         &mut app,
-        Message::TabAutosaved(
-            tid,
-            version,
-            path.clone(),
-            AutosaveOutcome::SkippedExternalChange,
-        ),
+        tid,
+        version,
+        path.clone(),
+        AutosaveOutcome::SkippedExternalChange,
     );
     assert_eq!(
         app.status,

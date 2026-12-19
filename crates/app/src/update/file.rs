@@ -692,7 +692,7 @@ impl Editpad {
                 self.save_all_next()
             }
             // ---------- 即时保存（P18，按页路由；P63 结局三分 + P146 代次） ----------
-            Message::TabAutosaved(tab_id, version, path, outcome) => {
+            Message::TabAutosaved(tab_id, version, path, outcome, my_gen) => {
                 // P146 路由守卫：回报按「页 id」定位——防抖睡眠期间关页/
                 // 换位导致的下标漂移不再串页（曾按「下标 + 路径」双重核对）。
                 // inflight 必须无条件清除：曾路径失配提前 return 漏清，
@@ -701,8 +701,16 @@ impl Editpad {
                 let Some(idx) = self.tabs.iter().position(|t| t.id == tab_id) else {
                     return Task::none();
                 };
+                let owner = self.tabs[idx].autosave_inflight_gen;
+                if owner.is_some_and(|owner_gen| owner_gen != my_gen) {
+                    // 这一页的槽位已经被更新代次的任务接管（例如改自动保存延时
+                    // 后立即按新延时重排）：旧任务迟到回报不得清掉新任务的
+                    // inflight，也不得改编码/脏态/外部修改队列。直接丢弃。
+                    return Task::none();
+                }
                 let path_matches = self.tabs[idx].path.as_deref() == Some(path.as_path());
                 self.tabs[idx].autosave_inflight = false;
+                self.tabs[idx].autosave_inflight_gen = None;
                 if !path_matches {
                     // 页已另存/改名：代次已失效（写盘必被跳过），旧路径
                     // 账目整条丢弃
@@ -2055,6 +2063,7 @@ impl Editpad {
             let tab_id = self.tabs[idx].id;
             let gen = self.tabs[idx].autosave_gen.clone();
             let my_gen = gen.load(std::sync::atomic::Ordering::Relaxed);
+            self.tabs[idx].autosave_inflight_gen = Some(my_gen);
             tasks.push(Task::perform(
                 async move {
                     drive_autosave_once(tab_id, path, doc, version, gen, my_gen, task).await

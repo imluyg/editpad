@@ -79,7 +79,7 @@ pub(crate) async fn drive_autosave_once(
         )
     });
     // 路径本体已随闭包移入写盘线程；回报携带同内容的克隆
-    Message::TabAutosaved(tab_id, version, thread_path, outcome)
+    Message::TabAutosaved(tab_id, version, thread_path, outcome, my_gen)
 }
 
 /// 自动保存该用哪个编码落盘（P263 + M1/E2）：直接复用页面的唯一有效编码

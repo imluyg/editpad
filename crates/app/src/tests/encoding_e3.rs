@@ -789,7 +789,7 @@ fn e3_confirm_voids_inflight_autosave_and_success_drops_stale_heartbeat() {
     assert!(
         matches!(
             msg,
-            Message::TabAutosaved(_, _, _, AutosaveOutcome::Superseded)
+            Message::TabAutosaved(_, _, _, AutosaveOutcome::Superseded, _)
         ),
         "过期自动保存必须回报 Superseded：{msg:?}"
     );

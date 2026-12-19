@@ -299,14 +299,12 @@ fn undo_back_to_saved_content_clears_dirty_and_redo_restores() {
     assert!(app.tab().dirty);
     let v = app.tab().version;
     let tid = app.tabs[0].id;
-    dispatch(
+    dispatch_tab_autosaved(
         &mut app,
-        Message::TabAutosaved(
-            tid,
-            v,
-            PathBuf::from("C:/doc/note.txt"),
-            AutosaveOutcome::Written(editpad_core::TextEncoding::UTF8),
-        ),
+        tid,
+        v,
+        PathBuf::from("C:/doc/note.txt"),
+        AutosaveOutcome::Written(editpad_core::TextEncoding::UTF8),
     );
     assert!(!app.tab().dirty);
 
