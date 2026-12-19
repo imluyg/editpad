@@ -23,6 +23,7 @@ fn esc_dismisses_every_transient_prompt() {
     app.editor_context_menu = true;
     app.batch_close_confirm = Some(vec![id0]);
     app.reopen_encoding_confirm = Some((id0, editpad_core::TextEncoding::BIG5));
+    app.reload_confirm = Some(id0);
     app.menu_bar_open = Some(1);
     app.external_change = Some(vec![id0]);
     app.renaming_tab = Some(id0);
@@ -93,6 +94,7 @@ fn esc_dismisses_every_transient_prompt() {
     assert!(!app.editor_context_menu, "正文右键菜单（P308）");
     assert_eq!(app.batch_close_confirm, None, "批量关闭确认");
     assert_eq!(app.reopen_encoding_confirm, None, "按编码重开确认");
+    assert_eq!(app.reload_confirm, None, "手动重新加载确认");
     assert_eq!(app.menu_bar_open, None, "顶部菜单栏浮层");
     assert_eq!(app.external_change, None, "外部修改提示条");
     assert_eq!(app.renaming_tab, None, "就地重命名态");

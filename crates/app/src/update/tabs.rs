@@ -96,6 +96,10 @@ impl Editpad {
         {
             self.reopen_encoding_confirm = None;
         }
+        // 手动重新加载确认同样只属于发起页；那一页关掉后确认不能落空。
+        if self.reload_confirm.is_some_and(|id| !alive.contains(&id)) {
+            self.reload_confirm = None;
+        }
         // ⑥ 文档统计卡片：读数是所属页的正文 ⇒ 那一页被移除就收起
         if self.stats_tab.is_some_and(|id| !alive.contains(&id)) {
             self.close_stats();

@@ -358,6 +358,15 @@ impl Editpad {
                         (interactive && self.tab().path.is_some())
                             .then_some(Message::ReopenEncodingMenu),
                     ))
+                    .push(item(
+                        self.action_item_label(
+                            editpad_core::Key::ButtonReload,
+                            false,
+                            "reload_from_disk",
+                        ),
+                        (interactive && self.tab().path.is_some())
+                            .then_some(Message::ReloadFromDisk),
+                    ))
                     .push(sep())
                     .push(item(
                         format!(

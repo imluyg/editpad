@@ -684,6 +684,14 @@ pub(crate) const HOTKEY_ACTIONS: &[HotkeyAction] = &[
         default_combos: &[],
         desc: HkReopenWithEncoding,
     },
+    // 手动从磁盘重新加载：外部修改提示条收起后仍须有可发现的入口。与
+    // 「按编码重新打开」同属低频纠错，不抢默认键；命令面板与文件菜单可见，
+    // 设置 → 快捷键里可赋键。
+    HotkeyAction {
+        id: "reload_from_disk",
+        default_combos: &[],
+        desc: ButtonReload,
+    },
     // 档5 第六笔：块注释切换。**无默认键**——26 个 Ctrl+Shift 字母全占尽，而组合键
     // 语法只认 `Ctrl`／`Ctrl+Shift` ＋字母数字或命名白名单，符号表里只有 `-` `=` `` ` ``：
     // 想登记 JetBrains 同款的 `Ctrl+Shift+/` 得先给解析器加 `Slash`（那要同时动
@@ -1036,6 +1044,7 @@ pub(crate) fn dispatch_action(id: &str, mods: keyboard::Modifiers) -> Option<Mes
         // 档3：语法模式面板（开关口径与命令面板/标签/剪贴板历史完全一致）
         "switch_syntax" => Some(Message::PaletteToggled(crate::state::PaletteMode::Syntax)),
         "reopen_with_encoding" => Some(Message::ReopenEncodingMenu),
+        "reload_from_disk" => Some(Message::ReloadFromDisk),
         // 档5 第六笔：块注释（无默认键，走命令面板或用户自赋键）
         "toggle_block_comment" => edit(EditOp::ToggleBlockComment),
         // A8：在文件中查找

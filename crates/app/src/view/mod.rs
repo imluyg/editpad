@@ -825,6 +825,44 @@ impl Editpad {
             }
         }
 
+        // 手动「从磁盘重新加载」遇到脏页：先确认再丢弃缓冲。确认前不读盘，
+        // 取消或 Esc 只撤确认，未保存正文、撤销栈与自动保存代次原样保留。
+        if let Some(tab_id) = self.reload_confirm {
+            if let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id) {
+                body = body.push(rule::horizontal(1)).push(
+                    row![
+                        text(format!(
+                            "{}{}{}",
+                            self.t(editpad_core::Key::ReloadConfirmPrefix),
+                            tab.display_name_in(self.lang()),
+                            self.t(editpad_core::Key::ReloadConfirmSuffix),
+                        ))
+                        .size(uipx)
+                        .font(uifont),
+                        button(
+                            text(self.t(editpad_core::Key::ButtonDiscardAndReload))
+                                .size(uipx)
+                                .font(uifont)
+                        )
+                        .padding([4, 12])
+                        .style(chrome_button_style)
+                        .on_press_maybe((!self.busy).then_some(Message::ConfirmReloadFromDisk)),
+                        button(
+                            text(self.t(editpad_core::Key::ButtonCancel))
+                                .size(uipx)
+                                .font(uifont)
+                        )
+                        .padding([4, 12])
+                        .style(chrome_button_style)
+                        .on_press(Message::CancelReloadFromDisk),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center)
+                    .padding([6, 10]),
+                );
+            }
+        }
+
         // P50/P52 外部修改提示条：队列首页展示，聚合时带总数与「全部忽略」。
         // P220：队列里是页 id，按 id 找页——关掉任意一页只会让**下标**左移，
         // 按 id 才能继续指当初那一页；id 解析不到（页已关）才跳过。

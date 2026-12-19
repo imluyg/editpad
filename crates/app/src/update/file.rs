@@ -313,6 +313,7 @@ impl Editpad {
                         self.confirm_visible = false;
                         self.pending_close = false;
                         self.reopen_encoding_confirm = None;
+                        self.reload_confirm = None;
                         self.clear_status();
                         // 打开即聚焦：接收页就是活动页、且没有文本框/浮层占着
                         // 焦点时，把焦点还给正文（中文输入法首键落在正文）。
@@ -916,6 +917,27 @@ impl Editpad {
                 self.reopen_encoding_confirm = None;
                 Task::none()
             }
+            Message::ReloadFromDisk => {
+                if self.io_channel_busy() {
+                    return Task::none();
+                }
+                let tab_id = self.tab().id;
+                self.request_reload_from_disk(tab_id)
+            }
+            Message::ConfirmReloadFromDisk => {
+                // 与按编码重开同一口径：忙时不消费确认意图，不抢占在途任务。
+                if self.io_channel_busy() {
+                    return Task::none();
+                }
+                let Some(tab_id) = self.reload_confirm.take() else {
+                    return Task::none();
+                };
+                self.begin_reload_from_disk(tab_id)
+            }
+            Message::CancelReloadFromDisk => {
+                self.reload_confirm = None;
+                Task::none()
+            }
             Message::SaveWithEncoding(encoding) => {
                 self.close_encoding_menu();
                 if self.busy {
@@ -1084,11 +1106,66 @@ impl Editpad {
             );
             return Task::none();
         }
+        // 两种重开确认互斥：新请求接管提示条，不能留一条指向旧动作的确认。
+        self.reload_confirm = None;
         if self.tabs[idx].dirty {
             self.reopen_encoding_confirm = Some((tab_id, encoding));
             return Task::none();
         }
         self.begin_encoding_reopen(tab_id, encoding)
+    }
+
+    /// 手动从磁盘重新加载某页。命名页才可做；脏页先登记确认，确认前
+    /// 不读盘也不作废自动保存。干净页直接复用唯一加载管线。
+    pub(crate) fn request_reload_from_disk(&mut self, tab_id: u64) -> Task<Message> {
+        if self.io_channel_busy() {
+            return Task::none();
+        }
+        let Some(idx) = self.tabs.iter().position(|t| t.id == tab_id) else {
+            return Task::none();
+        };
+        if self.tabs[idx].path.is_none() {
+            self.set_status_error(self.t(editpad_core::Key::StUntitledReload).to_owned());
+            return Task::none();
+        }
+        if self.tabs[idx].dirty {
+            // 按编码重开确认与手动重新加载确认同为单条裁决，新的一手接管。
+            self.reopen_encoding_confirm = None;
+            self.reload_confirm = Some(tab_id);
+            return Task::none();
+        }
+        self.reload_confirm = None;
+        self.begin_reload_from_disk(tab_id)
+    }
+
+    /// 真正发起手动重新加载：按页 id 现取下标与路径，复用唯一加载管线。
+    /// 只有装载被接受后才把该页从外部改动提示队列摘掉；被内存护栏拒绝时
+    /// 提示条仍在，用户可以关掉别的页或释放内存后再试。
+    pub(crate) fn begin_reload_from_disk(&mut self, tab_id: u64) -> Task<Message> {
+        if !self.load_channel_available() {
+            return Task::none();
+        }
+        let Some(idx) = self.tabs.iter().position(|t| t.id == tab_id) else {
+            return Task::none();
+        };
+        let Some(path) = self.tabs[idx].path.clone() else {
+            self.set_status_error(self.t(editpad_core::Key::StUntitledReload).to_owned());
+            return Task::none();
+        };
+        let task = self.start_loading(path, idx);
+        if self
+            .active_load
+            .as_ref()
+            .is_some_and(|job| job.tab_id == tab_id)
+        {
+            if let Some(queue) = self.external_change.as_mut() {
+                queue.retain(|id| *id != tab_id);
+                if queue.is_empty() {
+                    self.external_change = None;
+                }
+            }
+        }
+        task
     }
 
     /// 真正起强制加载：按页 id 现取下标与路径，复用唯一加载管线。

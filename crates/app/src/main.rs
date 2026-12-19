@@ -381,6 +381,12 @@ enum Message {
     CancelEncodingReopen,
     /// P67：把当前页行尾统一转换为目标风格（可撤销的文档编辑）
     ConvertEol(editpad_core::LineEnding),
+    /// 手动从磁盘重新加载当前命名页（不依赖外部改动提示条）。
+    ReloadFromDisk,
+    /// 脏页手动重新加载的确认：放弃未保存改动并从磁盘重读。
+    ConfirmReloadFromDisk,
+    /// 取消脏页手动重新加载确认。
+    CancelReloadFromDisk,
 
     FindToggled,
     /// 查找浮层拖动：光标移动（窗口坐标；`on_move` 层每帧上报）

@@ -175,6 +175,9 @@ pub(crate) struct Editpad {
     /// M1/E3：脏页按编码重开确认 = (目标页 id, 目标编码)。按页 id 记账，
     /// 切页/关页后不落到别的页；取消只撤此确认。
     pub(crate) reopen_encoding_confirm: Option<(u64, editpad_core::TextEncoding)>,
+    /// 手动「从磁盘重新加载」遇到脏页时的待确认页 id。确认前不读盘、
+    /// 不作废自动保存，取消后原状态全部保留。
+    pub(crate) reload_confirm: Option<u64>,
     /// 编码菜单开在哪一页上（页 **id**）。菜单项按「当下这一页」执行
     /// （`SaveWithEncoding` 写的是 `tab_mut()`），所以这份在场标记必须带上
     /// 所属页——否则换页/关页后留着它，点一下动的是另一页的文件：改编码保存
@@ -568,6 +571,7 @@ impl Default for Editpad {
             encoding_menu: false,
             encoding_menu_tab: None,
             reopen_encoding_confirm: None,
+            reload_confirm: None,
             eol_menu: false,
             eol_menu_tab: None,
             regex_enabled: false,

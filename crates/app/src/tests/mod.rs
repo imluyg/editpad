@@ -249,6 +249,8 @@ mod status_classification;
 mod status_clear_invariants;
 // 设置写盘恢复成功后不能常驻旧失败提示。
 mod settings_save_recovery;
+// 外部修改提示条收起后仍可手动从磁盘重新加载；脏页先确认，忙态/未命名不误伤。
+mod reload_from_disk;
 // M2/I3：渲染几何接入页面生效宽度。
 mod indent_i3;
 // 第 403 轮：转 Markdown 表格（选区作用域 / 已是表格的回声 / 只读闸）
