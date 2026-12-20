@@ -125,6 +125,8 @@ pub(crate) fn md_outline_title(title: &str, max_cols: usize) -> String {
 struct MdGeometryInner {
     offsets: Vec<f32>,
     fit: usize,
+    scroll_y: f32,
+    max_scroll: f32,
 }
 
 /// 预览顶层块布局后的 y 坐标（由 `MdBlockProbe` 每次布局写入）。
@@ -145,7 +147,18 @@ impl MdGeometry {
             .take(fit)
             .map(|child| child.bounds().y.max(0.0))
             .collect();
-        *self.0.borrow_mut() = MdGeometryInner { offsets, fit };
+        let mut inner = self.0.borrow_mut();
+        inner.offsets = offsets;
+        inner.fit = fit;
+    }
+    /// 记录预览当前滚动位置与最大可滚距离（由 scrollable 的 on_scroll 回传）。
+    pub(crate) fn set_scroll(&self, y: f32, max_scroll: f32) {
+        if !y.is_finite() || !max_scroll.is_finite() {
+            return;
+        }
+        let mut inner = self.0.borrow_mut();
+        inner.scroll_y = y.max(0.0);
+        inner.max_scroll = max_scroll.max(0.0);
     }
     pub(crate) fn fit(&self) -> usize {
         self.0.borrow().fit
@@ -153,6 +166,30 @@ impl MdGeometry {
     pub(crate) fn offset(&self, block: usize) -> Option<f32> {
         self.0.borrow().offsets.get(block).copied()
     }
+}
+
+/// 当前应高亮的大纲项下标：滚动位置所在的最后一个标题；滚到底时选最后一个，
+/// 让末尾因内容不足而无法顶到视口上沿的标题也能被标出。
+pub(crate) fn md_outline_active(
+    headings: &[editpad_core::md_outline::MdHeading],
+    geometry: &MdGeometry,
+) -> Option<usize> {
+    if headings.is_empty() {
+        return None;
+    }
+    let inner = geometry.0.borrow();
+    if inner.max_scroll > 0.5 && inner.scroll_y >= inner.max_scroll - 0.5 {
+        return Some(headings.len() - 1);
+    }
+    let mut active = 0usize;
+    for (i, h) in headings.iter().enumerate() {
+        match inner.offsets.get(h.block).copied() {
+            Some(y) if y <= inner.scroll_y + 1.0 => active = i,
+            Some(_) => break,
+            None => {}
+        }
+    }
+    Some(active)
 }
 
 /// 透传布局的探针：只记录 column 直接子块的 y，不改绘制/事件/缓存。
@@ -388,6 +425,13 @@ pub(crate) fn markdown_preview_element(
     scrollable(container(probed).width(Fill))
         .id(MD_PREVIEW_SCROLL_ID)
         .height(Fill)
+        .on_scroll(|viewport| {
+            let offset = viewport.absolute_offset();
+            Message::MdPreviewScrolled {
+                y: offset.y,
+                max_y: (viewport.content_bounds().height - viewport.bounds().height).max(0.0),
+            }
+        })
         .into()
 }
 

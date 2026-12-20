@@ -238,6 +238,10 @@ impl Editpad {
                 }
             }
             Message::MdJumpToHeading { block, slug } => self.md_jump_to_heading(block, &slug),
+            Message::MdPreviewScrolled { y, max_y } => {
+                self.md_preview_geometry.set_scroll(y, max_y);
+                Task::none()
+            }
             Message::MdHeadingPalette => {
                 if self.cur_handle.borrow().highlight_syntax_name().as_deref() != Some("Markdown") {
                     self.set_status(self.t(editpad_core::Key::StPreviewMarkdownOnly).to_owned());

@@ -89,8 +89,8 @@ impl StatusBarLayout {
 }
 
 pub(crate) use super::chrome_styles::{
-    chrome_button_style, chrome_menu_item_style, menubar_text_style, tab_close_style,
-    tab_label_style, tab_pill_style,
+    chrome_button_style, chrome_menu_item_active_style, chrome_menu_item_style, menubar_text_style,
+    tab_close_style, tab_label_style, tab_pill_style,
 };
 
 impl Editpad {
@@ -515,13 +515,20 @@ impl Editpad {
                 {
                     preview_core
                 } else {
+                    let active =
+                        crate::md_preview::md_outline_active(&headings, &self.md_preview_geometry);
                     let mut outline = column![].spacing(1).padding([8, 4]);
-                    for h in &headings {
+                    for (idx, h) in headings.iter().enumerate() {
                         let label = crate::md_preview::md_outline_title(&h.title, 20);
+                        let style = if active == Some(idx) {
+                            chrome_menu_item_active_style
+                        } else {
+                            chrome_menu_item_style
+                        };
                         let btn = button(text(label).size(13.0).font(content_font).width(Fill))
                             .width(Fill)
                             .padding([3, 4])
-                            .style(chrome_menu_item_style)
+                            .style(style)
                             .on_press(Message::MdJumpToHeading {
                                 block: h.block,
                                 slug: h.slug.clone(),

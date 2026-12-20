@@ -215,6 +215,35 @@ fn preview_outline_tracks_displayed_headings_and_layout_offsets() {
     let y0 = app.md_preview_geometry.offset(0).expect("首标题有 y");
     let y2 = app.md_preview_geometry.offset(2).expect("末标题有 y");
     assert!(y2 > y0, "后面的标题必须更靠下：{y0} → {y2}");
+    // 大纲高亮跟随滚动：顶部高亮首项，越过第二标题后高亮它，滚到底选最后一项。
+    app.md_preview_geometry.set_scroll(0.0, y2 + 200.0);
+    assert_eq!(
+        crate::md_preview::md_outline_active(&headings, &app.md_preview_geometry),
+        Some(0)
+    );
+    let _ = app.update(Message::MdPreviewScrolled {
+        y: y2 + 1.0,
+        max_y: y2 + 200.0,
+    });
+    assert_eq!(
+        crate::md_preview::md_outline_active(&headings, &app.md_preview_geometry),
+        Some(1),
+        "滚动越过第二个标题后必须换高亮"
+    );
+    let _ = app.update(Message::MdPreviewScrolled {
+        y: y2 + 200.0,
+        max_y: y2 + 200.0,
+    });
+    assert_eq!(
+        crate::md_preview::md_outline_active(&headings, &app.md_preview_geometry),
+        Some(1),
+        "滚到底时末尾标题因行程不足顶不上来，仍应高亮最后一项"
+    );
+    let _ = app.update(Message::MdPreviewScrolled { y: 0.0, max_y: 0.0 });
+    assert_eq!(
+        crate::md_preview::md_outline_active(&headings, &app.md_preview_geometry),
+        Some(0)
+    );
     // 跳转只影响预览滚动，不改正文/光标/撤销栈。
     let (before, cursor, depth, epoch) = {
         let ed = app.cur_handle.borrow();

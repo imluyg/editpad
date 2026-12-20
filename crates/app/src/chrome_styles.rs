@@ -165,3 +165,26 @@ pub(crate) fn chrome_menu_item_style(theme: &Theme, status: button::Status) -> b
         snap: true,
     }
 }
+
+/// 当前滚动所在章节目录项：保留菜单项交互态，换成选中底色与强调文字。
+pub(crate) fn chrome_menu_item_active_style(
+    theme: &Theme,
+    status: button::Status,
+) -> button::Style {
+    let sc = settings_colors(theme);
+    let base = chrome_menu_item_style(theme, status);
+    button::Style {
+        background: Some(Background::Color(sc.selected_bg)),
+        text_color: if matches!(status, button::Status::Disabled) {
+            sc.desc
+        } else {
+            sc.accent
+        },
+        border: Border {
+            color: sc.accent,
+            width: 1.0,
+            radius: Radius::from(5.0),
+        },
+        ..base
+    }
+}
