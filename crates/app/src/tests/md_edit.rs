@@ -272,3 +272,49 @@ fn incremental_fence_cache_stays_correct_after_edits_and_undo() {
     dispatch(&mut app, Message::Edit(EditOp::Undo));
     assert!(app.cur_handle.borrow().markdown_line_is_code(1));
 }
+
+#[test]
+fn code_block_command_wraps_unwraps_and_grows_fence_for_backticks() {
+    let mut app = md_app("甲\n乙\n");
+    {
+        let mut ed = app.cur_handle.borrow_mut();
+        ed.anchor = Some(crate::editor::CursorPos { line: 0, col: 0 });
+        ed.cursor = crate::editor::CursorPos { line: 1, col: 1 };
+    }
+    dispatch(
+        &mut app,
+        Message::Edit(EditOp::MarkdownBlock(MdBlockOp::CodeBlock)),
+    );
+    assert_eq!(app.cur_handle.borrow().doc.to_text(), "```\n甲\n乙\n```\n");
+    dispatch(
+        &mut app,
+        Message::Edit(EditOp::MarkdownBlock(MdBlockOp::CodeBlock)),
+    );
+    assert_eq!(app.cur_handle.borrow().doc.to_text(), "甲\n乙\n");
+    // 内容里有三连反引号时围栏必须更长，否则第一次出现就会被截断。
+    let mut app = md_app("a ``` b");
+    dispatch(
+        &mut app,
+        Message::Edit(EditOp::MarkdownBlock(MdBlockOp::CodeBlock)),
+    );
+    let text = app.cur_handle.borrow().doc.to_text();
+    assert!(text.starts_with("````\n"), "实得 {text:?}");
+    assert!(text.ends_with("\n````"), "实得 {text:?}");
+}
+
+#[test]
+fn code_block_unwrap_from_the_closer_line_keeps_cursor_in_range() {
+    let mut app = md_app("```\n甲\n```\n尾巴\n");
+    set_caret(&mut app, 2, 3); // 光标停在闭栏行尾
+    dispatch(
+        &mut app,
+        Message::Edit(EditOp::MarkdownBlock(MdBlockOp::CodeBlock)),
+    );
+    let ed = app.cur_handle.borrow();
+    assert_eq!(ed.doc.to_text(), "甲\n尾巴\n");
+    assert!(
+        ed.cursor.line < ed.doc.line_count(),
+        "光标行不得越界：{:?}",
+        ed.cursor
+    );
+}
