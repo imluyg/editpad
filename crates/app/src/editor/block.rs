@@ -2173,7 +2173,7 @@ impl EditorCore {
         let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
         let flags = editpad_core::md_edit::code_line_flags(&refs);
         if op == editpad_core::md_edit::MdBlockOp::CodeBlock {
-            return self.format_markdown_code_block(&owned, &flags, a, b);
+            return self.format_markdown_code_block(&owned, &flags, a, b, None);
         }
         let start = self.doc.line_to_char(a);
         let end = if b + 1 < count {
@@ -2207,12 +2207,28 @@ impl EditorCore {
     }
 
     /// 围栏代码块命令：完整围栏内去掉开/闭栏；否则把触及行包进足够长的反引号围栏。
+    /// 用指定语言包成围栏代码块，或改写已有围栏的语言信息串（空串＝纯文本）。
+    pub fn format_markdown_code_block_lang(&mut self, lang: &str) -> bool {
+        let count = self.doc.line_count();
+        let (a, b) = self.touched_lines();
+        if a >= count || b >= count {
+            return false;
+        }
+        let owned: Vec<String> = (0..count).map(|i| self.doc.line_str(i)).collect();
+        let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
+        let flags = editpad_core::md_edit::code_line_flags(&refs);
+        self.format_markdown_code_block(&owned, &flags, a, b, Some(lang.trim()))
+    }
+
+    /// 围栏代码块命令：完整围栏内去掉开/闭栏；否则把触及行包进足够长的反引号围栏。
+    /// `lang = Some(..)` 时不拆围栏：已有围栏只改开栏的信息串，无围栏则用该语言包起来。
     fn format_markdown_code_block(
         &mut self,
         owned: &[String],
         flags: &[bool],
         a: usize,
         b: usize,
+        lang: Option<&str>,
     ) -> bool {
         let count = self.doc.line_count();
         let hit = (a..=b).find(|&i| flags.get(i).copied().unwrap_or(false));
@@ -2228,6 +2244,36 @@ impl EditorCore {
             let opener = owned[open].trim_start();
             let marker = opener.chars().next().unwrap_or('`');
             let open_len = opener.chars().take_while(|c| *c == marker).count();
+            if let Some(lang) = lang {
+                if open_len < 3 {
+                    return false;
+                }
+                let old = &owned[open];
+                let eol_len = if old.ends_with("\r\n") {
+                    2
+                } else if old.ends_with('\n') || old.ends_with('\r') {
+                    1
+                } else {
+                    0
+                };
+                let body = &old[..old.len() - eol_len];
+                let run = marker.to_string().repeat(open_len);
+                let Some(pos) = body.find(&run) else {
+                    return false;
+                };
+                let keep_end = pos + run.len();
+                if body[keep_end..].trim() == lang {
+                    return false;
+                }
+                let mut new_line = String::with_capacity(body.len() + lang.len());
+                new_line.push_str(&body[..keep_end]);
+                new_line.push_str(lang);
+                new_line.push_str(&old[old.len() - eol_len..]);
+                let start = self.doc.line_to_char(open);
+                let stop = self.doc.line_to_char(open + 1);
+                self.replace_region(start, stop, &new_line);
+                return true;
+            }
             let closer = owned[end].trim();
             let close_len = closer.chars().take_while(|c| *c == marker).count();
             if open_len < 3
@@ -2268,7 +2314,8 @@ impl EditorCore {
             .chars()
             .next_back()
             .is_some_and(editpad_core::is_line_break);
-        let mut out = format!("{fence}{eol}{src}");
+        let info = lang.unwrap_or("");
+        let mut out = format!("{fence}{info}{eol}{src}");
         if !ends_eol {
             out.push_str(eol);
         }
@@ -2279,6 +2326,7 @@ impl EditorCore {
         self.replace_region(start, end, &out);
         true
     }
+
     /// 预览任务框点击：按原始行号与期望状态校验后只改勾选框那一个字符。
     pub fn markdown_toggle_task_at(&mut self, line: usize, expected: bool) -> bool {
         if line >= self.doc.line_count() || self.markdown_line_is_code(line) {

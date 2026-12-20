@@ -634,6 +634,8 @@ enum Message {
     },
     /// 命令面板/自赋键入口：打开当前 Markdown 的标题跳转列表。
     MdHeadingPalette,
+    /// 命令面板/自赋键入口：打开围栏代码块的语言选择。
+    MdCodeLangPalette,
     /// 预览滚动位置变化：供大纲高亮当前章节（y/max_y 来自 scrollable）。
     MdPreviewScrolled {
         y: f32,

@@ -711,6 +711,7 @@ impl Editpad {
                     encoding_index: None,
                     clears_syntax: false,
                     heading: None,
+                    code_language: None,
                     title: c.title.to_owned(),
                     detail: self.palette_combo_detail(c.id),
                 })
@@ -727,6 +728,7 @@ impl Editpad {
                     encoding_index: None,
                     clears_syntax: false,
                     heading: None,
+                    code_language: None,
                     title: t.display_name_in(self.lang()),
                     detail: t
                         .path
@@ -749,6 +751,7 @@ impl Editpad {
                     encoding_index: None,
                     clears_syntax: false,
                     heading: None,
+                    code_language: None,
                     title: self.clip_preview(t),
                     detail: self.clip_meta(t),
                 })
@@ -765,6 +768,7 @@ impl Editpad {
                     encoding_index: None,
                     clears_syntax: true,
                     heading: None,
+                    code_language: None,
                     detail: self.syntax_override_key_note(),
                     title: self.t(editpad_core::Key::PaletteAutoSyntax).to_owned(),
                 }];
@@ -780,6 +784,7 @@ impl Editpad {
                             encoding_index: None,
                             clears_syntax: false,
                             heading: None,
+                            code_language: None,
                             detail: self.current_syntax_note(&name),
                             title: name,
                         }),
@@ -801,6 +806,7 @@ impl Editpad {
                         encoding_index: Some(i),
                         clears_syntax: false,
                         heading: None,
+                        code_language: None,
                         title: enc.label().to_owned(),
                         detail: if enc == current {
                             self.t(editpad_core::Key::PaletteCurrentSyntax).to_owned()
@@ -830,11 +836,42 @@ impl Editpad {
                             encoding_index: None,
                             clears_syntax: false,
                             heading: Some((h.block, h.slug)),
+                            code_language: None,
                             title: format!("{indent}{shown}"),
                             detail: "#".repeat(h.level),
                         }
                     })
                     .collect()
+            }
+            // 围栏语言模式：纯文本 + 常用语言别名，选中后写进开栏的信息串。
+            crate::state::PaletteMode::CodeLang => {
+                let mut entries = vec![PaletteEntry {
+                    command_id: None,
+                    tab_index: None,
+                    clip_index: None,
+                    syntax_index: None,
+                    encoding_index: None,
+                    clears_syntax: false,
+                    heading: None,
+                    code_language: Some(String::new()),
+                    title: self.t(editpad_core::Key::MdCodePlainText).to_owned(),
+                    detail: "text".to_owned(),
+                }];
+                entries.extend(crate::md_preview::MD_CODE_LANGUAGES.iter().map(
+                    |(token, label)| PaletteEntry {
+                        command_id: None,
+                        tab_index: None,
+                        clip_index: None,
+                        syntax_index: None,
+                        encoding_index: None,
+                        clears_syntax: false,
+                        heading: None,
+                        code_language: Some((*token).to_owned()),
+                        title: (*label).to_owned(),
+                        detail: (*token).to_owned(),
+                    },
+                ));
+                entries
             }
         }
     }
@@ -992,6 +1029,10 @@ impl Editpad {
             Some(Message::SyntaxAutoDetect)
         } else if let Some((block, slug)) = entry.heading.clone() {
             Some(Message::MdJumpToHeading { block, slug })
+        } else if let Some(lang) = entry.code_language.clone() {
+            Some(Message::Edit(crate::editor::EditOp::MarkdownCodeBlockLang(
+                lang,
+            )))
         } else {
             match (
                 entry.command_id,

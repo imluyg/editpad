@@ -80,6 +80,37 @@ fn mix(a: Color, b: Color, t: f32) -> Color {
 pub(crate) const MD_PREVIEW_SCROLL_ID: &str = "md-preview-scroll";
 /// 窗口窄于此宽度时让出大纲列，优先保证正文/预览的可读宽度。
 pub(crate) const MD_OUTLINE_MIN_WIDTH: f32 = 960.0;
+
+/// 围栏语言选择面板：`(写进围栏的 token, 面板显示名)`。所有 token 必须能被
+/// `editpad_core::resolve_fence_language` 认出（回归逐项验证）。
+pub(crate) const MD_CODE_LANGUAGES: &[(&str, &str)] = &[
+    ("rust", "Rust"),
+    ("python", "Python"),
+    ("javascript", "JavaScript"),
+    ("json", "JSON"),
+    ("yaml", "YAML"),
+    ("toml", "TOML"),
+    ("xml", "XML"),
+    ("html", "HTML"),
+    ("css", "CSS"),
+    ("bash", "Bash"),
+    ("shell", "Shell"),
+    ("powershell", "PowerShell"),
+    ("sql", "SQL"),
+    ("c", "C"),
+    ("cpp", "C++"),
+    ("java", "Java"),
+    ("go", "Go"),
+    ("ruby", "Ruby"),
+    ("php", "PHP"),
+    ("lua", "Lua"),
+    ("dockerfile", "Dockerfile"),
+    ("makefile", "Makefile"),
+    ("markdown", "Markdown"),
+    ("diff", "Diff"),
+    ("ini", "INI"),
+    ("log", "Log"),
+];
 pub(crate) const MD_OUTLINE_WIDTH: f32 = 160.0;
 
 /// 当前预算内实际会排进预览的块数（大纲与锚点都只看这一段）。

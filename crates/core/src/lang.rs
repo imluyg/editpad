@@ -506,6 +506,8 @@ key_table! {
     { StMdFormatNoop => "当前选区没有可改写的 Markdown 结构", "Nothing in the selection can be rewritten as Markdown" },
     { StMdTaskStale => "预览已过期，该任务项已变化，未改动正文", "The preview is out of date; the task item changed, so nothing was edited" },
     { StMdNoHeadings => "当前 Markdown 没有可跳转的标题", "No headings to jump to in this Markdown document" },
+    { StMdCodeLangSame => "代码块已经使用该语言，未改动正文", "The code block already uses that language; nothing changed" },
+    { MdCodePlainText => "纯文本（不标语言）", "Plain text (no language)" },
     { StMdCodeCopied => "已复制代码块", "Code block copied" },
     { StNoLineCommentForSyntax => "这门语法没有行注释前缀（Markdown 用 `<!-- -->` 成对注释，Ctrl+Q 不适用）", "This syntax has no line-comment prefix (Markdown pairs `<!-- -->`, so Ctrl+Q does not apply)" },
     { StNoBlockCommentForSyntax => "这门语法没有可用的块注释成对标记（Python／YAML／bash／Makefile／JSON 等；成对标记要独占整行的也不算，如 MATLAB）", "This syntax has no usable block-comment pair (Python, YAML, bash, Makefile, JSON, ...; pairs that must sit on their own line, like MATLAB's, also do not count)" },
@@ -875,6 +877,7 @@ key_table! {
     { HkMdToggleTask => "Markdown：切换任务框勾选", "Markdown: toggle task checkboxes" },
     { HkMdCodeBlock => "Markdown：包成代码块／去掉围栏", "Markdown: wrap in a fenced code block / unwrap" },
     { HkMdJumpHeading => "Markdown：跳转到标题…", "Markdown: jump to heading…" },
+    { HkMdCodeBlockLang => "Markdown：选择语言包成代码块／改围栏语言…", "Markdown: choose a language for the fenced code block…" },
 }
 
 // ---------- 带参数的文案组装 ----------

@@ -384,11 +384,95 @@ fn heading_palette_opens_preview_from_command_and_lists_real_top_level_headings(
     let before = app.cur_handle.borrow().doc.to_text();
     let _ = app.palette_execute();
     assert!(!app.palette_visible, "选定标题后标题面板应收起");
+    assert_eq!(app.cur_handle.borrow().doc.to_text(), before);
+}
+
+#[test]
+fn code_language_palette_wraps_selection_and_every_listed_token_resolves() {
+    let invalid: Vec<(&str, &str)> = crate::md_preview::MD_CODE_LANGUAGES
+        .iter()
+        .copied()
+        .filter(|(token, _)| editpad_core::resolve_fence_language(token).is_none())
+        .collect();
+    assert!(
+        invalid.is_empty(),
+        "这些语言面板条目的 token 认不出来：{invalid:?}"
+    );
+    let mut app = md_app("甲\n乙\n");
+    {
+        let mut ed = app.cur_handle.borrow_mut();
+        ed.anchor = Some(crate::editor::CursorPos { line: 0, col: 0 });
+        ed.cursor = crate::editor::CursorPos { line: 1, col: 1 };
+    }
+    let action =
+        crate::hotkeys::dispatch_action("md_code_block_lang", crate::keyboard::Modifiers::empty());
+    assert!(matches!(action, Some(Message::MdCodeLangPalette)));
+    let _ = app.update(Message::MdCodeLangPalette);
+    assert_eq!(app.palette_mode, crate::state::PaletteMode::CodeLang);
+    let entries = app.palette_all_entries();
+    assert_eq!(
+        entries[0].title,
+        app.t(editpad_core::Key::MdCodePlainText),
+        "首项必须是纯文本退路"
+    );
+    assert_eq!(entries[0].code_language.as_deref(), Some(""));
+    app.palette_input = "rust".to_owned();
+    let filtered = app.palette_filtered();
+    assert_eq!(filtered[0].code_language.as_deref(), Some("rust"));
+    let _ = app.palette_execute();
+    assert!(!app.palette_visible);
     assert_eq!(
         app.cur_handle.borrow().doc.to_text(),
-        before,
-        "跳转不得改正文"
+        "```rust\n甲\n乙\n```\n"
     );
+}
+
+#[test]
+fn code_language_command_rewrites_existing_fence_and_reports_noop() {
+    let mut app = md_app("```py\n甲\n```\n");
+    set_caret(&mut app, 1, 0);
+    dispatch(
+        &mut app,
+        Message::Edit(EditOp::MarkdownCodeBlockLang("toml".to_owned())),
+    );
+    assert_eq!(app.cur_handle.borrow().doc.to_text(), "```toml\n甲\n```\n");
+    let depth = app.cur_handle.borrow().undo_stack.len();
+    dispatch(
+        &mut app,
+        Message::Edit(EditOp::MarkdownCodeBlockLang("toml".to_owned())),
+    );
+    assert_eq!(
+        app.cur_handle.borrow().undo_stack.len(),
+        depth,
+        "同语言重复执行不产快照"
+    );
+    assert!(
+        app.status.contains("已经使用该语言"),
+        "实得 {:?}",
+        app.status
+    );
+    // 纯文本选项只去掉语言标记，不拆围栏；未闭合围栏也只改开栏，不猜内容边界。
+    dispatch(
+        &mut app,
+        Message::Edit(EditOp::MarkdownCodeBlockLang(String::new())),
+    );
+    assert_eq!(app.cur_handle.borrow().doc.to_text(), "```\n甲\n```\n");
+    let mut open = md_app("```\n甲\n");
+    set_caret(&mut open, 1, 0);
+    dispatch(
+        &mut open,
+        Message::Edit(EditOp::MarkdownCodeBlockLang("rust".to_owned())),
+    );
+    assert_eq!(open.cur_handle.borrow().doc.to_text(), "```rust\n甲\n");
+
+    let mut plain = Editpad::default();
+    let before = plain.cur_handle.borrow().doc.to_text();
+    dispatch(
+        &mut plain,
+        Message::Edit(EditOp::MarkdownCodeBlockLang("rust".to_owned())),
+    );
+    assert_eq!(plain.cur_handle.borrow().doc.to_text(), before);
+    assert!(plain.status.contains("Markdown"), "实得 {:?}", plain.status);
 }
 
 #[test]

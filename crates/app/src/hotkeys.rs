@@ -806,6 +806,11 @@ pub(crate) const HOTKEY_ACTIONS: &[HotkeyAction] = &[
         default_combos: &[],
         desc: HkMdJumpHeading,
     },
+    HotkeyAction {
+        id: "md_code_block_lang",
+        default_combos: &[],
+        desc: HkMdCodeBlockLang,
+    },
 ];
 
 // P323 删掉了这里的 `default_combo_of(id)`（"动作 id → 首个默认组合"）：
@@ -1167,6 +1172,7 @@ pub(crate) fn dispatch_action(id: &str, mods: keyboard::Modifiers) -> Option<Mes
             editpad_core::md_edit::MdBlockOp::CodeBlock,
         )),
         "md_jump_heading" => Some(Message::MdHeadingPalette),
+        "md_code_block_lang" => Some(Message::MdCodeLangPalette),
         _ => None,
     }
 }

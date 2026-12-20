@@ -321,6 +321,9 @@ pub enum EditOp {
     MarkdownWrap(editpad_core::markdown::MdInlineMarker),
     /// 块级 Markdown 格式命令（标题/列表/引用/任务框）。
     MarkdownBlock(editpad_core::md_edit::MdBlockOp),
+    /// 用指定语言包成围栏代码块，或改写已有围栏的语言信息串。
+    /// 载荷为空串 = 纯文本（不带语言标记）。
+    MarkdownCodeBlockLang(String),
     /// 预览任务框点击：只在该行仍是期望状态时切换那一个字符。
     MarkdownTaskAt {
         line: usize,

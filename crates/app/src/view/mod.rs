@@ -1461,6 +1461,8 @@ pub(crate) struct PaletteEntry {
     pub(crate) clears_syntax: bool,
     /// 标题模式：目标标题的 `(顶层块下标, slug)`；执行前仍由滚动处理校验是否过期。
     pub(crate) heading: Option<(usize, String)>,
+    /// 围栏语言模式：要写进开栏信息串的 token；空串表示纯文本（不标语言）。
+    pub(crate) code_language: Option<String>,
     pub(crate) title: String,
     pub(crate) detail: String,
 }

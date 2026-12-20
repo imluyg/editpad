@@ -758,6 +758,9 @@ pub(crate) enum PaletteMode {
     /// 当前 Markdown 的标题列表（数据源 = 预览块表的顶层标题索引，
     /// 条目执行 = [`crate::Message::MdJumpToHeading`]）。窄窗口/键盘也能跳标题。
     Headings,
+    /// 围栏代码块的语言选择（纯文本 + 常用语言别名）。
+    /// 条目执行 = [`crate::Message::Edit`] 的代码块语言命令。
+    CodeLang,
 }
 
 /// P209：查找浮层的拖动态（[`Editpad::find_drag`]）。

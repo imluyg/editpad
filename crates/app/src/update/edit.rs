@@ -238,6 +238,13 @@ impl Editpad {
                 }
             }
             Message::MdJumpToHeading { block, slug } => self.md_jump_to_heading(block, &slug),
+            Message::MdCodeLangPalette => {
+                if self.cur_handle.borrow().highlight_syntax_name().as_deref() != Some("Markdown") {
+                    self.set_status(self.t(editpad_core::Key::StMdMarkupMarkdownOnly).to_owned());
+                    return Task::none();
+                }
+                self.update(Message::PaletteToggled(crate::state::PaletteMode::CodeLang))
+            }
             Message::MdPreviewScrolled { y, max_y } => {
                 self.md_preview_geometry.set_scroll(y, max_y);
                 Task::none()
@@ -1375,6 +1382,17 @@ impl Editpad {
                 changed
             }
             E::MarkdownBlock(_) => {
+                hint = Some(self.t(editpad_core::Key::StMdMarkupMarkdownOnly).to_owned());
+                false
+            }
+            E::MarkdownCodeBlockLang(lang) if md_page => {
+                let changed = editor.format_markdown_code_block_lang(&lang);
+                if !changed {
+                    hint = Some(self.t(editpad_core::Key::StMdCodeLangSame).to_owned());
+                }
+                changed
+            }
+            E::MarkdownCodeBlockLang(_) => {
                 hint = Some(self.t(editpad_core::Key::StMdMarkupMarkdownOnly).to_owned());
                 false
             }
