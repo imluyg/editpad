@@ -318,3 +318,64 @@ fn code_block_unwrap_from_the_closer_line_keeps_cursor_in_range() {
         ed.cursor
     );
 }
+
+#[test]
+fn heading_palette_opens_preview_from_command_and_lists_real_top_level_headings() {
+    let mut app = md_app("# 一\n\n正文\n\n## 二\n\n```\n# 不是标题\n```\n\n### 三\n");
+    assert!(!app.preview_visible);
+    let action =
+        crate::hotkeys::dispatch_action("md_jump_heading", crate::keyboard::Modifiers::empty());
+    assert!(matches!(action, Some(Message::MdHeadingPalette)));
+    let _ = app.update(Message::MdHeadingPalette);
+    assert!(app.preview_visible, "从键盘命令进入时应自动打开预览");
+    assert!(app.palette_visible);
+    assert_eq!(app.palette_mode, crate::state::PaletteMode::Headings);
+    let _ = app.view();
+    let entries = app.palette_all_entries();
+    let titles: Vec<String> = entries
+        .iter()
+        .map(|e| e.title.trim_matches('　').to_owned())
+        .collect();
+    assert_eq!(titles, vec!["一", "二", "三"], "围栏里的 # 不得当成标题");
+    let details: Vec<&str> = entries.iter().map(|e| e.detail.as_str()).collect();
+    assert_eq!(details, vec!["#", "##", "###"]);
+    let targets: Vec<(usize, &str)> = entries
+        .iter()
+        .map(|e| {
+            let (block, slug) = e.heading.as_ref().expect("标题条目必须带目标");
+            (*block, slug.as_str())
+        })
+        .collect();
+    assert_eq!(targets, vec![(0, "一"), (2, "二"), (4, "三")]);
+    app.palette_input = "三".to_owned();
+    let filtered = app.palette_filtered();
+    assert_eq!(filtered.len(), 1);
+    assert_eq!(filtered[0].title.trim_matches('　'), "三");
+    let _ = ViewTree::layout_default(&app);
+    let before = app.cur_handle.borrow().doc.to_text();
+    let _ = app.palette_execute();
+    assert!(!app.palette_visible, "选定标题后标题面板应收起");
+    assert_eq!(
+        app.cur_handle.borrow().doc.to_text(),
+        before,
+        "跳转不得改正文"
+    );
+}
+
+#[test]
+fn heading_palette_is_markdown_only_and_reports_empty_documents() {
+    let mut plain = Editpad::default();
+    let _ = plain.update(Message::MdHeadingPalette);
+    assert!(!plain.palette_visible);
+    assert!(!plain.preview_visible);
+    assert!(plain.status.contains("Markdown"), "实得 {:?}", plain.status);
+
+    let mut app = md_app("只有正文\n");
+    let _ = app.update(Message::MdHeadingPalette);
+    let _ = app.view();
+    assert!(app.palette_all_entries().is_empty());
+    assert_eq!(
+        app.palette_empty_label(),
+        app.t(editpad_core::Key::StMdNoHeadings)
+    );
+}

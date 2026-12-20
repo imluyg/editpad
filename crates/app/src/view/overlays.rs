@@ -710,6 +710,7 @@ impl Editpad {
                     syntax_index: None,
                     encoding_index: None,
                     clears_syntax: false,
+                    heading: None,
                     title: c.title.to_owned(),
                     detail: self.palette_combo_detail(c.id),
                 })
@@ -725,6 +726,7 @@ impl Editpad {
                     syntax_index: None,
                     encoding_index: None,
                     clears_syntax: false,
+                    heading: None,
                     title: t.display_name_in(self.lang()),
                     detail: t
                         .path
@@ -746,6 +748,7 @@ impl Editpad {
                     syntax_index: None,
                     encoding_index: None,
                     clears_syntax: false,
+                    heading: None,
                     title: self.clip_preview(t),
                     detail: self.clip_meta(t),
                 })
@@ -761,6 +764,7 @@ impl Editpad {
                     syntax_index: None,
                     encoding_index: None,
                     clears_syntax: true,
+                    heading: None,
                     detail: self.syntax_override_key_note(),
                     title: self.t(editpad_core::Key::PaletteAutoSyntax).to_owned(),
                 }];
@@ -775,6 +779,7 @@ impl Editpad {
                             syntax_index: Some(i),
                             encoding_index: None,
                             clears_syntax: false,
+                            heading: None,
                             detail: self.current_syntax_note(&name),
                             title: name,
                         }),
@@ -795,6 +800,7 @@ impl Editpad {
                         syntax_index: None,
                         encoding_index: Some(i),
                         clears_syntax: false,
+                        heading: None,
                         title: enc.label().to_owned(),
                         detail: if enc == current {
                             self.t(editpad_core::Key::PaletteCurrentSyntax).to_owned()
@@ -804,7 +810,42 @@ impl Editpad {
                     })
                     .collect()
             }
+            // 标题模式：数据源是当前预览块表的顶层标题索引；不跨页/不读旧标题。
+            crate::state::PaletteMode::Headings => {
+                let headings = self.palette_md_headings();
+                headings
+                    .into_iter()
+                    .map(|h| {
+                        let indent = "　".repeat(h.level.saturating_sub(1).min(5));
+                        let shown = if h.title.is_empty() {
+                            h.slug.clone()
+                        } else {
+                            h.title.clone()
+                        };
+                        PaletteEntry {
+                            command_id: None,
+                            tab_index: None,
+                            clip_index: None,
+                            syntax_index: None,
+                            encoding_index: None,
+                            clears_syntax: false,
+                            heading: Some((h.block, h.slug)),
+                            title: format!("{indent}{shown}"),
+                            detail: "#".repeat(h.level),
+                        }
+                    })
+                    .collect()
+            }
         }
+    }
+
+    /// 当前预览块表的标题列表；没有预览缓存时为空（打开面板前会先开预览）。
+    fn palette_md_headings(&self) -> Vec<editpad_core::md_outline::MdHeading> {
+        self.md_preview_cache
+            .borrow()
+            .first()
+            .map(|(_, blocks)| crate::md_preview::md_preview_headings(blocks))
+            .unwrap_or_default()
     }
 
     /// 表头那条「自动判定」的 detail：说清它取消的是**哪一类**文件的指定
@@ -876,10 +917,10 @@ impl Editpad {
     /// 抽成方法而非写在绘制里，是因为视图树夹具读不到文本、只读得到几何，
     /// 这句"哪个模式说哪句话"的裁决得有地方能被用例钉住。
     pub(crate) fn palette_empty_label(&self) -> &'static str {
-        if self.palette_mode == crate::state::PaletteMode::Clipboard {
-            self.t(editpad_core::Key::ClipHistoryEmpty)
-        } else {
-            self.t(editpad_core::Key::PaletteNoMatch)
+        match self.palette_mode {
+            crate::state::PaletteMode::Clipboard => self.t(editpad_core::Key::ClipHistoryEmpty),
+            crate::state::PaletteMode::Headings => self.t(editpad_core::Key::StMdNoHeadings),
+            _ => self.t(editpad_core::Key::PaletteNoMatch),
         }
     }
     /// P319：一条历史的规模摘要「N 行 · M 字节」。字节按**实际 UTF-8 长度**
@@ -949,6 +990,8 @@ impl Editpad {
         let entry = &entries[idx];
         let msg = if entry.clears_syntax {
             Some(Message::SyntaxAutoDetect)
+        } else if let Some((block, slug)) = entry.heading.clone() {
+            Some(Message::MdJumpToHeading { block, slug })
         } else {
             match (
                 entry.command_id,

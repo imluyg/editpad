@@ -780,6 +780,7 @@ impl Editpad {
             | Message::PreviewToggled
             | Message::MdCopyCode(..)
             | Message::MdJumpToHeading { .. }
+            | Message::MdHeadingPalette
             | Message::StatsToggled
             | Message::CursorMoved(..)
             | Message::EditorBodyPressed

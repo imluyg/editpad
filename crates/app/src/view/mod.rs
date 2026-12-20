@@ -1452,6 +1452,8 @@ pub(crate) struct PaletteEntry {
     /// 档3b：语法模式表头那一条「自动判定」——它不带任何下标，
     /// 也不借 `command_id`（那条路会被 P321 的「面板内赋键」当成注册表动作）。
     pub(crate) clears_syntax: bool,
+    /// 标题模式：目标标题的 `(顶层块下标, slug)`；执行前仍由滚动处理校验是否过期。
+    pub(crate) heading: Option<(usize, String)>,
     pub(crate) title: String,
     pub(crate) detail: String,
 }

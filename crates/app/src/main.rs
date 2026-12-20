@@ -632,6 +632,8 @@ enum Message {
         block: usize,
         slug: String,
     },
+    /// 命令面板/自赋键入口：打开当前 Markdown 的标题跳转列表。
+    MdHeadingPalette,
     /// 光标闪烁心跳（打磨项）：翻转闪烁相位并触发重绘
     CaretTick,
     /// 周期快照心跳节拍（P31）：巡检置脏页，把内容有变化的页增量写进

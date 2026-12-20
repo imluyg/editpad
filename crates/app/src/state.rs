@@ -755,6 +755,9 @@ pub(crate) enum PaletteMode {
     /// M1/E3：按编码重新打开（数据源 = [`editpad_core::TextEncoding::ALL`]，
     /// 条目执行 = [`crate::Message::ReopenEncodingWith`]）。
     ReopenEncoding,
+    /// 当前 Markdown 的标题列表（数据源 = 预览块表的顶层标题索引，
+    /// 条目执行 = [`crate::Message::MdJumpToHeading`]）。窄窗口/键盘也能跳标题。
+    Headings,
 }
 
 /// P209：查找浮层的拖动态（[`Editpad::find_drag`]）。

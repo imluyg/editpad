@@ -238,6 +238,19 @@ impl Editpad {
                 }
             }
             Message::MdJumpToHeading { block, slug } => self.md_jump_to_heading(block, &slug),
+            Message::MdHeadingPalette => {
+                if self.cur_handle.borrow().highlight_syntax_name().as_deref() != Some("Markdown") {
+                    self.set_status(self.t(editpad_core::Key::StPreviewMarkdownOnly).to_owned());
+                    return Task::none();
+                }
+                // 键盘/窄窗口不必先打开预览：跳转列表自己打开预览，宽窗口随即有大纲，
+                // 窄窗口只出现标题选择面板；条目仍由预览块表与布局几何裁决。
+                if !self.preview_visible {
+                    self.preview_visible = true;
+                    self.md_preview_swap_at.set(None);
+                }
+                self.update(Message::PaletteToggled(crate::state::PaletteMode::Headings))
+            }
             Message::MdCopyCode(code) => {
                 // 复制的是预览当前显示的那一版代码正文；只写剪贴板，不改文档、不产快照。
                 self.set_status(self.t(editpad_core::Key::StMdCodeCopied).to_owned());
