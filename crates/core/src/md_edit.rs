@@ -519,6 +519,20 @@ mod tests {
     }
 
     #[test]
+    fn nested_quotes_unquote_one_level_and_lists_keep_the_quote_prefix() {
+        let src = "> > 甲\n> > 乙\n";
+        let once = format_lines(src, MdBlockOp::Quote, &[false, false]).unwrap();
+        assert_eq!(once, "> 甲\n> 乙\n");
+        let twice = format_lines(&once, MdBlockOp::Quote, &[false, false]).unwrap();
+        assert_eq!(twice, "甲\n乙\n");
+        let listed = "> - 甲\n> - 乙\n";
+        let numbered = format_lines(listed, MdBlockOp::OrderedList, &[false, false]).unwrap();
+        assert_eq!(numbered, "> 1. 甲\n> 2. 乙\n");
+        let bullets = format_lines(&numbered, MdBlockOp::BulletList, &[false, false]).unwrap();
+        assert_eq!(bullets, "> - 甲\n> - 乙\n");
+    }
+
+    #[test]
     fn fence_helpers() {
         assert_eq!(fence_for("普通"), "```");
         assert_eq!(fence_for("a ```` b"), "`````");
