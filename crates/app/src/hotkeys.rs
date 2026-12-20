@@ -741,6 +741,66 @@ pub(crate) const HOTKEY_ACTIONS: &[HotkeyAction] = &[
         default_combos: &["Ctrl+K"],
         desc: HkMdLink,
     },
+    HotkeyAction {
+        id: "md_h1",
+        default_combos: &[],
+        desc: HkMdH1,
+    },
+    HotkeyAction {
+        id: "md_h2",
+        default_combos: &[],
+        desc: HkMdH2,
+    },
+    HotkeyAction {
+        id: "md_h3",
+        default_combos: &[],
+        desc: HkMdH3,
+    },
+    HotkeyAction {
+        id: "md_h4",
+        default_combos: &[],
+        desc: HkMdH4,
+    },
+    HotkeyAction {
+        id: "md_h5",
+        default_combos: &[],
+        desc: HkMdH5,
+    },
+    HotkeyAction {
+        id: "md_h6",
+        default_combos: &[],
+        desc: HkMdH6,
+    },
+    HotkeyAction {
+        id: "md_list_bullet",
+        default_combos: &[],
+        desc: HkMdListBullet,
+    },
+    HotkeyAction {
+        id: "md_list_ordered",
+        default_combos: &[],
+        desc: HkMdListOrdered,
+    },
+    HotkeyAction {
+        id: "md_list_task",
+        default_combos: &[],
+        desc: HkMdListTask,
+    },
+    HotkeyAction {
+        id: "md_quote",
+        default_combos: &[],
+        desc: HkMdQuote,
+    },
+    HotkeyAction {
+        id: "md_toggle_task",
+        default_combos: &[],
+        desc: HkMdToggleTask,
+    },
+    HotkeyAction {
+        id: "md_code_block",
+        default_combos: &[],
+        desc: HkMdCodeBlock,
+    },
 ];
 
 // P323 删掉了这里的 `default_combo_of(id)`（"动作 id → 首个默认组合"）：
@@ -1064,6 +1124,42 @@ pub(crate) fn dispatch_action(id: &str, mods: keyboard::Modifiers) -> Option<Mes
         )),
         "md_link" => edit(EditOp::MarkdownWrap(
             editpad_core::markdown::MdInlineMarker::Link,
+        )),
+        "md_h1" => edit(EditOp::MarkdownBlock(
+            editpad_core::md_edit::MdBlockOp::Heading(1),
+        )),
+        "md_h2" => edit(EditOp::MarkdownBlock(
+            editpad_core::md_edit::MdBlockOp::Heading(2),
+        )),
+        "md_h3" => edit(EditOp::MarkdownBlock(
+            editpad_core::md_edit::MdBlockOp::Heading(3),
+        )),
+        "md_h4" => edit(EditOp::MarkdownBlock(
+            editpad_core::md_edit::MdBlockOp::Heading(4),
+        )),
+        "md_h5" => edit(EditOp::MarkdownBlock(
+            editpad_core::md_edit::MdBlockOp::Heading(5),
+        )),
+        "md_h6" => edit(EditOp::MarkdownBlock(
+            editpad_core::md_edit::MdBlockOp::Heading(6),
+        )),
+        "md_list_bullet" => edit(EditOp::MarkdownBlock(
+            editpad_core::md_edit::MdBlockOp::BulletList,
+        )),
+        "md_list_ordered" => edit(EditOp::MarkdownBlock(
+            editpad_core::md_edit::MdBlockOp::OrderedList,
+        )),
+        "md_list_task" => edit(EditOp::MarkdownBlock(
+            editpad_core::md_edit::MdBlockOp::TaskList,
+        )),
+        "md_quote" => edit(EditOp::MarkdownBlock(
+            editpad_core::md_edit::MdBlockOp::Quote,
+        )),
+        "md_toggle_task" => edit(EditOp::MarkdownBlock(
+            editpad_core::md_edit::MdBlockOp::ToggleTask,
+        )),
+        "md_code_block" => edit(EditOp::MarkdownBlock(
+            editpad_core::md_edit::MdBlockOp::CodeBlock,
         )),
         _ => None,
     }

@@ -512,6 +512,8 @@ pub(crate) struct Editpad {
     pub(crate) md_block_cache: crate::md_preview::MdBlockCacheSlot,
     /// 上一次**换预览版**的时刻（节流判据，见 `md_preview::md_preview_can_swap`）。
     pub(crate) md_preview_swap_at: std::cell::Cell<Option<std::time::Instant>>,
+    /// 预览顶层块布局后的 y 坐标（大纲/页内锚点滚动定位用）。
+    pub(crate) md_preview_geometry: crate::md_preview::MdGeometry,
 }
 
 /// O-6：Markdown 预览的**解析结果**缓存 `签名 → 块表`。
@@ -675,6 +677,7 @@ impl Default for Editpad {
             md_preview_tree: crate::md_preview::MdTreeSlot::default(),
             md_block_cache: crate::md_preview::MdBlockCacheSlot::default(),
             md_preview_swap_at: std::cell::Cell::new(None),
+            md_preview_geometry: crate::md_preview::MdGeometry::default(),
             // P25：初始页即「未命名1」，下一个新页为「未命名2」
             untitled_next: 2,
             // P30：启动会话恢复状态（boot_restore 按清单填充）

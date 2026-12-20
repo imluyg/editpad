@@ -6223,7 +6223,8 @@ fn preview_color_budget_counts_reused_blocks_in_document_order() {
     );
 
     let slot = MdBlockCacheSlot::default();
-    let stamp = md_render_stamp(16.0, false, None, None, "T");
+    let stamp = md_render_stamp(16.0, false, None, None, "T", "Copy", 0);
+    let geom = crate::md_preview::MdGeometry::default();
     let draw = |src: &str| {
         let blocks = editpad_core::markdown::parse_markdown(src);
         let _ = markdown_preview_element(
@@ -6236,6 +6237,8 @@ fn preview_color_budget_counts_reused_blocks_in_document_order() {
             &slot,
             "x",
             src.len(),
+            &geom,
+            "Copy",
         );
         slot.0
             .borrow()
@@ -6412,7 +6415,7 @@ fn p468_a_theme_change_invalidates_the_per_block_cache() {
                  fam: Option<&'static str>,
                  dir: Option<std::path::PathBuf>,
                  note: &'static str| {
-        crate::md_preview::md_render_stamp(px, dark, fam, dir.as_deref(), note)
+        crate::md_preview::md_render_stamp(px, dark, fam, dir.as_deref(), note, "Copy", 0)
     };
     let base_s = stamp(16.0, false, None, None, "A");
     assert_ne!(

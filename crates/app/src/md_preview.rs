@@ -76,6 +76,195 @@ fn mix(a: Color, b: Color, t: f32) -> Color {
 // 与下面 `build_block` 同形。本仓对"渲染上下文就是这么多参数"的既有处理是先例那样的
 // `#[allow(clippy::too_many_arguments)]`（`build_block` 与 `editor::view` 里那几个绘制函数），
 // 这里加 `render` 一维后越过阈值，沿同一处理而不是把上下文塞进元组凑数。
+/// 预览滚动容器的稳定 Id（大纲/锚点滚动操作按它定位）。
+pub(crate) const MD_PREVIEW_SCROLL_ID: &str = "md-preview-scroll";
+/// 窗口窄于此宽度时让出大纲列，优先保证正文/预览的可读宽度。
+pub(crate) const MD_OUTLINE_MIN_WIDTH: f32 = 960.0;
+pub(crate) const MD_OUTLINE_WIDTH: f32 = 160.0;
+
+/// 当前预算内实际会排进预览的块数（大纲与锚点都只看这一段）。
+pub(crate) fn md_preview_fit_count(blocks: &[MdBlock]) -> usize {
+    md_preview_fit(blocks, md_preview_budget())
+        .0
+        .min(blocks.len())
+}
+
+/// 顶层标题索引，只覆盖实际显示的预算内块。
+pub(crate) fn md_preview_headings(blocks: &[MdBlock]) -> Vec<editpad_core::md_outline::MdHeading> {
+    let fit = md_preview_fit_count(blocks);
+    editpad_core::md_outline::heading_anchors(&blocks[..fit])
+}
+
+/// 锚点集合的渲染上下文指纹：增删标题/改 slug 时必须让含锚点链接的块重新建树。
+pub(crate) fn md_outline_stamp(headings: &[editpad_core::md_outline::MdHeading]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for item in headings {
+        item.slug.hash(&mut h);
+    }
+    h.finish()
+}
+
+/// 大纲里的标题按显示宽度截断（CJK/全角按 2 列），超宽加省略号。
+pub(crate) fn md_outline_title(title: &str, max_cols: usize) -> String {
+    let mut used = 0usize;
+    let mut out = String::new();
+    for c in title.chars() {
+        let w = if c.is_ascii() { 1 } else { 2 };
+        if used + w + 1 > max_cols {
+            out.push('…');
+            return out;
+        }
+        used += w;
+        out.push(c);
+    }
+    out
+}
+
+#[derive(Default)]
+struct MdGeometryInner {
+    offsets: Vec<f32>,
+    fit: usize,
+}
+
+/// 预览顶层块布局后的 y 坐标（由 `MdBlockProbe` 每次布局写入）。
+#[derive(Clone, Default)]
+pub(crate) struct MdGeometry(std::rc::Rc<std::cell::RefCell<MdGeometryInner>>);
+
+impl std::fmt::Debug for MdGeometry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "MdGeometry({} 块)", self.0.borrow().offsets.len())
+    }
+}
+
+impl MdGeometry {
+    fn store(&self, node: &layout::Node, fit: usize) {
+        let offsets: Vec<f32> = node
+            .children()
+            .iter()
+            .take(fit)
+            .map(|child| child.bounds().y.max(0.0))
+            .collect();
+        *self.0.borrow_mut() = MdGeometryInner { offsets, fit };
+    }
+    pub(crate) fn fit(&self) -> usize {
+        self.0.borrow().fit
+    }
+    pub(crate) fn offset(&self, block: usize) -> Option<f32> {
+        self.0.borrow().offsets.get(block).copied()
+    }
+}
+
+/// 透传布局的探针：只记录 column 直接子块的 y，不改绘制/事件/缓存。
+struct MdBlockProbe {
+    inner: Element<'static, Message>,
+    geometry: MdGeometry,
+    fit: usize,
+}
+
+impl MdBlockProbe {
+    fn new(inner: Element<'static, Message>, fit: usize, geometry: MdGeometry) -> Self {
+        Self {
+            inner,
+            geometry,
+            fit,
+        }
+    }
+}
+
+impl widget::Widget<Message, Theme, iced::Renderer> for MdBlockProbe {
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(self.inner.as_widget())]
+    }
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.inner.as_widget()));
+    }
+    fn size(&self) -> iced::Size<iced::Length> {
+        self.inner.as_widget().size()
+    }
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &iced::Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        let node = self
+            .inner
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, limits);
+        self.geometry.store(&node, self.fit);
+        node
+    }
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn widget::Operation,
+    ) {
+        self.inner
+            .as_widget_mut()
+            .operate(&mut tree.children[0], layout, renderer, operation)
+    }
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &iced::Rectangle,
+    ) {
+        self.inner.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        )
+    }
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &iced::Rectangle,
+        renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        self.inner.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        )
+    }
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &iced::Rectangle,
+    ) {
+        self.inner.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            viewport,
+        )
+    }
+}
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn markdown_preview_element(
     blocks: &[MdBlock],
@@ -87,6 +276,8 @@ pub(crate) fn markdown_preview_element(
     block_cache: &MdBlockCacheSlot,
     trunc_template: &'static str,
     doc_bytes: usize,
+    geometry: &MdGeometry,
+    copy_label: &'static str,
 ) -> Element<'static, Message> {
     let dark = matches!(theme, Theme::Dark);
     let ink = MdInk::of(theme);
@@ -102,6 +293,10 @@ pub(crate) fn markdown_preview_element(
     // （先例＝同文件的 `MD_COLOR_LINE_BUDGET`，那份按行给额度，这份按字节给）。
     let (fit, used, _parsed_total) = md_preview_fit(blocks, md_preview_budget());
     let shown = &blocks[..fit];
+    let anchors: std::collections::HashSet<String> = md_preview_headings(blocks)
+        .into_iter()
+        .map(|h| h.slug)
+        .collect();
 
     // ── 按块复用（P412）────────────────────────────────────────────────────
     // 外层整棵树的缓存（`App::md_preview_tree`）只管"内容没变的帧"；换版那一帧
@@ -165,6 +360,8 @@ pub(crate) fn markdown_preview_element(
                     doc_dir,
                     &color_budget,
                     None,
+                    copy_label,
+                    &anchors,
                 ))));
                 next.push((fps[i], tree, before - color_budget.remaining()));
             }
@@ -187,7 +384,11 @@ pub(crate) fn markdown_preview_element(
         .into();
         col = col.push(note_el);
     }
-    scrollable(container(col).width(Fill)).height(Fill).into()
+    let probed = Element::new(MdBlockProbe::new(col.into(), fit, geometry.clone()));
+    scrollable(container(probed).width(Fill))
+        .id(MD_PREVIEW_SCROLL_ID)
+        .height(Fill)
+        .into()
 }
 
 /// 列表项行首那个**记号**：勾选框与序号**都要**。
@@ -226,6 +427,8 @@ fn build_block(
     doc_dir: Option<&Path>,
     color_budget: &MdColorBudget,
     tint: Option<Color>,
+    copy_label: &'static str,
+    anchors: &std::collections::HashSet<String>,
 ) -> Element<'static, Message> {
     note_block_build();
     let prose = scaled(15.0);
@@ -240,14 +443,14 @@ fn build_block(
                 _ => scaled(16.0),
             };
             md_paragraph(
-                to_text_spans(spans, base, ink, true, tint, doc_dir),
+                to_text_spans(spans, base, ink, true, tint, doc_dir, anchors),
                 px,
                 Alignment::Start,
             )
             .into()
         }
         MdBlock::Paragraph { spans } => md_paragraph(
-            to_text_spans(spans, base, ink, false, tint, doc_dir),
+            to_text_spans(spans, base, ink, false, tint, doc_dir, anchors),
             prose,
             Alignment::Start,
         )
@@ -257,19 +460,52 @@ fn build_block(
             indent,
             task,
             spans,
+            source_line,
         } => {
-            let marker = list_marker(*task, *order);
-            let mut line = vec![plain_span(Fragment::Owned(marker), base, None)];
-            line.extend(to_text_spans(spans, base, ink, false, tint, doc_dir));
             let indent_px = (*indent as f32).min(6.0) * scaled(16.0);
-            let para = md_paragraph(line, prose, Alignment::Start);
-            // 顶层列表项**不套容器**：一个块＝一个布局节点，用例才数得清
-            // 「一块一节点」这条契约（嵌套层级才需要内缩）。
+            let body = md_paragraph(
+                to_text_spans(spans, base, ink, false, tint, doc_dir, anchors),
+                prose,
+                Alignment::Start,
+            );
+            let inner: Element<'static, Message> = match (*task, *source_line) {
+                (Some(done), Some(line)) => {
+                    // 真实可点的复选框：消息携带原始行号与期望状态，执行前再校验。
+                    let glyph = if done { "☑" } else { "☐" };
+                    let check = button(text(glyph).size(prose).font(base).color(if done {
+                        ink.link
+                    } else {
+                        ink.quote
+                    }))
+                    .padding([0, 3])
+                    .style(crate::chrome_styles::chrome_button_style)
+                    .on_press(Message::Edit(
+                        crate::editor::EditOp::MarkdownTaskAt {
+                            line,
+                            expected: done,
+                        },
+                    ));
+                    let mut r = row![].spacing(2).align_y(Alignment::Start);
+                    if let Some(n) = order {
+                        r = r.push(text(format!("{n}. ")).size(prose).font(base));
+                    }
+                    r = r.push(check);
+                    r = r.push(Element::from(body));
+                    r.width(Fill).into()
+                }
+                _ => {
+                    let marker = list_marker(*task, *order);
+                    let mut line = vec![plain_span(Fragment::Owned(marker), base, None)];
+                    line.extend(to_text_spans(
+                        spans, base, ink, false, tint, doc_dir, anchors,
+                    ));
+                    md_paragraph(line, prose, Alignment::Start).into()
+                }
+            };
             if indent_px == 0.0 {
-                para.into()
+                inner
             } else {
-                // 嵌套层级＝左右一起内缩（`Padding` 只吃 f32/[f32;2]）
-                container(para)
+                container(inner)
                     .padding(Padding::from([0.0, indent_px]))
                     .into()
             }
@@ -306,6 +542,8 @@ fn build_block(
                                 doc_dir,
                                 color_budget,
                                 inner_tint,
+                                copy_label,
+                                anchors,
                             ))
                             .width(Fill),
                         )
@@ -329,7 +567,27 @@ fn build_block(
             .wrapping(iced::widget::text::Wrapping::WordOrGlyph);
             let bg = ink.code_bg;
             let border = ink.box_border;
-            container(body)
+            // 代码正文的规范复制载荷：非空块末尾补一个换行（与主流 Markdown 复制一致）。
+            let mut copy_text = lines.join("\n");
+            if !copy_text.is_empty() {
+                copy_text.push('\n');
+            }
+            let header = row![
+                text(lang.clone().unwrap_or_else(|| "text".to_owned()))
+                    .size(scaled(12.0))
+                    .font(base)
+                    .color(ink.quote),
+                iced::widget::space().width(Fill),
+                button(text(copy_label).size(scaled(12.0)).font(base))
+                    .padding([1, 6])
+                    .style(crate::chrome_styles::chrome_button_style)
+                    .on_press(Message::MdCopyCode(copy_text)),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .width(Fill);
+            let inner = column![header, body].spacing(4).width(Fill);
+            container(inner)
                 .padding([6, 10])
                 .width(Fill)
                 .style(move |_| container::Style {
@@ -348,25 +606,55 @@ fn build_block(
             header,
             rows,
         } => {
+            // 列宽按内容的最大显示宽度给受限权重（1–8）：短列不浪费、长列多占。
+            let cols = header
+                .len()
+                .max(rows.iter().map(Vec::len).max().unwrap_or(0));
+            let cell_w = |cell: &Vec<MdSpan>| -> usize {
+                cell.iter()
+                    .map(|s| {
+                        s.text
+                            .chars()
+                            .map(|c| if c.is_ascii() { 1 } else { 2 })
+                            .sum::<usize>()
+                    })
+                    .sum()
+            };
+            let weights: Vec<u16> = (0..cols)
+                .map(|c| {
+                    let w = header.get(c).map(cell_w).unwrap_or(0).max(
+                        rows.iter()
+                            .filter_map(|r| r.get(c))
+                            .map(cell_w)
+                            .max()
+                            .unwrap_or(0),
+                    );
+                    ((w / 6).clamp(1, 8)) as u16
+                })
+                .collect();
             let mut table = column![].spacing(2);
             table = table.push(md_table_row(
                 header,
                 align,
+                &weights,
                 base,
                 ink,
                 doc_dir,
                 scaled(15.0),
                 true,
+                anchors,
             ));
             for row_cells in rows {
                 table = table.push(md_table_row(
                     row_cells,
                     align,
+                    &weights,
                     base,
                     ink,
                     doc_dir,
                     scaled(15.0),
                     false,
+                    anchors,
                 ));
             }
             table.into()
@@ -384,7 +672,15 @@ fn build_block(
                     base,
                     Some(ink.quote),
                 )];
-                line.extend(to_text_spans(&note.spans, base, ink, false, None, doc_dir));
+                line.extend(to_text_spans(
+                    &note.spans,
+                    base,
+                    ink,
+                    false,
+                    None,
+                    doc_dir,
+                    anchors,
+                ));
                 col = col.push(md_paragraph(line, prose, Alignment::Start));
             }
             col.into()
@@ -509,15 +805,18 @@ pub(crate) fn md_preview_fit(blocks: &[MdBlock], budget: usize) -> (usize, usize
     (fit, used, total)
 }
 
-/// 一行表格：每格等宽，按分隔行的 `:---:` 对齐，表头整行带底色。
+/// 一行表格：按列的填充权重分配宽度、按分隔行的 `:---:` 对齐，表头整行带底色。
+#[allow(clippy::too_many_arguments)]
 fn md_table_row(
     cells: &[Vec<MdSpan>],
     align: &[MdAlign],
+    weights: &[u16],
     base: Font,
     ink: &MdInk,
     doc_dir: Option<&Path>,
     px: f32,
     header: bool,
+    anchors: &std::collections::HashSet<String>,
 ) -> Element<'static, Message> {
     let mut r = row![].spacing(8);
     for (idx, cell) in cells.iter().enumerate() {
@@ -526,8 +825,14 @@ fn md_table_row(
             MdAlign::Center => Alignment::Center,
             MdAlign::Right => Alignment::End,
         };
+        let w = iced::Length::FillPortion(weights.get(idx).copied().unwrap_or(1));
         r = r.push(
-            md_paragraph(to_text_spans(cell, base, ink, header, None, doc_dir), px, a).width(Fill),
+            md_paragraph(
+                to_text_spans(cell, base, ink, header, None, doc_dir, anchors),
+                px,
+                a,
+            )
+            .width(w),
         );
     }
     if !header {
@@ -576,6 +881,7 @@ fn to_text_spans(
     bold_all: bool,
     color: Option<Color>,
     doc_dir: Option<&Path>,
+    anchors: &std::collections::HashSet<String>,
 ) -> Vec<TextSpan<'static, LinkTarget>> {
     use iced::font::{Style as FontStyle, Weight};
 
@@ -626,10 +932,13 @@ fn to_text_spans(
         ts.underline = span.is_link();
         ts.strikethrough = span.is_strike();
         // 只有真能打开的目标才挂 link：坏链不该长得像能点的东西
-        ts.link = span
-            .link
-            .as_deref()
-            .and_then(|dest| md_link_target(dest, doc_dir));
+        ts.link = span.link.as_deref().and_then(|dest| {
+            if dest.starts_with('#') {
+                editpad_core::md_outline::anchor_for_dest(dest, anchors).map(LinkTarget::Anchor)
+            } else {
+                md_link_target(dest, doc_dir)
+            }
+        });
         out.push(ts);
     }
     out
@@ -702,6 +1011,8 @@ pub(crate) fn md_render_stamp(
     family: Option<&'static str>,
     dir: Option<&Path>,
     trunc_note: &'static str,
+    copy_label: &'static str,
+    anchors_hash: u64,
 ) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -710,6 +1021,9 @@ pub(crate) fn md_render_stamp(
     family.hash(&mut h);
     dir.map(|p| p.display().to_string()).hash(&mut h);
     trunc_note.hash(&mut h);
+    // 复制按钮的可见文案也烘进缓存树：切换界面语言必须让旧树失效。
+    copy_label.hash(&mut h);
+    anchors_hash.hash(&mut h);
     h.finish()
 }
 
@@ -936,7 +1250,6 @@ impl MdCached {
     pub(crate) fn new(inner: MdTree) -> Self {
         Self { inner }
     }
-
     fn with_element<T>(&self, f: impl FnOnce(&Element<'static, Message>) -> T) -> T {
         let held = self.inner.borrow();
         f(held.as_ref().expect("交给本 widget 的树必须已建好"))
@@ -1192,4 +1505,37 @@ pub(crate) fn code_block_spans(
         }
     }
     spans
+}
+
+#[cfg(test)]
+mod anchor_link_tests {
+    use super::*;
+    use crate::editor::LinkTarget;
+
+    #[test]
+    fn known_headings_are_clickable_and_unknown_anchors_stay_plain() {
+        let ink = MdInk::of(Theme::Light);
+        let mut anchors = std::collections::HashSet::new();
+        anchors.insert("章节".to_owned());
+        let blocks = editpad_core::markdown::parse_markdown("[去](#章节) 和 [坏](#没有)\n");
+        let MdBlock::Paragraph { spans } = &blocks[0] else {
+            panic!("段落")
+        };
+        let out = to_text_spans(
+            spans,
+            iced::Font::MONOSPACE,
+            &ink,
+            false,
+            None,
+            None,
+            &anchors,
+        );
+        let links: Vec<Option<LinkTarget>> = out.into_iter().map(|s| s.link).collect();
+        assert!(links.contains(&Some(LinkTarget::Anchor("章节".to_owned()))));
+        assert_eq!(
+            links.iter().filter(|l| l.is_some()).count(),
+            1,
+            "未知锚点不可点：{links:?}"
+        );
+    }
 }

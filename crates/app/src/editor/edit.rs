@@ -311,6 +311,11 @@ impl EditorCore {
     /// （非引用行原样交回 `list_enter_action`，与预览解析器同一模块），这里只管落到文档上。
     pub fn enter_markdown(&mut self) {
         let line = self.cursor.line;
+        // 围栏代码区里的 `- ` / `> ` 是代码原文，不按 Markdown 容器续写。
+        if self.markdown_line_is_code(line) {
+            self.enter();
+            return;
+        }
         let body = self.line_body_without_eol(line);
         match editpad_core::markdown::quote_list_enter_action(&body) {
             Some(editpad_core::markdown::MdListEnter::Exit {

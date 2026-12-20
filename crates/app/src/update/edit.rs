@@ -70,6 +70,58 @@ impl Editpad {
         }
     }
 
+    /// 解析页内锚点并滚动到对应标题（只读预览导航，不改正文）。
+    pub(crate) fn md_jump_to_anchor(&mut self, slug: String) -> Task<Message> {
+        let found = self
+            .md_preview_cache
+            .borrow()
+            .first()
+            .and_then(|(_, blocks)| {
+                crate::md_preview::md_preview_headings(blocks)
+                    .into_iter()
+                    .find(|h| h.slug == slug)
+            });
+        match found {
+            Some(h) => self.md_jump_to_heading(h.block, &h.slug),
+            None => {
+                self.md_preview_swap_at.set(None);
+                Task::none()
+            }
+        }
+    }
+
+    /// 大纲/锚点跳转：校验目标仍是当前显示的标题且布局几何属于同一版，再滚预览。
+    pub(crate) fn md_jump_to_heading(&mut self, block: usize, slug: &str) -> Task<Message> {
+        if !self.preview_visible {
+            return Task::none();
+        }
+        let (fit, headings) = {
+            let cache = self.md_preview_cache.borrow();
+            let Some((_, blocks)) = cache.first() else {
+                return Task::none();
+            };
+            (
+                crate::md_preview::md_preview_fit_count(blocks),
+                crate::md_preview::md_preview_headings(blocks),
+            )
+        };
+        let valid = headings.iter().any(|h| h.block == block && h.slug == slug);
+        if !valid || self.md_preview_geometry.fit() != fit {
+            // 预览刚换版、布局还没跑过：不按旧几何乱跳，强制下一帧重建。
+            self.md_preview_swap_at.set(None);
+            return Task::none();
+        }
+        let Some(y) = self.md_preview_geometry.offset(block) else {
+            return Task::none();
+        };
+        iced::widget::operation::scroll_to(
+            crate::md_preview::MD_PREVIEW_SCROLL_ID,
+            iced::widget::operation::AbsoluteOffset {
+                x: None,
+                y: Some(y),
+            },
+        )
+    }
     /// P319：**所有**剪贴板写入点的唯一出口——先记账，再写系统剪贴板。
     /// 收在一处是为了「一次复制手势 ⇒ 恰好一条历史」不可能被某个分支漏掉
     /// （此前五个写入点各自 `iced::clipboard::write`，新增任何一个都不会报警）。
@@ -185,8 +237,19 @@ impl Editpad {
                     }
                 }
             }
+            Message::MdJumpToHeading { block, slug } => self.md_jump_to_heading(block, &slug),
+            Message::MdCopyCode(code) => {
+                // 复制的是预览当前显示的那一版代码正文；只写剪贴板，不改文档、不产快照。
+                self.set_status(self.t(editpad_core::Key::StMdCodeCopied).to_owned());
+                self.clip_write(code)
+            }
             Message::Edit(op) => {
+                let preview_task = matches!(op, EditOp::MarkdownTaskAt { .. });
                 let changed = self.apply_edit(op);
+                // 预览点任务框：成功或过期都立刻换版，别让节流把旧勾选框留在屏上。
+                if preview_task {
+                    self.md_preview_swap_at.set(None);
+                }
                 let mut tasks: Vec<Task<Message>> = Vec::new();
                 if changed {
                     // P10：编辑后不再同步重扫（每键全文扫描会卡 UI），排队后台防抖扫描
@@ -1284,6 +1347,28 @@ impl Editpad {
             // 非 .md 页不认（那等于往纯文本里塞字面记号）。
             E::MarkdownWrap(m) if md_page => editor.wrap_selection(m),
             E::MarkdownWrap(_) => {
+                hint = Some(self.t(editpad_core::Key::StMdMarkupMarkdownOnly).to_owned());
+                false
+            }
+            E::MarkdownBlock(op) if md_page => {
+                let changed = editor.format_markdown_block(op);
+                if !changed {
+                    hint = Some(self.t(editpad_core::Key::StMdFormatNoop).to_owned());
+                }
+                changed
+            }
+            E::MarkdownBlock(_) => {
+                hint = Some(self.t(editpad_core::Key::StMdMarkupMarkdownOnly).to_owned());
+                false
+            }
+            E::MarkdownTaskAt { line, expected } if md_page => {
+                let changed = editor.markdown_toggle_task_at(line, expected);
+                if !changed {
+                    hint = Some(self.t(editpad_core::Key::StMdTaskStale).to_owned());
+                }
+                changed
+            }
+            E::MarkdownTaskAt { .. } => {
                 hint = Some(self.t(editpad_core::Key::StMdMarkupMarkdownOnly).to_owned());
                 false
             }

@@ -562,7 +562,7 @@ pub fn align_paste_indent(text: &str, target_indent: &str) -> String {
 ///
 /// 定案 R-11「读按全集、写按三种」：编辑器底下的 ropey（`unicode_lines`）把 VT/FF/NEL/LS/PS
 /// 也当行界，所以任何「读方向」的切行都要与它同源，否则同一篇正文在编辑器里是 N 行、在预览里
-/// 是一段。写侧（`LineEnding::normalize`、[`split_line_ending`]、`EolTally`）刻意仍只认三种：
+/// 是一段。写侧（`LineEnding::normalize`、`split_line_ending`、`EolTally`）刻意仍只认三种：
 /// 异体行界字符是用户文件里的**数据**，改写它＝静默变更内容。
 ///
 /// 粘贴对齐把每段的原行尾逐字节回吐（`split_line_ending` 认不出的异体行尾就留在正文里一起回去）
@@ -570,7 +570,7 @@ pub fn align_paste_indent(text: &str, target_indent: &str) -> String {
 ///
 /// 末段规则：文本以行界收尾时**不**多切一个空段（P322 那条"不许多切幻影行"的契约原样保留）；
 /// 需要幻影末行的调用方自己补一格（见 `crate::markdown::split_lines`）。
-pub(crate) fn split_lines_keep_ending(text: &str) -> Vec<&str> {
+pub fn split_lines_keep_ending(text: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut start = 0usize;
     let mut chars = text.char_indices().peekable();

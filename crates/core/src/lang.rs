@@ -503,6 +503,9 @@ key_table! {
     { StSyntaxAnalyzing => "语法分析中…", "Analysing syntax…" },
     { StPreviewMarkdownOnly => "预览仅支持 Markdown 文件", "Preview is only available for Markdown files" },
     { StMdMarkupMarkdownOnly => "粗体／斜体／行内代码等标记仅支持 Markdown 文件", "Bold, italic, inline code and similar markup are only available for Markdown files" },
+    { StMdFormatNoop => "当前选区没有可改写的 Markdown 结构", "Nothing in the selection can be rewritten as Markdown" },
+    { StMdTaskStale => "预览已过期，该任务项已变化，未改动正文", "The preview is out of date; the task item changed, so nothing was edited" },
+    { StMdCodeCopied => "已复制代码块", "Code block copied" },
     { StNoLineCommentForSyntax => "这门语法没有行注释前缀（Markdown 用 `<!-- -->` 成对注释，Ctrl+Q 不适用）", "This syntax has no line-comment prefix (Markdown pairs `<!-- -->`, so Ctrl+Q does not apply)" },
     { StNoBlockCommentForSyntax => "这门语法没有可用的块注释成对标记（Python／YAML／bash／Makefile／JSON 等；成对标记要独占整行的也不算，如 MATLAB）", "This syntax has no usable block-comment pair (Python, YAML, bash, Makefile, JSON, ...; pairs that must sit on their own line, like MATLAB's, also do not count)" },
     { StRevealedInExplorer => "已在资源管理器中定位文件", "Revealed in File Explorer" },
@@ -858,6 +861,18 @@ key_table! {
     { HkMdCode => "Markdown：行内代码／取消（包选区）", "Markdown: inline code / remove it (wrap the selection)" },
     { HkMdStrike => "Markdown：删除线／取消（包选区）", "Markdown: strikethrough / remove it (wrap the selection)" },
     { HkMdLink => "Markdown：把选区变成链接（光标落进目标槽）", "Markdown: turn the selection into a link (caret lands in the target slot)" },
+    { HkMdH1 => "Markdown：一级标题／取消", "Markdown: heading 1 / remove" },
+    { HkMdH2 => "Markdown：二级标题／取消", "Markdown: heading 2 / remove" },
+    { HkMdH3 => "Markdown：三级标题／取消", "Markdown: heading 3 / remove" },
+    { HkMdH4 => "Markdown：四级标题／取消", "Markdown: heading 4 / remove" },
+    { HkMdH5 => "Markdown：五级标题／取消", "Markdown: heading 5 / remove" },
+    { HkMdH6 => "Markdown：六级标题／取消", "Markdown: heading 6 / remove" },
+    { HkMdListBullet => "Markdown：无序列表／取消", "Markdown: bullet list / remove" },
+    { HkMdListOrdered => "Markdown：有序列表／取消（自动编号）", "Markdown: numbered list / remove (auto-numbered)" },
+    { HkMdListTask => "Markdown：任务列表／取消", "Markdown: task list / remove" },
+    { HkMdQuote => "Markdown：引用／取消一层", "Markdown: quote / unquote one level" },
+    { HkMdToggleTask => "Markdown：切换任务框勾选", "Markdown: toggle task checkboxes" },
+    { HkMdCodeBlock => "Markdown：包成代码块／去掉围栏", "Markdown: wrap in a fenced code block / unwrap" },
 }
 
 // ---------- 带参数的文案组装 ----------

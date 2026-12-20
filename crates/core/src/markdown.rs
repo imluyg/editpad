@@ -163,6 +163,8 @@ pub enum MdBlock {
         indent: usize,
         task: Option<bool>,
         spans: Vec<MdSpan>,
+        /// 任务项原始首行行号（顶层文档的 0 起逻辑行；非任务项为 None）。
+        source_line: Option<usize>,
     },
     /// 引用块：`depth` ＝行首连续 `>` 的层数；`blocks` ＝**去栏之后**按同一份块级解析走出来的
     /// 内部块——`> - 甲` 里面是一个真的 ListItem，不是"- 甲"这两个字（改前整块只并成一行正文，
@@ -222,7 +224,8 @@ pub fn parse_markdown(text: &str) -> Vec<MdBlock> {
     // 引用式链接的定义先收一遍整篇：定义行可以写在用到它的那句**后面**（前向引用）
     let (defs, is_def) = collect_link_defs(&lines);
     let doc_begin = front_matter_end(&lines).unwrap_or(0);
-    let mut blocks = parse_lines(lines.as_slice(), &defs, &is_def, doc_begin);
+    let orig: Vec<usize> = (0..lines.len()).collect();
+    let mut blocks = parse_lines(lines.as_slice(), &orig, &defs, &is_def, doc_begin);
     renumber_ordered_lists(&mut blocks);
     assign_footnotes(&mut blocks, &defs);
     blocks
@@ -230,7 +233,13 @@ pub fn parse_markdown(text: &str) -> Vec<MdBlock> {
 
 /// 块级主循环。`doc_begin` ＝第一篇正文的起始行（front matter 之后），缩进代码那一支
 /// 用它判断"上面没有正文行可依赖"。
-fn parse_lines(lines: &[&str], defs: &LinkDefs, is_def: &[bool], doc_begin: usize) -> Vec<MdBlock> {
+fn parse_lines(
+    lines: &[&str],
+    orig: &[usize],
+    defs: &LinkDefs,
+    is_def: &[bool],
+    doc_begin: usize,
+) -> Vec<MdBlock> {
     let mut blocks = Vec::new();
     let mut i = doc_begin;
 
@@ -293,11 +302,13 @@ fn parse_lines(lines: &[&str], defs: &LinkDefs, is_def: &[bool], doc_begin: usiz
             // 标题、代码围栏、表格都是真块。`>>` 的深度在这一格收成 depth，
             // 去栏去掉了所有 `>` ⇒ 内部不会再套出第二层 Quote。
             let mut inner: Vec<&str> = vec![content];
+            let mut inner_orig: Vec<usize> = vec![orig[i]];
             i += 1;
             while i < lines.len() {
                 match quote(lines[i].trim()) {
                     Some((same, next_content)) if same == depth => {
                         inner.push(next_content);
+                        inner_orig.push(orig[i]);
                         i += 1;
                     }
                     _ => break,
@@ -312,12 +323,13 @@ fn parse_lines(lines: &[&str], defs: &LinkDefs, is_def: &[bool], doc_begin: usiz
                     break;
                 }
                 inner.push(t);
+                inner_orig.push(orig[i]);
                 i += 1;
             }
             let no_def = vec![false; inner.len()];
             blocks.push(MdBlock::Quote {
                 depth,
-                blocks: parse_lines(&inner, defs, &no_def, 0),
+                blocks: parse_lines(&inner, &inner_orig, defs, &no_def, 0),
             });
             continue;
         }
@@ -366,6 +378,7 @@ fn parse_lines(lines: &[&str], defs: &LinkDefs, is_def: &[bool], doc_begin: usiz
                 indent: item.indent,
                 task: item.task,
                 spans: inline_with(&body, defs),
+                source_line: item.task.map(|_| orig[i]),
             });
             i = k;
             continue;
@@ -695,7 +708,7 @@ fn is_rule(line: &str) -> bool {
 /// `>     代码` 那四格是缩进代码。改前这里 `trim_start_matches([' ', '\t'])` 把
 /// 缩进一起抹平，引用栏内的子列表在预览里全部贴平父项（现量 `indent` 两档同 0），
 /// 用户多敲的那几格空格一个字都不体现。栏后**不带**空白（`>甲`／`>- 甲`）照旧认。
-fn quote(line: &str) -> Option<(usize, &str)> {
+pub(crate) fn quote(line: &str) -> Option<(usize, &str)> {
     let mut rest = line.trim_start();
     let mut depth = 0usize;
     while let Some(after) = rest.strip_prefix('>') {
@@ -709,11 +722,11 @@ fn quote(line: &str) -> Option<(usize, &str)> {
 }
 
 /// 列表项（收**原始行**：缩进层级只看行首空白）。
-struct MdListItem<'a> {
-    order: Option<usize>,
-    indent: usize,
-    task: Option<bool>,
-    content: &'a str,
+pub(crate) struct MdListItem<'a> {
+    pub(crate) order: Option<usize>,
+    pub(crate) indent: usize,
+    pub(crate) task: Option<bool>,
+    pub(crate) content: &'a str,
     /// 正文起始**列**（行首缩进 + 标记宽度 + 标记后的空白）：续行的归属判据用它。
     content_col: usize,
 }
@@ -731,7 +744,7 @@ fn indent_cols(raw: &str) -> usize {
     cols
 }
 
-fn list_item(raw: &str) -> Option<MdListItem<'_>> {
+pub(crate) fn list_item(raw: &str) -> Option<MdListItem<'_>> {
     let mut cols = 0usize;
     let mut idx = 0usize;
     for c in raw.chars() {
@@ -1180,7 +1193,7 @@ fn indented_code(lines: &[&str], start: usize, doc_begin: usize) -> Option<(MdBl
 /// P466：围栏的**规则**在 core 里必须只有一份——`fence`（抄成块）、[`fence_span`]（定跨度）、
 /// [`looks_like_fence`]（答布尔）过去各写各的，其中定义行扫描那份写的是"开头像围栏就翻状态"，
 /// 于是 `~~~ / ``` / ~~~` 这种混排把它卡在"栏内"，后半篇的 `[^a]:` 与 `[x]:` 整片不收。
-fn fence_open(line: &str) -> Option<(char, usize, Option<String>)> {
+pub(crate) fn fence_open(line: &str) -> Option<(char, usize, Option<String>)> {
     // ⚠️ 开栏最多缩进 3 格（CommonMark 的规矩）。`:251` 那条「缩进代码排在围栏之前」
     // 的块级顺序**只在上一行是空行（或文件头）时**才兜得住——`indented_code` 带着
     // `starts_clean` 那一格，所以紧跟正文的 4 格 ```` ``` ```` 躲过它、又在这儿开了栏

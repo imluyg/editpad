@@ -456,18 +456,28 @@ impl Editpad {
                 // P408：预览树交给 `MdCached` 缓存——依赖（块表＋字号＋主题＋字形族＋
                 // 基准目录）不变就复用上一次的 widget，`Rich` 的排版缓存因此跨帧存活。
                 let shown = cache.first().expect("上一步刚确保证非空").1.clone();
+                let headings = crate::md_preview::md_preview_headings(&shown);
+                let anchors_hash = crate::md_preview::md_outline_stamp(&headings);
                 let px = self.display_font_size();
                 let theme = self.theme();
                 let base = content_font;
                 let dir = doc_dir.clone();
                 // 截断提示是界面文案（随语言切换）⇒ 它同时是**建树入参**与**复用键的一维**
                 let trunc_note = self.t(editpad_core::Key::MdPreviewTruncated);
+                let copy_label = self.t(editpad_core::Key::StMdCodeCopied);
+                let copy_label = if copy_label.contains("复制") {
+                    "复制"
+                } else {
+                    "Copy"
+                };
                 let render = md_render_stamp(
                     px,
                     self.dark_mode,
                     self.active_font_family,
                     dir.as_deref(),
                     trunc_note,
+                    copy_label,
+                    anchors_hash,
                 );
                 let key_hash = md_preview_key(
                     self.md_preview_seq.get(),
@@ -493,10 +503,43 @@ impl Editpad {
                             &self.md_block_cache,
                             trunc_note,
                             doc_bytes,
+                            &self.md_preview_geometry,
+                            copy_label,
                         )
                     },
                 );
-                Element::new(MdCached::new(tree))
+                let preview_core: Element<'static, Message> = Element::new(MdCached::new(tree));
+                // 大纲只覆盖实际显示的预算内标题；窄窗口让出这一列保证预览可读。
+                if headings.is_empty()
+                    || self.viewport_size.0 < crate::md_preview::MD_OUTLINE_MIN_WIDTH
+                {
+                    preview_core
+                } else {
+                    let mut outline = column![].spacing(1).padding([8, 4]);
+                    for h in &headings {
+                        let label = crate::md_preview::md_outline_title(&h.title, 20);
+                        let btn = button(text(label).size(13.0).font(content_font).width(Fill))
+                            .width(Fill)
+                            .padding([3, 4])
+                            .style(chrome_menu_item_style)
+                            .on_press(Message::MdJumpToHeading {
+                                block: h.block,
+                                slug: h.slug.clone(),
+                            });
+                        let depth = h.level.saturating_sub(1).min(5) as u16 * 8;
+                        outline = outline
+                            .push(container(btn).padding(Padding::default().left(depth as f32)));
+                    }
+                    let outline_col = scrollable(outline)
+                        .id("md-outline-scroll")
+                        .width(iced::Length::Fixed(crate::md_preview::MD_OUTLINE_WIDTH))
+                        .height(Fill);
+                    row![outline_col, rule::vertical(1), preview_core]
+                        .spacing(0)
+                        .width(Fill)
+                        .height(Fill)
+                        .into()
+                }
             };
             // P407 分栏：开预览不再把正文整块摘掉——左半继续可编辑、右半实时跟着
             // 变（改前 `if preview_visible` 走预览、`else` 才走正文，"边写边看"这条

@@ -319,6 +319,13 @@ pub enum EditOp {
     /// 先折叠光标集，那是刻意决定（一次包裹要在每行各插一对记号，等于另写一套
     /// 逐行编辑机器，收益却和「逐行手动包」没差别）。
     MarkdownWrap(editpad_core::markdown::MdInlineMarker),
+    /// 块级 Markdown 格式命令（标题/列表/引用/任务框）。
+    MarkdownBlock(editpad_core::md_edit::MdBlockOp),
+    /// 预览任务框点击：只在该行仍是期望状态时切换那一个字符。
+    MarkdownTaskAt {
+        line: usize,
+        expected: bool,
+    },
 }
 
 /// P128：选区文本工具种类。
@@ -635,6 +642,14 @@ type LineTextMemoCell = RefCell<LineTextMemo>;
 /// 纪元同等失效 memo；xs 仍在 `.3`，既有检查该元组的测试口径不变。
 type RowLayoutMemo = HashMap<usize, (Font, f32, u64, Rc<[f32]>, usize)>;
 
+/// 围栏代码区的按行增量缓存：每行是否属代码区 + 该行处理后的围栏状态。
+/// 正文在 offset 处突变时把 `offset` 所在行起的尾巴截掉，下一问从上一行状态续扫。
+#[derive(Default)]
+pub(crate) struct MdFenceCache {
+    pub(crate) flags: Vec<bool>,
+    pub(crate) states: Vec<editpad_core::md_edit::MdFenceState>,
+}
+
 pub struct EditorCore {
     pub doc: Document,
     pub cursor: CursorPos,
@@ -745,6 +760,8 @@ pub struct EditorCore {
     /// 的唯一汇点）每次自增。行布局 memo（下）及未来一切「按行内容
     /// 键控的帧间缓存」的新鲜度底座：纪元相同 ⇒ 内容未变。
     pub(crate) content_epoch: u64,
+    /// Markdown 围栏代码区的按行增量缓存（不参与撤销快照，正文改动即截尾）。
+    pub(crate) md_fence_cache: RefCell<MdFenceCache>,
     /// 行级真实布局缓存（第 40 轮根治）：line → 每个字符起点的真实像素 x
     /// （长度 = 行字符数 + 1，末项 = 行尾 x）。由控件层每帧按可见行 shaping
     /// 注入（与正文绘制同源段落）；未注入的行回退列模型。命中时光标/选区/
@@ -1072,6 +1089,7 @@ impl Default for EditorCore {
             ink_height: 0.0,
             metric_key: None,
             content_epoch: 0,
+            md_fence_cache: RefCell::new(MdFenceCache::default()),
             row_layouts: HashMap::new(),
             row_layout_memo: HashMap::new(),
             row_reshape_hint: None,

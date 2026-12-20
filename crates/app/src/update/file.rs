@@ -436,6 +436,8 @@ impl Editpad {
                 }
             }
             // ---------- P133：链接 Ctrl+点击（路线图 E2） ----------
+            // Markdown 预览里的页内锚点：只滚预览，不交给系统/装载管线。
+            Message::LinkClicked(editor::LinkTarget::Anchor(slug)) => self.md_jump_to_anchor(slug),
             Message::LinkClicked(editor::LinkTarget::Url(url)) => {
                 match open_external(&url) {
                     Ok(()) => self.set_status(format!(

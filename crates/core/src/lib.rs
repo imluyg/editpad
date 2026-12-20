@@ -18,6 +18,8 @@ pub mod lang;
 pub mod line_diff;
 pub mod loader;
 pub mod markdown;
+pub mod md_edit;
+pub mod md_outline;
 pub mod md_table;
 pub mod pairing;
 pub mod paths;

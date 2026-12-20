@@ -625,6 +625,13 @@ enum Message {
     CancelBatchCloseTabs,
     /// 切换 Markdown 预览面板（仅当前语法为 Markdown 时生效；P22 第三批）
     PreviewToggled,
+    /// 复制预览代码块：载荷是规范化的代码正文（非空块末尾带换行）。
+    MdCopyCode(String),
+    /// 点击预览大纲项：滚动到当前显示的对应顶层标题块。
+    MdJumpToHeading {
+        block: usize,
+        slug: String,
+    },
     /// 光标闪烁心跳（打磨项）：翻转闪烁相位并触发重绘
     CaretTick,
     /// 周期快照心跳节拍（P31）：巡检置脏页，把内容有变化的页增量写进

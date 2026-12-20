@@ -22,6 +22,8 @@ pub(crate) enum LinkTarget {
     Url(String),
     /// 编辑器内打开；`line` = 1 起行号（`file.c:42` 的 `42`）
     File { path: PathBuf, line: Option<u32> },
+    /// Markdown 预览里的页内标题锚点（解码后的 slug）。
+    Anchor(String),
 }
 
 /// 从行文本与列（行内字符索引，与 `hit_test`/光标列同口径）识别链接。

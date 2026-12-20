@@ -2133,6 +2133,173 @@ impl EditorCore {
             })
             .collect();
     }
+
+    /// 当前行是否位于围栏代码区（含开/闭栏行）。编辑面 Enter 用来屏蔽列表/引用续写。
+    ///
+    /// 走按行增量缓存：只扫到所问行；此前正文被改动的行之后已被失效钩子截掉。
+    pub fn markdown_line_is_code(&self, line: usize) -> bool {
+        if line >= self.doc.line_count() {
+            return false;
+        }
+        {
+            let cache = self.md_fence_cache.borrow();
+            if cache.flags.len() > line {
+                return cache.flags[line];
+            }
+        }
+        let (start, initial) = {
+            let cache = self.md_fence_cache.borrow();
+            (cache.flags.len(), cache.states.last().copied().flatten())
+        };
+        let owned: Vec<String> = (start..=line).map(|i| self.doc.line_str(i)).collect();
+        let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
+        let (flags, states) = editpad_core::md_edit::code_line_scan(&refs, initial);
+        let mut cache = self.md_fence_cache.borrow_mut();
+        if cache.flags.len() == start {
+            cache.flags.extend(flags.iter().copied());
+            cache.states.extend(states);
+        }
+        cache.flags.get(line).copied().unwrap_or(false)
+    }
+
+    /// 块级 Markdown 格式命令：改写触及行，保留行尾；返回是否改动。
+    pub fn format_markdown_block(&mut self, op: editpad_core::md_edit::MdBlockOp) -> bool {
+        let count = self.doc.line_count();
+        let (a, b) = self.touched_lines();
+        if a >= count || b >= count {
+            return false;
+        }
+        let owned: Vec<String> = (0..count).map(|i| self.doc.line_str(i)).collect();
+        let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
+        let flags = editpad_core::md_edit::code_line_flags(&refs);
+        if op == editpad_core::md_edit::MdBlockOp::CodeBlock {
+            return self.format_markdown_code_block(&owned, &flags, a, b);
+        }
+        let start = self.doc.line_to_char(a);
+        let end = if b + 1 < count {
+            self.doc.line_to_char(b + 1)
+        } else {
+            self.doc.text_len()
+        };
+        let src = self.doc.slice_text(start, end);
+        let Some(out) = editpad_core::md_edit::format_lines(&src, op, &flags[a..=b]) else {
+            return false;
+        };
+        let had_selection = self.has_selection();
+        let keep = self.cursor;
+        let old_cols = self.line_body_without_eol(keep.line).chars().count();
+        let new_len = editpad_core::document::split_lines_keep_ending(&out)
+            .get(keep.line.saturating_sub(a))
+            .map(|seg| editpad_core::trim_line_breaks(seg).chars().count())
+            .unwrap_or(old_cols);
+        self.replace_region(start, end, &out);
+        if !had_selection && keep.line >= a && keep.line <= b {
+            let delta = new_len as isize - old_cols as isize;
+            let col = (keep.col as isize + delta).max(0) as usize;
+            self.cursor = CursorPos {
+                line: keep.line,
+                col: col.min(self.line_body_without_eol(keep.line).chars().count()),
+            };
+            self.anchor = None;
+            self.ensure_visible();
+        }
+        true
+    }
+
+    /// 围栏代码块命令：完整围栏内去掉开/闭栏；否则把触及行包进足够长的反引号围栏。
+    fn format_markdown_code_block(
+        &mut self,
+        owned: &[String],
+        flags: &[bool],
+        a: usize,
+        b: usize,
+    ) -> bool {
+        let count = self.doc.line_count();
+        let hit = (a..=b).find(|&i| flags.get(i).copied().unwrap_or(false));
+        if let Some(line) = hit {
+            let mut open = line;
+            while open > 0 && flags[open - 1] {
+                open -= 1;
+            }
+            let mut end = line;
+            while end + 1 < count && flags[end + 1] {
+                end += 1;
+            }
+            let opener = owned[open].trim_start();
+            let marker = opener.chars().next().unwrap_or('`');
+            let open_len = opener.chars().take_while(|c| *c == marker).count();
+            let closer = owned[end].trim();
+            let close_len = closer.chars().take_while(|c| *c == marker).count();
+            if open_len < 3
+                || close_len < open_len
+                || !closer.chars().all(|c| c == marker)
+                || end <= open
+            {
+                return false; // 未闭合围栏不猜
+            }
+            let start = self.doc.line_to_char(open);
+            let stop = if end + 1 < count {
+                self.doc.line_to_char(end + 1)
+            } else {
+                self.doc.text_len()
+            };
+            let inner: String = owned[open + 1..end].concat();
+            self.replace_region(start, stop, &inner);
+            return true;
+        }
+        let start = self.doc.line_to_char(a);
+        let end = if b + 1 < count {
+            self.doc.line_to_char(b + 1)
+        } else {
+            self.doc.text_len()
+        };
+        let src = self.doc.slice_text(start, end);
+        let eol = if owned[a].ends_with("\r\n") {
+            "\r\n"
+        } else if owned[a].ends_with('\n') {
+            "\n"
+        } else if owned[a].ends_with('\r') {
+            "\r"
+        } else {
+            "\n"
+        };
+        let fence = editpad_core::md_edit::fence_for(&src);
+        let ends_eol = src
+            .chars()
+            .next_back()
+            .is_some_and(editpad_core::is_line_break);
+        let mut out = format!("{fence}{eol}{src}");
+        if !ends_eol {
+            out.push_str(eol);
+        }
+        out.push_str(&fence);
+        if ends_eol {
+            out.push_str(eol);
+        }
+        self.replace_region(start, end, &out);
+        true
+    }
+    /// 预览任务框点击：按原始行号与期望状态校验后只改勾选框那一个字符。
+    pub fn markdown_toggle_task_at(&mut self, line: usize, expected: bool) -> bool {
+        if line >= self.doc.line_count() || self.markdown_line_is_code(line) {
+            return false;
+        }
+        let body = self.line_body_without_eol(line);
+        let Some(new_body) = editpad_core::md_edit::task_line_if_expected(&body, expected) else {
+            return false;
+        };
+        let Some((col, _)) = editpad_core::md_edit::task_checkbox(&body) else {
+            return false;
+        };
+        let abs = self.doc.line_to_char(line) + col;
+        let ch = new_body.chars().nth(col).unwrap_or('x');
+        self.snapshot();
+        self.doc.remove_range(abs, abs + 1);
+        self.doc.insert(abs, &ch.to_string());
+        self.invalidate_highlight_from(abs);
+        self.max_cols_stale = true;
+        true
+    }
 }
 
 /// P121：反缩进时剥掉一层行首缩进——优先剥一个 `\t`，否则至多剥
