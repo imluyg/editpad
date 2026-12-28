@@ -919,6 +919,97 @@ mod tests {
         fs::remove_dir_all(&dir).ok();
     }
 
+    /// 真实双进程：另一个测试进程持有同一目标的提交锁时，本进程必须等待。
+    /// 同进程线程测试析构共享内核对象的方式过于温和，这里重新走一遍
+    /// CreateMutex/命名空间查找，确认系统级互斥体确实跨进程生效。
+    #[test]
+    #[cfg(windows)]
+    fn save_commit_mutex_serializes_across_processes() {
+        use std::process::{Command, Stdio};
+        use std::time::{Duration, Instant};
+
+        let dir = scratch_dir("save-lock-process");
+        let target = dir.join("shared.txt");
+        let ready = dir.join("child-ready");
+        let release = dir.join("parent-release");
+
+        let exe = std::env::current_exe().expect("应能取得当前测试可执行文件");
+        let mut child = Command::new(&exe)
+            .args([
+                "--exact",
+                "saver::tests::save_lock_child_helper",
+                "--nocapture",
+            ])
+            .env("EDITPAD_LOCK_CHILD_TARGET", &target)
+            .env("EDITPAD_LOCK_CHILD_READY", &ready)
+            .env("EDITPAD_LOCK_CHILD_RELEASE", &release)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("应能启动持有提交锁的子进程");
+
+        let ready_deadline = Instant::now() + Duration::from_secs(10);
+        while !ready.exists() {
+            if let Some(status) = child.try_wait().expect("查询锁子进程状态失败") {
+                panic!("锁子进程提前退出：{status:?}");
+            }
+            assert!(Instant::now() < ready_deadline, "等待子进程取得提交锁超时");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let waited = target.clone();
+        let waiter = std::thread::spawn(move || {
+            started_tx.send(()).unwrap();
+            let _guard = SaveCommitLock::acquire(&waited).expect("释放后父进程应能取得提交锁");
+            done_tx.send(()).unwrap();
+        });
+        started_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("父进程的等待线程应已启动");
+        assert!(
+            done_rx.recv_timeout(Duration::from_millis(200)).is_err(),
+            "子进程仍持有提交锁时，父进程不得进入提交区"
+        );
+
+        fs::write(&release, b"release").expect("应能写入放行标记");
+        done_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("子进程退出提交区后，父进程应继续");
+        let status = child.wait().expect("应能等待锁子进程退出");
+        assert!(status.success(), "锁子进程应正常退出：{status:?}");
+        waiter.join().expect("应能等待父进程锁线程结束");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 跨进程测试的子进程入口；不带环境变量时是普通空测试，不干扰常规套件。
+    #[test]
+    #[cfg(windows)]
+    fn save_lock_child_helper() {
+        use std::time::{Duration, Instant};
+
+        let Ok(target) = std::env::var("EDITPAD_LOCK_CHILD_TARGET") else {
+            return;
+        };
+        let ready = PathBuf::from(
+            std::env::var("EDITPAD_LOCK_CHILD_READY").expect("缺少子进程 ready 路径"),
+        );
+        let release = PathBuf::from(
+            std::env::var("EDITPAD_LOCK_CHILD_RELEASE").expect("缺少子进程 release 路径"),
+        );
+        let _guard = SaveCommitLock::acquire(Path::new(&target)).expect("子进程应能取得提交锁");
+        fs::write(&ready, b"ready").expect("子进程应能写入 ready 标记");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !release.exists() {
+            assert!(
+                Instant::now() < deadline,
+                "等待父进程放行标记超时，子进程将退出以释放锁"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     /// 目标被普通写句柄占用时，复核点必须拒写而不是覆盖。
     #[test]
     #[cfg(windows)]

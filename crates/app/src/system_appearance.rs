@@ -230,4 +230,16 @@ mod tests {
         assert_eq!(palette.warning, palette.text);
         assert_eq!(palette.danger, palette.text);
     }
+
+    #[test]
+    #[cfg(windows)]
+    fn windows_animation_preference_is_readable_and_mapped() {
+        let reduce_motion = imp::reduce_motion_enabled()
+            .expect("Windows 应能读取客户端区域动画开关（SPI_GETCLIENTAREAANIMATION）");
+        assert_eq!(
+            current_reduce_motion(),
+            reduce_motion,
+            "关闭动画才映射为减少动效"
+        );
+    }
 }
