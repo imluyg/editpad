@@ -1313,6 +1313,7 @@ fn fif_scan_dir_walks_tree_skips_binary_and_truncates() {
         max_files: 100,
         max_total_hits: max_total,
         max_hits_per_file: max_per,
+        filter: Default::default(),
     };
 
     let (results, truncated, failed) = fif_scan_dir(&mk(100, 100));
@@ -1924,6 +1925,7 @@ fn fif_scan_dir_counts_files_that_failed_to_match() {
         max_files: 100,
         max_total_hits: 100,
         max_hits_per_file: 100,
+        filter: Default::default(),
     };
 
     let (results, truncated, failed) = fif_scan_dir(&mk());
@@ -1934,6 +1936,48 @@ fn fif_scan_dir_counts_files_that_failed_to_match() {
     assert!(!truncated, "触限不是封顶，两件事分开记");
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn fif_filter_edits_rescan_and_invalidate_replacement_preview() {
+    let dir = scratch_dir("fif-filter-rescan");
+    fs_create_dir_all(&dir);
+    let mut app = loaded_txt_app();
+    app.fif_visible = true;
+    app.find_visible = true;
+    app.find_query = "needle".into();
+    app.fif_dir = Some(dir);
+    app.fif_scan = Some(42);
+    app.fif_preview_seq = 7;
+    app.fif_preview_scan = Some(7);
+    app.fif_replace_preview = Some(Default::default());
+
+    dispatch(
+        &mut app,
+        Message::FifIncludeChanged("*.rs; *.md, build/**\n".into()),
+    );
+    assert_eq!(app.fif_include, "*.rs; *.md, build/**\n");
+    assert_ne!(app.fif_scan, Some(42), "包含变化必须排队新一代扫描");
+    assert!(app.fif_scan.is_some());
+    assert_eq!(app.fif_preview_seq, 8, "旧替换预览立即作废");
+    assert!(app.fif_replace_preview.is_none());
+    assert!(app.fif_preview_scan.is_none());
+
+    app.fif_scan = Some(43);
+    app.fif_preview_seq = 9;
+    app.fif_replace_preview = Some(Default::default());
+    dispatch(&mut app, Message::FifExcludeChanged("dist/**".into()));
+    assert_eq!(app.fif_exclude, "dist/**");
+    assert_ne!(app.fif_scan, Some(43), "排除变化同样触发重扫");
+    assert!(app.fif_scan.is_some());
+    assert_eq!(app.fif_preview_seq, 10);
+    assert!(app.fif_replace_preview.is_none());
+
+    assert_eq!(
+        crate::find_scan::split_filter_patterns("*.rs; *.md, build/**\n\n  "),
+        vec!["*.rs", "*.md", "build/**"],
+        "分号、逗号和换行分隔，空项丢弃"
+    );
 }
 
 #[test]
@@ -2207,6 +2251,7 @@ fn fif_scan_dir_boundary_dirs_encodings_and_regex() {
         max_files: 100,
         max_total_hits: 100,
         max_hits_per_file: 100,
+        filter: Default::default(),
     };
 
     // 空目录：空结果、无截断

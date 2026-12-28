@@ -40,8 +40,8 @@ pub use document::{trim_line_breaks, Document, LineEnding};
 pub use encoding::{ByteOrder, TextEncoding};
 pub use error::CoreError;
 pub use find_in_files::{
-    filter_whole_word_text, find_in_file, find_in_file_with, walk_files, FifMatcher, WalkOutput,
-    IGNORED_DIRS, MAX_SCAN_FILE_BYTES, MAX_WALK_DEPTH,
+    filter_whole_word_text, find_in_file, find_in_file_with, walk_files, walk_files_filtered,
+    FifMatcher, WalkFilter, WalkOutput, IGNORED_DIRS, MAX_SCAN_FILE_BYTES, MAX_WALK_DEPTH,
 };
 pub use highlight::{
     available_syntax_names, block_comment_delims, first_line_language, line_comment_prefix,
@@ -100,7 +100,7 @@ pub use settings::{
 pub use snapshot::{
     clear_session, enforce_quota, heartbeat_page_selected, idle_heartbeat_page_selected,
     read_manifest, read_page, snapshot_dir, write_heartbeat_session, write_session, HeartbeatPage,
-    SessionManifest, SessionPage, SessionTab, HEARTBEAT_MAX_PAGE_BYTES,
+    SessionManifest, SessionPage, SessionTab, HEARTBEAT_MAX_PAGE_BYTES, IDLE_HEARTBEAT_FORCE_SECS,
     IDLE_HEARTBEAT_MAX_PAGE_BYTES, IDLE_HEARTBEAT_MIN_IDLE_SECS, SNAPSHOT_QUOTA_BYTES,
 };
 pub use stats::{is_han, TextStats};

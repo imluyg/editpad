@@ -145,7 +145,7 @@ pub fn lexical_path_key(path: &Path) -> String {
 
 /// FNV-1a 64b：无需依赖标准库哈希的随机种子（默认 SipHash 带随机 key，
 /// 跨进程不稳定，不可用于目录名）。
-fn fnv1a64(bytes: &[u8]) -> u64 {
+pub(crate) fn fnv1a64(bytes: &[u8]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for &b in bytes {
         hash ^= u64::from(b);

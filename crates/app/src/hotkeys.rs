@@ -309,6 +309,11 @@ pub(crate) const HOTKEY_ACTIONS: &[HotkeyAction] = &[
         desc: HkSaveAll,
     },
     HotkeyAction {
+        id: "show_help",
+        default_combos: &["F1"],
+        desc: HkShowHelp,
+    },
+    HotkeyAction {
         id: "recents",
         default_combos: &[],
         desc: MenuRecents,
@@ -1096,6 +1101,8 @@ pub(crate) fn dispatch_action(id: &str, mods: keyboard::Modifiers) -> Option<Mes
         "tool_table_to_tsv" => edit(EditOp::TableToDelimited('\t')),
         // P129：命令面板 / 快速标签切换
         "command_palette" => Some(Message::PaletteToggled(crate::state::PaletteMode::Commands)),
+        // F1：打开随包手册（开发树里回退到仓库 docs/manual.md）
+        "show_help" => Some(Message::OpenManual),
         "quick_switch_tab" => Some(Message::PaletteToggled(crate::state::PaletteMode::Tabs)),
         // P319：剪贴板历史 = 命令面板的第三种模式（同一条开关消息，
         // 打开/切换/关闭的口径与命令面板、快速切标签完全一致）

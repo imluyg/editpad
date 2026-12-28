@@ -45,17 +45,17 @@ The large-file acceptance fixture is not stored in the repository; generate it w
 ## Five-minute tour
 
 - **Open and save**: drop a file in or press `Ctrl+O`; `Ctrl+S` writes back to the source file and `Ctrl+Shift+S` saves a copy. Autosave after edits is off by default and can be enabled in Settings.
-- **Find, replace, and go to**: `Ctrl+F`, `Ctrl+H`, and `F12` cover in-page find/replace and Find in Files. Literal, whole-word, and regex modes are available; Go to Line accepts `line:column`.
+- **Find, replace, and go to**: `Ctrl+F`, `Ctrl+H`, and `F12` cover in-page find/replace and Find in Files. Literal, whole-word, and regex modes are available; Go to Line accepts `line:column`. Find in Files honors common `.gitignore` rules and accepts include/exclude globs.
 - **Command palette**: press `Ctrl+E` to search every command. Select a row and press `F4` to assign a shortcut immediately, without a detour through Settings.
 - **Everyday editing**: multi-tab, column blocks, multiple cursors, line operations, text conversions, JSON validation, Markdown preview, and document statistics are available from menus or the palette.
 - **Get work back**: tab context menus can pin or reopen recently closed pages; after an abnormal exit, startup offers to restore the unsaved workspace.
-- **Make it yours**: theme, font, indentation, autosave, backups, snapshots, and all shortcuts live in Settings; the interface can switch between Chinese and English.
+- **Make it yours**: choose Light, Dark, or Follow System; Windows High Contrast uses the system palette. Font, indentation, autosave, backups, snapshots, and all shortcuts live in Settings, and the interface can switch between Chinese and English. Press `F1` for the bundled user manual.
 
 ## Snapshots and safety boundaries
 
 By default, closing the window does not ask about each dirty page. Unsaved content is written to a local snapshot area, then the app exits; the next launch restores that session. **A snapshot is not a save**: it does not update the source file, so press `Ctrl+S` when the file itself must contain the changes. Settings → Session & Privacy can switch to asking every time, or disable snapshots and restore separately.
 
-While editing, dirty pages are checked every 10 seconds and changed content is incrementally written to snapshots. Pages larger than 16 MB are excluded from the regular periodic heartbeat, but after their content has been unchanged for about 30 seconds the next tick writes a whole-page idle snapshot (up to 64 MB per page). Pages larger than 64 MB are still written only on a normal exit. With continuous editing of a large page, or a page over 64 MB, a crash can still lose unsaved changes. See [Decision 0002](docs/decisions/0002-snapshots-and-close.md) and the manual for the boundaries. Snapshots are plaintext files in the local instance data directory; enable or disable them according to your privacy needs.
+While editing, dirty pages are checked every 10 seconds and changed content is incrementally written to snapshots. Pages larger than 16 MB are excluded from the regular heartbeat, but receive low-frequency whole-page snapshots: on the next tick after about 30 seconds without edits, or after 3 minutes of continuous editing (up to 256 MB per page). Pages over 256 MB are still written only on a normal exit. With continuous editing of a large page, a crash can still lose up to roughly the last 3 minutes of changes. See [Decision 0002](docs/decisions/0002-snapshots-and-close.md) and the manual for the boundaries. Snapshots are plaintext files in the local instance data directory; enable or disable them according to your privacy needs.
 
 Opening files through arguments (for example, a file association) prioritizes those files and does not replace the old session automatically. If the old snapshot still has unsaved content, a “Restore Alongside” entry appears at the top and the old snapshot is protected from the heartbeat until you decide.
 

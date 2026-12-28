@@ -65,8 +65,9 @@ fn menu_hints_follow_remaps_and_new_bindings_in_both_languages() {
     let mut app = Editpad::default();
     // 经生产录键入口改绑，而不是手写最终显示串。
     dispatch(&mut app, Message::HotkeyCaptureStarted("save"));
-    dispatch(&mut app, Message::HotkeyCaptureKey("F1".into()));
-    // 裸 F2/F3/F5~F12 多半已有动作；Ctrl+F 家族除了重做那条 Ctrl+F2 都空闲。
+    dispatch(&mut app, Message::HotkeyCaptureKey("Ctrl+F3".into()));
+    // 裸 F 键已有动作（F1 是使用手册）；Ctrl+F 家族除重做的 Ctrl+F2 外空闲，
+    // 重映射演练用未占用的 Ctrl+F3。
     dispatch(&mut app, Message::HotkeyCaptureStarted("undo"));
     dispatch(&mut app, Message::HotkeyCaptureKey("Ctrl+F7".into()));
     dispatch(&mut app, Message::HotkeyCaptureStarted("mark_hit_lines"));
@@ -76,7 +77,7 @@ fn menu_hints_follow_remaps_and_new_bindings_in_both_languages() {
     dispatch(&mut app, Message::HotkeyCaptureStarted("copy_file_path"));
     dispatch(&mut app, Message::HotkeyCaptureKey("Ctrl+F12".into()));
     let save = app.action_item_label(Key::MenuSave, false, "save");
-    assert_eq!(save, label_with(&app, Key::MenuSave, Some("F1")));
+    assert_eq!(save, label_with(&app, Key::MenuSave, Some("Ctrl+F3")));
     assert!(
         !save.contains("Ctrl+S"),
         "旧键已让出，菜单不能再提示：{save:?}"
@@ -102,7 +103,7 @@ fn menu_hints_follow_remaps_and_new_bindings_in_both_languages() {
     app.settings.language = editpad_core::Lang::En;
     assert_eq!(
         app.action_item_label(Key::MenuSave, false, "save"),
-        label_with(&app, Key::MenuSave, Some("F1"))
+        label_with(&app, Key::MenuSave, Some("Ctrl+F3"))
     );
     assert!(app
         .action_item_label(Key::MenuSave, false, "save")

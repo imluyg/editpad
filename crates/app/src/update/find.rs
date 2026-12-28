@@ -453,6 +453,15 @@ impl Editpad {
                 }
                 Task::none()
             }
+            // 包含/排除模式变化：与查询等条件一样重扫并作废旧预览
+            Message::FifIncludeChanged(value) => {
+                self.fif_include = value;
+                self.schedule_active_scan()
+            }
+            Message::FifExcludeChanged(value) => {
+                self.fif_exclude = value;
+                self.schedule_active_scan()
+            }
             // 目录扫描完成：seq 过期的结果丢弃（FindScanDone 同构）
             Message::FifScanDone(seq, results, truncated, failed) => {
                 if self.fif_scan == Some(seq) {

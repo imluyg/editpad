@@ -520,26 +520,26 @@ fn hotkey_capture_flow_persists_rejects_conflict_and_resets() {
     //   改用仍无主的功能键演练重映射流程（P126 后 Ctrl+Shift+V
     //   已成为打开所在文件夹默认键）；P124 后 Ctrl+Shift+E
     //   已成为行序反转默认键；B9 后 F6 已成为列编辑器默认键；
-    //   A8 后 F12 已成为在文件中查找默认键，演练键挪 F1）
+    //   A8 后 F12 已成为在文件中查找默认键；F1 也已成为使用手册默认键，演练键挪 Ctrl+Shift+1）
     dispatch(&mut app, Message::HotkeyCaptureStarted("save"));
     assert_eq!(app.hotkey_capture, Some("save"));
-    dispatch(&mut app, Message::HotkeyCaptureKey("F1".into()));
+    dispatch(&mut app, Message::HotkeyCaptureKey("Ctrl+Shift+1".into()));
     assert!(app.hotkey_capture.is_none());
     assert_eq!(
         app.settings.hotkeys.get("save").map(String::as_str),
-        Some("F1")
+        Some("Ctrl+Shift+1")
     );
     assert_eq!(
         editpad_core::Settings::load_from(&config)
             .hotkeys
             .get("save")
             .map(String::as_str),
-        Some("F1"),
+        Some("Ctrl+Shift+1"),
         "重映射必须即时落盘"
     );
 
     // 重映射后分发走新组合（save → Ctrl+Shift+E；分发读活重映射表）
-    let (mods, key) = parse_combo_for_test("F1");
+    let (mods, key) = parse_combo_for_test("Ctrl+Shift+1");
     assert!(matches!(
         handle_key(key, mods, &app.settings.hotkeys),
         Some(Message::SaveRequested)
@@ -552,7 +552,7 @@ fn hotkey_capture_flow_persists_rejects_conflict_and_resets() {
 
     // 冲突：把「打开」绑到已被 save 占用的组合 → 拒绝并保持捕获态
     dispatch(&mut app, Message::HotkeyCaptureStarted("open"));
-    dispatch(&mut app, Message::HotkeyCaptureKey("F1".into()));
+    dispatch(&mut app, Message::HotkeyCaptureKey("Ctrl+Shift+1".into()));
     assert_eq!(app.hotkey_capture, Some("open"), "冲突保持捕获态");
     assert!(
         app.status.contains("占用"),
@@ -577,10 +577,10 @@ fn hotkey_capture_flow_persists_rejects_conflict_and_resets() {
         matches!(handle_key_defaults(key, mods), Some(Message::SaveRequested)),
         "恢复默认后 Ctrl+S 回归保存"
     );
-    let (mods, key) = parse_combo_for_test("F1");
+    let (mods, key) = parse_combo_for_test("Ctrl+Shift+1");
     assert!(
         handle_key_defaults(key, mods).is_none(),
-        "恢复默认后 F1 不再触发保存"
+        "恢复默认后 Ctrl+Shift+1 不再触发保存"
     );
 
     std::fs::remove_dir_all(&dir).ok();
@@ -744,14 +744,14 @@ fn assigning_a_key_to_a_keyless_action_flips_that_row_off_the_hint() {
         "用例前提：P319 那条动作没有默认键 ⇒ 行上显示「未赋值」"
     );
     dispatch(&mut app, Message::HotkeyCaptureStarted("clip_history"));
-    dispatch(&mut app, Message::HotkeyCaptureKey("F1".into()));
+    dispatch(&mut app, Message::HotkeyCaptureKey("Ctrl+Shift+1".into()));
     assert_eq!(
         app.settings.hotkeys.get("clip_history").map(String::as_str),
-        Some("F1")
+        Some("Ctrl+Shift+1")
     );
     assert_eq!(
         desc(&app),
-        "F1",
+        "Ctrl+Shift+1",
         "赋完键行上要立刻显出这个键，不能再停在提示语——否则用户看不出刚按的键生效了"
     );
     // 反向一格：非法组合提交失败时，行上留住的仍是上一条生效值
@@ -759,7 +759,7 @@ fn assigning_a_key_to_a_keyless_action_flips_that_row_off_the_hint() {
     dispatch(&mut app, Message::HotkeyCaptureKey("alt+f4".into()));
     assert_eq!(
         desc(&app),
-        "F1",
+        "Ctrl+Shift+1",
         "非法组合不该把行改回「未赋值」，也不该留个空串"
     );
 }
@@ -807,17 +807,17 @@ fn the_first_synonym_default_key_is_still_a_conflict_too() {
 fn a_remapped_key_conflicts_and_the_vacated_default_frees_up() {
     let mut app = Editpad::default();
     dispatch(&mut app, Message::HotkeyCaptureStarted("save"));
-    dispatch(&mut app, Message::HotkeyCaptureKey("F1".into()));
+    dispatch(&mut app, Message::HotkeyCaptureKey("Ctrl+Shift+1".into()));
     assert_eq!(
         app.settings.hotkeys.get("save").map(String::as_str),
-        Some("F1"),
+        Some("Ctrl+Shift+1"),
         "前提：先给「保存」派一个注册表里无主的键"
     );
     dispatch(&mut app, Message::HotkeyCaptureStarted("clip_history"));
-    dispatch(&mut app, Message::HotkeyCaptureKey("F1".into()));
+    dispatch(&mut app, Message::HotkeyCaptureKey("Ctrl+Shift+1".into()));
     assert!(
         !app.settings.hotkeys.contains_key("clip_history"),
-        "F1 已被重映射占用 ⇒ 拦"
+        "Ctrl+Shift+1 已被重映射占用 ⇒ 拦"
     );
     // 同一份判据的另一头：重映射过的动作不再认领自己的默认键
     dispatch(&mut app, Message::HotkeyCaptureKey("Ctrl+S".into()));
@@ -1744,4 +1744,78 @@ fn diagnostics_actions_stay_local_and_do_not_copy_document_or_clipboard() {
     assert!(app.status_is_error);
     assert_eq!(app.status, app.t(editpad_core::Key::StLogFolderUnavailable));
     std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn theme_preference_cycles_and_follow_system_tracks_events() {
+    let dir = scratch_dir("theme-system");
+    let mut app = Editpad::default();
+    app.settings_path_override = Some(dir.join("config.toml"));
+    assert_eq!(app.settings.theme, editpad_core::settings::THEME_LIGHT);
+
+    dispatch(&mut app, Message::ThemePreferenceToggled);
+    assert_eq!(app.settings.theme, editpad_core::settings::THEME_DARK);
+    dispatch(&mut app, Message::ThemePreferenceToggled);
+    assert_eq!(app.settings.theme, editpad_core::settings::THEME_SYSTEM);
+
+    app.system_dark = true;
+    app.refresh_theme();
+    assert!(app.dark_mode);
+    assert_eq!(app.theme(), Theme::Dark);
+    dispatch(
+        &mut app,
+        Message::SystemThemeChanged(iced::theme::Mode::Light),
+    );
+    assert!(app.settings.is_system());
+    assert!(!app.system_dark && !app.dark_mode);
+    assert_eq!(app.theme(), Theme::Light);
+
+    // 快捷切换从当前生效态落到显式相反主题，不会在“跟随系统”里空转。
+    dispatch(&mut app, Message::ThemeToggled);
+    assert_eq!(app.settings.theme, editpad_core::settings::THEME_DARK);
+    assert!(app.dark_mode);
+    dispatch(
+        &mut app,
+        Message::SystemThemeChanged(iced::theme::Mode::Dark),
+    );
+    assert_eq!(app.theme(), Theme::Dark);
+}
+
+#[test]
+fn high_contrast_theme_uses_system_colors_and_plain_editor_text() {
+    let mut app = Editpad::default();
+    app.cur_handle
+        .borrow_mut()
+        .set_language_by_name(Some("Rust"));
+    app.high_contrast = Some(HighContrastColors {
+        background: [0, 0, 0],
+        text: [255, 255, 0],
+        highlight: [0, 255, 255],
+    });
+    app.refresh_theme();
+
+    let theme = app.theme();
+    assert!(matches!(theme, Theme::Custom(_)));
+    let palette = theme.palette();
+    assert_eq!(palette.background, Color::from_rgb8(0, 0, 0));
+    assert_eq!(palette.text, Color::from_rgb8(255, 255, 0));
+    assert_eq!(palette.primary, Color::from_rgb8(0, 255, 255));
+    let dialog = crate::settings_ui::settings_colors(&theme);
+    assert_eq!(dialog.card_bg, palette.background);
+    assert_eq!(dialog.text, palette.text);
+    assert_eq!(dialog.accent, palette.primary);
+
+    {
+        let ed = app.cur_handle.borrow();
+        assert!(ed.high_contrast);
+        assert!(
+            ed.highlight_runs(0, "fn main() {}").is_empty(),
+            "高对比度下正文应退回系统前景色，不叠语法色"
+        );
+        assert!(!ed.needs_paving());
+    }
+    app.high_contrast = None;
+    app.refresh_theme();
+    assert!(!app.cur_handle.borrow().high_contrast);
+    assert_eq!(app.theme(), Theme::Light);
 }

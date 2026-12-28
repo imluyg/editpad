@@ -394,6 +394,26 @@ pub(crate) struct SettingsColors {
 pub(crate) fn settings_colors(theme: &Theme) -> SettingsColors {
     let p = theme.palette();
     let dark = editor::luminance(p.text) > editor::luminance(p.background);
+    // 高对比度自定义主题：控件不混入米白/橄榄绿固定值，边线直接使用系统字色。
+    if matches!(theme, Theme::Custom(_)) {
+        return SettingsColors {
+            card_bg: p.background,
+            text: p.text,
+            desc: p.text,
+            separator: p.text,
+            accent: p.primary,
+            control_bg: p.background,
+            control_border: p.text,
+            hover: Color {
+                a: 0.22,
+                ..p.primary
+            },
+            selected_bg: Color {
+                a: 0.35,
+                ..p.primary
+            },
+        };
+    }
     if !dark {
         SettingsColors {
             card_bg: Color::from_rgb8(0xFA, 0xF8, 0xF0),
@@ -1001,17 +1021,17 @@ impl Editpad {
                 .into()
             }
             ROW_THEME => button(
-                text(if s.is_dark() {
-                    self.t(editpad_core::Key::ThemeDark)
-                } else {
-                    self.t(editpad_core::Key::ThemeLight)
+                text(match s.theme.as_str() {
+                    editpad_core::settings::THEME_DARK => self.t(editpad_core::Key::ThemeDark),
+                    editpad_core::settings::THEME_SYSTEM => self.t(editpad_core::Key::ThemeSystem),
+                    _ => self.t(editpad_core::Key::ThemeLight),
                 })
                 .size(uipx)
                 .font(uifont),
             )
             .padding([3, 12])
             .style(chrome_button_style)
-            .on_press(Message::ThemeToggled)
+            .on_press(Message::ThemePreferenceToggled)
             .into(),
             ROW_FONT_SIZE => self.settings_stepper(
                 format!("{:.0}", self.display_font_size()),

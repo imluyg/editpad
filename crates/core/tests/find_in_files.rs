@@ -7,8 +7,8 @@
 //! \r / \n 皆行界）、行首尾边界、跨行命中保留。
 
 use editpad_core::{
-    filter_whole_word_text, find_all, find_all_regex, find_in_file, walk_files, WalkOutput,
-    IGNORED_DIRS,
+    filter_whole_word_text, find_all, find_all_regex, find_in_file, walk_files,
+    walk_files_filtered, WalkFilter, WalkOutput, IGNORED_DIRS,
 };
 use std::path::PathBuf;
 
@@ -53,6 +53,21 @@ fn names(out: &WalkOutput) -> Vec<String> {
         .iter()
         .map(|p| p.file_name().unwrap().to_string_lossy().to_string())
         .collect()
+}
+
+fn rel_names(root: &std::path::Path, out: &WalkOutput) -> Vec<String> {
+    let mut names: Vec<String> = out
+        .files
+        .iter()
+        .map(|p| {
+            p.strip_prefix(root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/")
+        })
+        .collect();
+    names.sort();
+    names
 }
 
 // ---------- walk_files ----------
@@ -125,6 +140,127 @@ fn walk_files_nested_dirs_recursed_and_root_file_only_tree() {
     let missing = s.root.join("no_such_dir");
     let out = walk_files(&missing, 10);
     assert!(out.files.is_empty() && !out.truncated);
+}
+
+/// `.gitignore` 的注释/空行、锚定与尾斜杠、反选、`*`/`**` 和嵌套作用域；
+/// 内置噪音目录优先，不能被反选救回。
+#[test]
+fn walk_files_honors_gitignore_rules_and_nested_scopes() {
+    let s = Scratch::new("gitignore");
+    s.write(
+        ".gitignore",
+        "# comment\n\nignored.txt\n*.log\n!keep.log\n/root-only.tmp\nbuild/\nsub/*.gen\ntmp/*.txt\n!tmp/keep.txt\ndeep/**/target.txt\n**/cache/\nnode_modules/keep.txt\n",
+    );
+    s.write("ignored.txt", "x");
+    s.write("sub/ignored.txt", "x");
+    s.write("root-only.tmp", "x");
+    s.write("sub/root-only.tmp", "x");
+    s.write("a.log", "x");
+    s.write("keep.log", "x");
+    s.write("sub/keep.log", "x");
+    s.write("build/out.txt", "x");
+    s.write("sub/x.gen", "x");
+    s.write("sub/deep/x.gen", "x");
+    s.write("tmp/a.txt", "x");
+    s.write("tmp/keep.txt", "x");
+    s.write("tmp/deep/b.txt", "x");
+    s.write("deep/target.txt", "x");
+    s.write("deep/a/target.txt", "x");
+    s.write("deep/a/keep.txt", "x");
+    s.write("src/cache/c.txt", "x");
+    s.write("src/cache.txt", "x");
+    s.write("nested/.gitignore", "*.secret\n!allowed.secret\n");
+    s.write("nested/a.secret", "x");
+    s.write("nested/allowed.secret", "x");
+    s.write("nested/deeper/b.secret", "x");
+    s.write("nested/deeper/allowed.secret", "x");
+    s.write("node_modules/keep.txt", "x");
+
+    let out = walk_files(&s.root, 100);
+    assert!(!out.truncated);
+    assert_eq!(
+        rel_names(&s.root, &out),
+        vec![
+            ".gitignore",
+            "deep/a/keep.txt",
+            "keep.log",
+            "nested/.gitignore",
+            "nested/allowed.secret",
+            "nested/deeper/allowed.secret",
+            "src/cache.txt",
+            "sub/deep/x.gen",
+            "sub/keep.log",
+            "sub/root-only.tmp",
+            "tmp/deep/b.txt",
+            "tmp/keep.txt",
+        ],
+        "根规则与嵌套规则按作用域叠加；反选只救回未被目录忽略的项"
+    );
+}
+
+/// 用户包含/排除：无斜杠模式按末段匹配，含斜杠按相对根路径匹配；
+/// 排除目录整棵跳过；包含过滤后的文件才计入封顶。
+#[test]
+fn walk_files_filtered_applies_include_exclude_and_counts_only_kept_files() {
+    let s = Scratch::new("filter");
+    for rel in [
+        "a.rs",
+        "b.rs",
+        "c.md",
+        "sub/a.rs",
+        "sub/b.md",
+        "sub/deep/c.rs",
+        "vendor/v.rs",
+    ] {
+        s.write(rel, "x");
+    }
+
+    let only_mixed = WalkFilter {
+        include: vec!["[ab].rs".into(), "sub/*.md".into()],
+        exclude: vec!["sub/deep".into()],
+    };
+    let out = walk_files_filtered(&s.root, 100, &only_mixed);
+    assert_eq!(
+        rel_names(&s.root, &out),
+        vec!["a.rs", "b.rs", "sub/a.rs", "sub/b.md"],
+        "字符类、锚定包含与目录排除同时生效"
+    );
+    assert!(!out.truncated);
+
+    let narrowed = WalkFilter {
+        include: vec!["*.rs".into()],
+        exclude: vec!["vendor/**".into(), "sub".into()],
+    };
+    let out = walk_files_filtered(&s.root, 100, &narrowed);
+    assert_eq!(rel_names(&s.root, &out), vec!["a.rs", "b.rs"]);
+    let out = walk_files_filtered(&s.root, 2, &narrowed);
+    assert_eq!(out.files.len(), 2);
+    assert!(!out.truncated, "恰好等于封顶不算截断");
+
+    let include_missing = WalkFilter {
+        include: vec!["*.rs".into()],
+        exclude: vec!["sub".into(), "vendor".into()],
+    };
+    let out = walk_files_filtered(&s.root, 0, &include_missing);
+    assert!(out.truncated, "过滤后仍有候选文件时照常判截断");
+
+    let only_exclude = WalkFilter {
+        include: Vec::new(),
+        exclude: vec!["vendor/**".into()],
+    };
+    let out = walk_files_filtered(&s.root, 100, &only_exclude);
+    assert_eq!(
+        rel_names(&s.root, &out),
+        vec![
+            "a.rs",
+            "b.rs",
+            "c.md",
+            "sub/a.rs",
+            "sub/b.md",
+            "sub/deep/c.rs"
+        ],
+        "空包含 = 全部，仅排除 vendor"
+    );
 }
 
 // ---------- find_in_file ----------

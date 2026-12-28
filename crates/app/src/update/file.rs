@@ -8,6 +8,26 @@ use std::sync::Arc;
 
 use super::*;
 
+const MANUAL_URL: &str = "https://github.com/imluyg/editpad/blob/main/docs/manual.md";
+
+/// 随包手册优先：`editpad.exe` 旁的 `docs/manual.md`；开发构建回退到仓库文档。
+fn local_manual_path() -> Option<PathBuf> {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let bundled = dir.join("docs").join("manual.md");
+            if bundled.is_file() {
+                return Some(bundled);
+            }
+        }
+    }
+    let dev = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("docs")
+        .join("manual.md");
+    dev.is_file().then_some(dev)
+}
+
 impl Editpad {
     /// `update` 的**尾部钩子**（P354）：不忙且暂存里还攥着单实例转发来的路径，
     /// 就在这里接上打开链。
@@ -74,6 +94,16 @@ impl Editpad {
                 } else {
                     self.request_open(path)
                 }
+            }
+            // F1 / 设置菜单：本地随包手册优先，缺失时才退回在线文档
+            Message::OpenManual => {
+                if let Some(path) = local_manual_path() {
+                    return self.request_open(path);
+                }
+                if open_external(MANUAL_URL).is_err() {
+                    self.set_status_error(self.t(editpad_core::Key::StHelpOpenFailed).to_owned());
+                }
+                Task::none()
             }
             // P103：命令行排队打开的下一个文件。boot 首发；每次 Loaded
             // 结算（busy 归零）后续排，直到队列清空。与拖拽完全同一条打开
@@ -184,6 +214,7 @@ impl Editpad {
                             ed.set_language_by_name(language.as_deref());
                             // 语法主题随应用明暗档（浅底/深底配色必须一致）
                             ed.apply_highlight_theme(self.dark_mode);
+                            ed.set_high_contrast(self.high_contrast.is_some());
                             // P30：恢复任务的视图回填——光标与滚动回到
                             // 上次退出时的位置（无副作用定位入口）
                             if let Some((line, col, scroll_top, scroll_left)) = pending_view {

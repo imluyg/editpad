@@ -691,6 +691,10 @@ impl Editpad {
                     .push(item(
                         backup_label,
                         interactive.then_some(Message::SettingsBackupModeToggled),
+                    ))
+                    .push(item(
+                        self.action_item_label(editpad_core::Key::MenuManual, false, "show_help"),
+                        interactive.then_some(Message::OpenManual),
                     ));
             }
         }

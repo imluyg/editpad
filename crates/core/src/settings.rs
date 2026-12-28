@@ -34,9 +34,10 @@ pub struct RecentView {
     pub scroll_top: f32,
 }
 
-/// 主题的唯二合法取值；其他值在加载时归一为 [`THEME_LIGHT`]。
+/// 主题的合法取值：显式浅色/深色，或跟随系统；其他值在加载时归一为 [`THEME_LIGHT`]。
 pub const THEME_LIGHT: &str = "light";
 pub const THEME_DARK: &str = "dark";
+pub const THEME_SYSTEM: &str = "system";
 
 /// P154：界面语言的唯二合法取值（P155 起类型化为 [`crate::lang::Lang`]）；
 /// 其他值在加载时归一为 [`LANG_ZH_CN`]。
@@ -745,7 +746,7 @@ impl Settings {
             self.autosave_enabled = false;
             self.settings_version = 1;
         }
-        if self.theme != THEME_LIGHT && self.theme != THEME_DARK {
+        if self.theme != THEME_LIGHT && self.theme != THEME_DARK && self.theme != THEME_SYSTEM {
             self.theme = THEME_LIGHT.to_string();
         }
         // P154/P155：界面语言（`Lang` 的反序列化已把未知短码归一为默认语言，
@@ -864,6 +865,11 @@ impl Settings {
         self.theme == THEME_DARK
     }
 
+    /// 主题是否跟随系统。显式深色仍由 [`Self::is_dark`] 判定；两者互斥。
+    pub fn is_system(&self) -> bool {
+        self.theme == THEME_SYSTEM
+    }
+
     /// M2/I1：生效制表符宽度（列）；自动档按历史值显示 4 列。
     pub fn effective_tab_width(&self) -> usize {
         resolved_tab_width(self.tab_width)
@@ -872,6 +878,14 @@ impl Settings {
     /// 切换主题，写回的总是规范字符串 `"light"` / `"dark"`。
     pub fn set_theme(&mut self, dark: bool) {
         self.theme = if dark { THEME_DARK } else { THEME_LIGHT }.to_string();
+    }
+
+    /// 写入三种主题偏好之一；非法值按浅色处理。
+    pub fn set_theme_mode(&mut self, mode: &str) {
+        self.theme = match mode {
+            THEME_DARK | THEME_SYSTEM => mode.to_string(),
+            _ => THEME_LIGHT.to_string(),
+        };
     }
 
     /// P154/P155：设置界面语言。
@@ -1461,6 +1475,13 @@ mod tests {
         assert_eq!(s.theme, "dark");
         s.set_theme(false);
         assert_eq!(s.theme, "light");
+
+        s.set_theme_mode(THEME_SYSTEM);
+        assert!(s.is_system());
+        assert!(!s.is_dark());
+        assert_eq!(s.theme, THEME_SYSTEM);
+        s.set_theme_mode("bogus");
+        assert_eq!(s.theme, THEME_LIGHT);
 
         s.set_theme(true);
         s.font_size = 20.5;

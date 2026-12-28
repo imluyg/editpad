@@ -504,13 +504,21 @@ impl Editpad {
                 editpad_core::snapshot::clear_session(&dir);
             }
         }
-        let dark_mode = settings.is_dark();
+        let system_dark = crate::system_appearance::initial_system_dark();
+        let high_contrast = crate::system_appearance::current_high_contrast();
+        let dark_mode = match settings.theme.as_str() {
+            editpad_core::settings::THEME_DARK => true,
+            editpad_core::settings::THEME_SYSTEM => system_dark,
+            _ => false,
+        };
         // 设置里的字号可能未归一（旧配置/手改），boot 时按同一规则 clamp
         let font_size = editor::normalize_font_size(settings.font_size);
         let mut state = Self {
             launch,
             settings,
             dark_mode,
+            system_dark,
+            high_contrast,
             available_fonts,
             active_font_family: active_font_family.map(leak_font_family),
             ui_font_family,
@@ -523,6 +531,7 @@ impl Editpad {
         // M2/I2：boot 初始页走 Self::default() 的 Tab::empty()，不经过 fresh_tab；
         // 在这里同口径补下发，后续建页/恢复页各自经 fresh_tab。
         state.sync_tab_settings_to_tabs();
+        state.refresh_theme();
         {
             let mut ed = state.cur_handle.borrow_mut();
             ed.set_font_size(font_size);
@@ -591,6 +600,12 @@ impl Editpad {
         // P149：轮询节拍已改订阅时钟驱动（见 subscription），boot 不再起链。
         // 注：窗口标题栏图标（第 76 轮用户点单）在 main() 的
         // `.window(Settings { icon })` 声明期下发（见 window_title_icon）
+        // 系统明暗的 iced 事件订阅负责后续变化；启动时再主动取一次，
+        // 让非 Windows 平台无需等到用户切换系统外观才进入跟随状态。
+        let boot_task = Task::batch([
+            boot_task,
+            iced::system::theme().map(Message::SystemThemeChanged),
+        ]);
         (state, boot_task)
     }
 
@@ -841,6 +856,9 @@ impl Editpad {
             | Message::HotkeyCaptureCancel
             | Message::HotkeysResetAll
             | Message::ThemeToggled
+            | Message::ThemePreferenceToggled
+            | Message::SystemThemeChanged(..)
+            | Message::HighContrastChanged(..)
             | Message::LanguageToggled
             | Message::LanguageOptionSelected(..)
             | Message::FontSizeDelta(..)
@@ -870,6 +888,7 @@ impl Editpad {
             | Message::FontFilterChanged(..) => self.update_settings(message),
             // ---------- 文件：打开/保存/编码/行尾/拖放/外部变更 ----------
             Message::OpenRequested
+            | Message::OpenManual
             | Message::FileChosen(..)
             | Message::FileDropped(..)
             | Message::OpenNextCliFile
@@ -962,6 +981,8 @@ impl Editpad {
             | Message::FindInFilesToggled
             | Message::FifBrowseFolder
             | Message::FifDirPicked(..)
+            | Message::FifIncludeChanged(..)
+            | Message::FifExcludeChanged(..)
             | Message::FifScanDone(..)
             | Message::FifGoto(..)
             | Message::FifPreviewReplace
@@ -1436,6 +1457,17 @@ impl Editpad {
         } else {
             Subscription::none()
         };
+        // 系统明暗由 winit 主题事件驱动；高对比度没有窗口事件，Windows 用
+        // 低频比较流，只有配色变化才发消息（普通平台直接不订阅）。
+        let system_theme = iced::system::theme_changes().map(Message::SystemThemeChanged);
+        let appearance_change = if cfg!(windows) {
+            Subscription::run_with(
+                crate::system_appearance::APPEARANCE_POLL,
+                crate::system_appearance::appearance_stream,
+            )
+        } else {
+            Subscription::none()
+        };
         // P10 的查找扫描走 Task::perform（见 schedule_find_scan），不经订阅
         // 0.14 没有 keyboard::on_key_press 了，用 listen_with 手动过滤按键；
         // 同一条流顺带捕获拖拽文件（FileDropped；FileHovered 忽略）。
@@ -1475,6 +1507,8 @@ impl Editpad {
             heartbeat,
             monitor,
             pending_open,
+            system_theme,
+            appearance_change,
         ])
     }
 

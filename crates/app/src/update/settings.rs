@@ -202,15 +202,35 @@ impl Editpad {
             }
             // ---------- 外观 ----------
             Message::ThemeToggled => {
-                self.dark_mode = !self.dark_mode;
-                self.settings.set_theme(self.dark_mode);
+                // 快捷切换始终落到显式浅/深，不把用户困在“跟随系统”的循环里
+                let target_dark = !self.dark_mode;
+                self.settings.set_theme(target_dark);
                 self.persist_settings();
-                // 全部标签页的语法高亮随主题换档（新代次作废在途补建，
-                // 下一帧按新主题重铺/重算可视区配色）
-                let dark = self.dark_mode;
-                for tab in &self.tabs {
-                    tab.editor.borrow_mut().apply_highlight_theme(dark);
+                self.refresh_theme();
+                Task::none()
+            }
+            // 设置页主题按钮：浅色 → 深色 → 跟随系统
+            Message::ThemePreferenceToggled => {
+                let next = match self.settings.theme.as_str() {
+                    editpad_core::settings::THEME_LIGHT => editpad_core::settings::THEME_DARK,
+                    editpad_core::settings::THEME_DARK => editpad_core::settings::THEME_SYSTEM,
+                    _ => editpad_core::settings::THEME_LIGHT,
+                };
+                self.settings.set_theme_mode(next);
+                self.persist_settings();
+                self.refresh_theme();
+                Task::none()
+            }
+            Message::SystemThemeChanged(mode) => {
+                self.system_dark = matches!(mode, iced::theme::Mode::Dark);
+                if self.settings.is_system() {
+                    self.refresh_theme();
                 }
+                Task::none()
+            }
+            Message::HighContrastChanged(colors) => {
+                self.high_contrast = colors;
+                self.refresh_theme();
                 Task::none()
             }
             // P155：界面语言选择（下拉框）——与 P154 的循环按钮同一条链路，

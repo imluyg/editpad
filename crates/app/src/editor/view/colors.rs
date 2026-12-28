@@ -69,6 +69,32 @@ impl EditorColors {
     /// （行号栏背景=背景提亮、行号/正文/光标/预编辑统一用 palette.text）。
     pub(super) fn resolve(theme: &Theme) -> Self {
         let palette = theme.palette();
+        // 高对比度自定义面：所有辅助色只从系统底/字/高亮三色派生，正文用
+        // 系统字色；不再混入浅色主题的固定蓝/黄或半透明灰字。
+        if matches!(theme, Theme::Custom(_)) {
+            let bg = palette.background;
+            let text = palette.text;
+            let primary = palette.primary;
+            return Self {
+                selection: Color { a: 0.65, ..primary },
+                caret: text,
+                gutter_bg: bg,
+                gutter_text: text,
+                preedit_text: text,
+                preedit_underline: Color { a: 0.8, ..text },
+                scrollbar_track: Color { a: 0.20, ..text },
+                scrollbar_thumb: text,
+                bookmark: text,
+                bracket: primary,
+                find: Color { a: 0.35, ..text },
+                indent_guide: Color { a: 0.45, ..text },
+                edge_ruler: Color { a: 0.70, ..text },
+                link_underline: primary,
+                invisibles: Color { a: 0.70, ..text },
+                change_mark: primary,
+                change_gap: Color { a: 0.60, ..primary },
+            };
+        }
         // 前景比背景亮 → 视为深色主题（不依赖具体主题枚举，Custom 也适用）
         let dark = luminance(palette.text) > luminance(palette.background);
         if !dark {

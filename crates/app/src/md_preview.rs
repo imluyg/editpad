@@ -27,11 +27,24 @@ pub(crate) struct MdInk {
     quote: Color,
     link: Color,
     box_border: Color,
+    /// 高对比度：预览不用淡化/混色与语法色，只用系统前景与背景。
+    high_contrast: bool,
 }
 
 impl MdInk {
     fn of(theme: Theme) -> Self {
         let p = theme.palette();
+        if matches!(theme, Theme::Custom(_)) {
+            return Self {
+                text: p.text,
+                code: p.text,
+                code_bg: p.background,
+                quote: p.text,
+                link: p.primary,
+                box_border: p.text,
+                high_contrast: true,
+            };
+        }
         Self {
             text: p.text,
             code: mix(p.text, p.primary, 0.6),
@@ -39,6 +52,7 @@ impl MdInk {
             quote: mix(p.text, p.background, 0.3),
             link: p.primary,
             box_border: mix(p.background, p.text, 0.18),
+            high_contrast: false,
         }
     }
 }
@@ -347,7 +361,9 @@ pub(crate) fn markdown_preview_element(
     geometry: &MdGeometry,
     copy_label: &'static str,
 ) -> Element<'static, Message> {
-    let dark = matches!(theme, Theme::Dark);
+    // 自定义高对比度主题也按实际前后景亮度判定明暗，不能只看内置枚举。
+    let dark = crate::editor::luminance(theme.palette().text)
+        > crate::editor::luminance(theme.palette().background);
     let ink = MdInk::of(theme);
     // 整次建树共享一份着色额度（见 `MdColorBudget`）
     let color_budget = MdColorBudget(std::cell::Cell::new(MD_COLOR_LINE_BUDGET));
@@ -629,12 +645,13 @@ fn build_block(
             col.into()
         }
         MdBlock::CodeBlock { lines, lang } => {
-            let body = Rich::with_spans(code_block_spans(
+            let body = Rich::with_spans(code_block_spans_with(
                 lines,
                 lang.as_deref(),
                 base,
                 dark,
                 color_budget,
+                ink.high_contrast.then_some(ink.text),
             ))
             .size(scaled(14.0))
             .width(Fill)
@@ -1496,6 +1513,7 @@ impl MdColorBudget {
 /// 连续逐行 ≈75 µs，比精确路径快 2.7 倍；取舍＝跨 anchor 的前几行可能错色，
 /// 而正文编辑器里那份仍是精确上色）；② 一次建树一个**总行数额度**
 /// （[`MD_COLOR_LINE_BUDGET`]），额度用尽后的块整块素色 ⇒ 着色成本封顶。
+#[cfg(test)]
 pub(crate) fn code_block_spans(
     lines: &[String],
     lang: Option<&str>,
@@ -1503,20 +1521,38 @@ pub(crate) fn code_block_spans(
     dark: bool,
     budget: &MdColorBudget,
 ) -> Vec<TextSpan<'static, LinkTarget>> {
+    code_block_spans_with(lines, lang, base, dark, budget, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn code_block_spans_with(
+    lines: &[String],
+    lang: Option<&str>,
+    base: Font,
+    dark: bool,
+    budget: &MdColorBudget,
+    high_contrast: Option<Color>,
+) -> Vec<TextSpan<'static, LinkTarget>> {
     let ink = MdInk::of(if dark { Theme::Dark } else { Theme::Light });
     // 先领额度：额度为 0 时连高亮器都不必构造
-    let colored_allowed = budget.take(lines.len());
+    let colored_allowed = if high_contrast.is_some() {
+        0
+    } else {
+        budget.take(lines.len())
+    };
 
     // 认法搬进 core（2026-10-16 档1）：这里曾自写一套「扩展名 + 首字母大写的名」，
     // 与 core 的别名表两套 ⇒ 围栏里 `toml`/`ini`/`log`/`dockerfile` 走不到别名，
     // `shell`/`console` 这类真名又因大小写敏感对不上，那些块整块素色。
     let mut hl = lang
+        .filter(|_| high_contrast.is_none())
         .and_then(editpad_core::resolve_fence_language)
         .and_then(|name| editpad_core::LazyHighlighter::new_by_name(&name));
     if let Some(h) = hl.as_mut() {
         h.set_dark_mode(dark);
     }
-    let plain = [ink.text.r, ink.text.g, ink.text.b, 1.0];
+    let text_color = high_contrast.unwrap_or(ink.text);
+    let plain = [text_color.r, text_color.g, text_color.b, 1.0];
     let mut text_of = |idx: usize| lines.get(idx).cloned().unwrap_or_default();
 
     let mut spans: Vec<TextSpan<'static, LinkTarget>> = Vec::new();

@@ -511,7 +511,32 @@ impl Editpad {
                 );
             }
             let replace_row = replace_row.spacing(8).align_y(Alignment::Center);
-            column![dir_row, replace_row].spacing(6).width(Fill).into()
+            let filter_row = row![
+                text_input(
+                    self.t(editpad_core::Key::FifIncludePlaceholder),
+                    &self.fif_include
+                )
+                .size(uipx)
+                .font(uifont)
+                .on_input(Message::FifIncludeChanged)
+                .style(move |theme, status| find_input_style(theme, status, dim))
+                .width(Fill),
+                text_input(
+                    self.t(editpad_core::Key::FifExcludePlaceholder),
+                    &self.fif_exclude
+                )
+                .size(uipx)
+                .font(uifont)
+                .on_input(Message::FifExcludeChanged)
+                .style(move |theme, status| find_input_style(theme, status, dim))
+                .width(Fill),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+            column![dir_row, filter_row, replace_row]
+                .spacing(6)
+                .width(Fill)
+                .into()
         } else {
             row![
                 text_input(

@@ -284,7 +284,7 @@ fn monitoring_an_untitled_page_is_refused_and_says_save_first() {
 }
 
 /// 置脏页的快照保护必须可从常驻徽标判断；设置关闭、Secondary、待裁决
-/// 都要落回“无快照”，16–64 MB 则明确显示“空闲快照”，不能笼统写成“已保护”。
+/// 都要落回“无快照”，16–256 MB 则明确显示“低频快照”，不能笼统写成“已保护”。
 #[test]
 fn snapshot_protection_badge_tracks_coverage_boundaries() {
     let mut app = loaded_txt_app();
@@ -329,25 +329,25 @@ fn snapshot_protection_badge_tracks_coverage_boundaries() {
     assert_eq!(app.snapshot_protection(), SnapshotProtection::Secondary);
     app.launch = LaunchPlan::default();
 
-    // 17 MB = 超过 16 MB 但仍在 64 MB 上限内：只有停止编辑后的空闲低频快照。
+    // 17 MB = 超过 16 MB 但仍在 256 MB 上限内：低频快照，非普通心跳。
     let big = Document::from_str(&"a".repeat(17_000_000));
     app.cur_handle.borrow_mut().reset_document(big);
     app.tabs[0].dirty = true;
-    assert_eq!(app.snapshot_protection(), SnapshotProtection::IdleSnapshot);
+    assert_eq!(app.snapshot_protection(), SnapshotProtection::LowFrequency);
     assert_eq!(
         app.snapshot_protection_badge(),
-        Some(Key::StatusSnapshotIdleBadge.text(Lang::ZhCn))
+        Some(Key::StatusSnapshotLowFrequencyBadge.text(Lang::ZhCn))
     );
     app.settings.language = Lang::En;
     assert_eq!(
         app.snapshot_protection_badge(),
-        Some(Key::StatusSnapshotIdleBadge.text(Lang::En))
+        Some(Key::StatusSnapshotLowFrequencyBadge.text(Lang::En))
     );
 
     for key in [
         Key::StatusSnapshotProtectedBadge,
         Key::StatusSnapshotUnprotectedBadge,
-        Key::StatusSnapshotIdleBadge,
+        Key::StatusSnapshotLowFrequencyBadge,
     ] {
         let zh = key.text(Lang::ZhCn);
         let en = key.text(Lang::En);

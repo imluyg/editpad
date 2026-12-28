@@ -2,7 +2,7 @@
 
 use super::*;
 use editpad_core::{Document, LineEnding, TextEncoding as TE};
-use iced::keyboard::{self, Modifiers};
+use iced::keyboard::Modifiers;
 
 fn legacy_fixtures() -> [(TE, &'static [u8], &'static str); 4] {
     [
@@ -181,7 +181,7 @@ fn e3_reopen_command_is_discoverable_bilingual_keyless_and_bindable() {
     );
     dispatch(&mut app, Message::CancelLoad);
 
-    // 可赋键：F1 无默认占用；赋上后真实按键通道走到同一消息。
+    // 可赋键：Ctrl+Shift+1 无默认占用；赋上后真实按键通道走到同一消息。
     let mut bind = Editpad::default();
     let cfg = scratch_dir("e3-hotkey-config").join("config.toml");
     bind.settings_path_override = Some(cfg);
@@ -189,20 +189,16 @@ fn e3_reopen_command_is_discoverable_bilingual_keyless_and_bindable() {
         &mut bind,
         Message::HotkeyCaptureStarted("reopen_with_encoding"),
     );
-    dispatch(&mut bind, Message::HotkeyCaptureKey("F1".into()));
+    dispatch(&mut bind, Message::HotkeyCaptureKey("Ctrl+Shift+1".into()));
     assert_eq!(
         bind.settings
             .hotkeys
             .get("reopen_with_encoding")
             .map(String::as_str),
-        Some("F1")
+        Some("Ctrl+Shift+1")
     );
-    let routed = handle_key(
-        keyboard::Key::Named(keyboard::key::Named::F1),
-        Modifiers::empty(),
-        &bind.settings.hotkeys,
-    )
-    .expect("F1 应命中重映射");
+    let (mods, key) = parse_combo_for_test("Ctrl+Shift+1");
+    let routed = handle_key(key, mods, &bind.settings.hotkeys).expect("Ctrl+Shift+1 应命中重映射");
     assert!(matches!(routed, Message::ReopenEncodingMenu));
     // 仍保留这条不是 SaveEncoding 菜单项的事实：面板选择不写保存偏好。
     let (mut pref_app, _) = seed_named_app("e3-no-pref", "内容", "UTF-8");

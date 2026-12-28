@@ -95,13 +95,38 @@ pub(crate) use super::chrome_styles::{
 };
 
 impl Editpad {
-    /// 应用主题（boot 从设置读入，工具栏可切换）。
+    /// 设置偏好与当前系统明暗合成的生效明暗档。
+    pub(crate) fn resolved_dark_mode(&self) -> bool {
+        match self.settings.theme.as_str() {
+            editpad_core::settings::THEME_DARK => true,
+            editpad_core::settings::THEME_SYSTEM => self.system_dark,
+            _ => false,
+        }
+    }
+
+    /// 应用主题；高对比度由系统配色生成自定义 palette，显式浅/深主题保持原样。
     pub(crate) fn theme(&self) -> Theme {
-        if self.dark_mode {
+        if let Some(colors) = self.high_contrast {
+            colors.theme()
+        } else if self.dark_mode {
             Theme::Dark
         } else {
             Theme::Light
         }
+    }
+
+    /// 重新解析主题并下发到所有页面；Markdown 预览代次同时推进，避免
+    /// 高对比度切换只换 palette 却命中旧的块/widget 缓存。
+    pub(crate) fn refresh_theme(&mut self) {
+        self.dark_mode = self.resolved_dark_mode();
+        let high_contrast = self.high_contrast.is_some();
+        for tab in &mut self.tabs {
+            let mut ed = tab.editor.borrow_mut();
+            ed.apply_highlight_theme(self.dark_mode);
+            ed.set_high_contrast(high_contrast);
+        }
+        self.md_preview_seq
+            .set(self.md_preview_seq.get().wrapping_add(1));
     }
 
     /// 设置里归一后的当前字号（显示与按钮可用性判断都用它）。
@@ -1006,11 +1031,11 @@ impl Editpad {
             }
         }
 
-        // 大文档保护边界：16–64 MB 只在停止编辑后写低频快照，超过 64 MB
-        // 不写周期快照。两种边界都持续说明并给出一键保存出口；正常退出
-        // 仍会写入快照。
+        // 大文档保护边界：16–256 MB 走低频快照（空闲或持续编辑满时限），
+        // 超过 256 MB 不写周期快照。两种边界都持续说明并给出一键保存出口；
+        // 正常退出仍会写入快照。
         let large_hint = match self.snapshot_protection() {
-            SnapshotProtection::IdleSnapshot => Some(editpad_core::Key::StLargePageIdleSnapshot),
+            SnapshotProtection::LowFrequency => Some(editpad_core::Key::StLargePageLowFrequency),
             SnapshotProtection::Oversized => Some(editpad_core::Key::StLargePageNoHeartbeat),
             _ => None,
         };
@@ -1082,14 +1107,16 @@ impl Editpad {
         if !self.status.is_empty() {
             // 错误（红色 ⚠）与普通信息（主题文字色，无警号）区分渲染：
             // 信息持久化后满屏红字会放大无关紧要的提示
+            let palette = self.theme().palette();
             let (icon, color) = if self.status_is_error {
-                ("⚠ ", [0.9, 0.25, 0.25])
-            } else {
-                let palette = if self.dark_mode {
-                    Theme::Dark.palette()
+                if self.high_contrast.is_some() {
+                    // 高对比度只信系统字色；错误语义由 ⚠ 前缀承担，不靠红绿
+                    let Color { r, g, b, .. } = palette.text;
+                    ("⚠ ", [r, g, b])
                 } else {
-                    Theme::Light.palette()
-                };
+                    ("⚠ ", [0.9, 0.25, 0.25])
+                }
+            } else {
                 let Color { r, g, b, .. } = palette.text;
                 ("", [r, g, b])
             };
@@ -1113,11 +1140,7 @@ impl Editpad {
         // ⚠️ 第 71 轮勘误：竖线禁用 rule::vertical——iced 0.14 的
         // vertical rule 在 Row 内长度默认 Fill，会把整条状态栏撑满剩余
         // 高度（用户实测截图暴露）；改为 1px 定宽定高的 container 竖条。
-        let palette = if self.dark_mode {
-            Theme::Dark.palette()
-        } else {
-            Theme::Light.palette()
-        };
+        let palette = self.theme().palette();
         let sep_color = Color {
             a: 0.30,
             ..palette.text

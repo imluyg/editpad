@@ -22,6 +22,16 @@ editpad-core.workspace = true
 # 版本声明统一上收 workspace.dependencies（D-2，理由见根 Cargo.toml）。
 tiny-skia.workspace = true
 iced_graphics.workspace = true
+
+# 系统明暗与 Windows 高对比度：复用 core 已引入的 windows-sys 版本，只多开
+# 注册表、系统参数与系统色 API 的 feature，不新增包。
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Graphics_Gdi",
+    "Win32_System_Registry",
+    "Win32_UI_Accessibility",
+    "Win32_UI_WindowsAndMessaging",
+] }
 # 第 63 轮 F5 插入日期时间：曾尝试直连 time+local-offset 特性——该特性
 # 会拉新的可选依赖 num_threads，离线环境（SSL 代理限制）无法解析，
 # 故改为 core 层直接 FFI kernel32!GetLocalTime（见 editor/core.rs）。

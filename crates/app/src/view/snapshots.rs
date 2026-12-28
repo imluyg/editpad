@@ -15,9 +15,9 @@ pub(crate) enum SnapshotProtection {
     Secondary,
     /// 旧会话待裁决，心跳冻结。
     PendingRecovery,
-    /// 超过常规心搏上限但仍在空闲低频快照上限内：停止编辑后才会写入。
-    IdleSnapshot,
-    /// 超过空闲低频快照的单页上限，只在正常退出时写入。
+    /// 超过常规心搏上限但仍在低频快照上限内：停止编辑后或连续编辑满时限写入。
+    LowFrequency,
+    /// 超过低频快照的单页上限，只在正常退出时写入。
     Oversized,
     /// 进入下一拍心跳后会写入内容。
     Protected,
@@ -48,7 +48,7 @@ impl Editpad {
             return SnapshotProtection::Oversized;
         }
         if bytes > editpad_core::snapshot::HEARTBEAT_MAX_PAGE_BYTES {
-            return SnapshotProtection::IdleSnapshot;
+            return SnapshotProtection::LowFrequency;
         }
         SnapshotProtection::Protected
     }
@@ -62,8 +62,8 @@ impl Editpad {
             SnapshotProtection::Protected => {
                 Some(self.t(editpad_core::Key::StatusSnapshotProtectedBadge))
             }
-            SnapshotProtection::IdleSnapshot => {
-                Some(self.t(editpad_core::Key::StatusSnapshotIdleBadge))
+            SnapshotProtection::LowFrequency => {
+                Some(self.t(editpad_core::Key::StatusSnapshotLowFrequencyBadge))
             }
             SnapshotProtection::Disabled
             | SnapshotProtection::Secondary
@@ -111,7 +111,7 @@ impl Editpad {
     /// 心跳选页：返回需要**重写内容**的 (派发时刻下标, 页 id, 派发时刻版本)
     /// 列表。判定核心在 core 的 [`editpad_core::snapshot::heartbeat_page_selected`]：
     /// 置脏 + 未超常规上限（按 rope 真实字节数）+ 版本自上次快照有推进；
-    /// 大页另走空闲低频谓词，每拍至多带一页。
+    /// 大页另走空闲/强制低频谓词，每拍至多带一页。
     pub(super) fn heartbeat_plan(&self, now: std::time::Instant) -> Vec<(usize, u64, u64)> {
         let mut plan = self
             .tabs
@@ -139,6 +139,9 @@ impl Editpad {
                 .map_or(std::time::Duration::MAX, |since| {
                     now.saturating_duration_since(since)
                 });
+            let unsnapshotted = t
+                .large_unsnapshotted_since
+                .map(|since| now.saturating_duration_since(since).as_secs());
             let last = t.heartbeat_snap.as_ref().map(|(v, _)| *v);
             if editpad_core::snapshot::idle_heartbeat_page_selected(
                 t.dirty,
@@ -146,6 +149,7 @@ impl Editpad {
                 last,
                 t.version,
                 idle.as_secs(),
+                unsnapshotted,
             ) && idle_large
                 .as_ref()
                 .is_none_or(|(_, best_idle, _, _)| idle > *best_idle)
@@ -249,11 +253,27 @@ impl Editpad {
                     let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) else {
                         continue; // 期间被关闭：放弃这条账目
                     };
-                    if !(tab.dirty && tab.version == version) {
-                        continue;
+                    let still_current = tab.dirty && tab.version == version;
+                    if still_current {
+                        if let Some(name) = manifest.tabs.get(man_idx).and_then(|t| t.file.clone())
+                        {
+                            tab.heartbeat_snap = Some((version, name));
+                            tab.large_unsnapshotted_since = None;
+                        }
+                    } else if tab.dirty && tab.large_unsnapshotted_since.is_some() {
+                        // 在途期间又产生了新版本：快照覆盖的是派发时版本，
+                        // 强制窗口从本拍结束重新计，避免连续编辑时每拍都重写。
+                        tab.large_unsnapshotted_since = Some(std::time::Instant::now());
                     }
-                    if let Some(name) = manifest.tabs.get(man_idx).and_then(|t| t.file.clone()) {
-                        tab.heartbeat_snap = Some((version, name));
+                }
+                for tab in &mut self.tabs {
+                    if !tab.dirty
+                        || tab
+                            .heartbeat_snap
+                            .as_ref()
+                            .is_some_and(|(version, _)| *version == tab.version)
+                    {
+                        tab.large_unsnapshotted_since = None;
                     }
                 }
             }

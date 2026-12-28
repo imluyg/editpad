@@ -25,6 +25,11 @@ impl EditorCore {
         }
     }
 
+    /// 高对比度只影响绘制时的颜色选择，不重建高亮器；退出后原配色仍在。
+    pub fn set_high_contrast(&mut self, enabled: bool) {
+        self.high_contrast = enabled;
+    }
+
     /// 第 `offset` 字符偏移之后的高亮状态失效。
     pub(crate) fn invalidate_highlight_from(&mut self, offset: usize) {
         self.invalidate_highlight_span(offset, None);
@@ -128,6 +133,9 @@ impl EditorCore {
     /// 视口立即有近似配色，后台精确铺建到达后自然替换。可视区之外的
     /// 行保持无色（反正画不出来）。
     pub(crate) fn highlight_runs(&self, line_idx: usize, target_text: &str) -> Vec<StyledRun> {
+        if self.high_contrast {
+            return Vec::new();
+        }
         let Some(hl) = &self.highlight else {
             return Vec::new();
         };
@@ -155,6 +163,9 @@ impl EditorCore {
     /// 可见区域是否还有「内联预算外」的缺档（需要安排后台铺建）。
     /// 以视口最末行判断：O(1)，每帧在 RedrawRequested 里调用。
     pub fn needs_paving(&self) -> bool {
+        if self.high_contrast {
+            return false;
+        }
         let Some(hl) = &self.highlight else {
             return false;
         };

@@ -287,6 +287,9 @@ pub(crate) struct Editpad {
     pub(crate) fif_visible: bool,
     /// 扫描根目录；None = 未命名页（无 base_dir 锚点，入口禁用）
     pub(crate) fif_dir: Option<PathBuf>,
+    /// 在文件中查找的包含/排除模式原文（用分号、逗号或换行分隔）。
+    pub(crate) fif_include: String,
+    pub(crate) fif_exclude: String,
     pub(crate) fif_seq: u64,
     /// 在途 FIF 扫描代次（None = 没有）；迟到旧结果按它丢弃
     pub(crate) fif_scan: Option<u64>,
@@ -507,6 +510,10 @@ pub(crate) struct Editpad {
 
     // ---------- 外观 ----------
     pub(crate) dark_mode: bool,
+    /// 最近一次系统明暗（Windows 启动时同步读，随后由 iced 事件更新）。
+    pub(crate) system_dark: bool,
+    /// Windows 高对比度当前配色；None = 未启用（或非 Windows）。
+    pub(crate) high_contrast: Option<HighContrastColors>,
     /// Markdown 预览面板可见（P22 第三批；仅 Markdown 语法页渲染）
     pub(crate) preview_visible: bool,
     /// O-6：Markdown 预览的解析结果缓存，键/值形状与失效判据见 [`MdPreviewCache`]。
@@ -619,6 +626,8 @@ impl Default for Editpad {
             find_dimmed: false,
             fif_visible: false,
             fif_dir: None,
+            fif_include: String::new(),
+            fif_exclude: String::new(),
             fif_seq: 0,
             fif_scan: None,
             fif_cancel: Arc::default(),
@@ -681,6 +690,8 @@ impl Default for Editpad {
             menubar_pos: (12.0, 8.0),
             menubar_anchor: (12.0, 8.0),
             dark_mode: false,
+            system_dark: false,
+            high_contrast: None,
             preview_visible: false,
             md_preview_cache: std::cell::RefCell::new(Vec::new()),
             md_preview_seq: std::cell::Cell::new(0),

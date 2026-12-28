@@ -6,15 +6,15 @@
 //! [`crate::search::filter_whole_word`] 只有 Document 版的缺口）。
 //!
 //! 已知取舍（设计 §1 披露）：遍历不跟随目录符号链接（防环），符号链
-//! 接文件一律跳过（Windows 场景罕见，换无环保证与语义简单）；排除
-//! 规则只作用于**目录**——`.` 开头的隐藏文件（如 `.gitignore`）参与
-//! 扫描，文件内容本身常是检索对象。
+//! 接文件一律跳过（Windows 场景罕见，换无环保证与语义简单）；`.` 开头
+//! 的隐藏文件（如 `.gitignore`）参与扫描，文件内容本身常是检索对象。
+//! 目录忽略会在内置噪音目录之外读取根及子目录的 `.gitignore`；另外可传
+//! 入只作用于本次遍历的包含/排除 glob。
 
 use crate::search::{find_all, find_all_limited, whole_word_bounds_ok, MatchPos};
 use std::path::{Path, PathBuf};
 
-/// 遍历时跳过的噪音目录名（「遵守忽略规则」的一期口径；.gitignore
-/// 解析不做——离线零依赖约束，见设计 §1）。
+/// 无论 `.gitignore` 如何写都会跳过的噪音目录名（防误扫依赖和构建缓存）。
 pub const IGNORED_DIRS: &[&str] = &[".git", "node_modules", "target", "dist"];
 
 /// 单文件扫描的大小豁免（字节）：超过即跳过该文件（与保存备份
@@ -36,6 +36,233 @@ pub struct WalkOutput {
     pub truncated: bool,
 }
 
+/// 一次目录遍历的用户过滤条件（glob 语法，`/` 为路径分隔符）。
+///
+/// 空 `include` = 不限制；非空时文件必须至少匹配一条。`exclude` 命中的
+/// 文件或目录整棵跳过。模式不含 `/` 时匹配名字末段，含 `/` 时匹配相对
+/// 扫描根的完整路径。`.gitignore` 与内置噪音目录先于这些过滤生效。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WalkFilter {
+    pub include: Vec<String>,
+    pub exclude: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+struct PatternRule {
+    pattern: Vec<char>,
+    anchored: bool,
+    dir_only: bool,
+    negated: bool,
+}
+
+impl PatternRule {
+    /// 解析单条规则；`git_style` 时识别 `#` 注释和 `!` 反选。
+    fn parse(line: &str, git_style: bool) -> Option<Self> {
+        let mut text = line.trim_end_matches('\r').trim();
+        if text.is_empty() || (git_style && text.starts_with('#')) {
+            return None;
+        }
+        let negated = if git_style && text.starts_with('!') {
+            text = &text[1..];
+            true
+        } else {
+            false
+        };
+        let mut anchored = false;
+        if let Some(rest) = text.strip_prefix('/') {
+            anchored = true;
+            text = rest;
+        }
+        let mut dir_only = false;
+        if text.ends_with('/') {
+            dir_only = true;
+            text = text.trim_end_matches('/');
+        }
+        if text.is_empty() {
+            return None;
+        }
+        if text.contains('/') {
+            anchored = true;
+        }
+        Some(Self {
+            pattern: text.chars().collect(),
+            anchored,
+            dir_only,
+            negated,
+        })
+    }
+
+    fn matches(&self, rel: &str, is_dir: bool) -> bool {
+        if self.dir_only && !is_dir {
+            return false;
+        }
+        let target = if self.anchored {
+            rel
+        } else {
+            rel.rsplit('/').next().unwrap_or(rel)
+        };
+        glob_match(&self.pattern, target)
+    }
+}
+
+struct IgnoreLayer {
+    base: String,
+    rules: Vec<PatternRule>,
+}
+
+fn load_ignore_rules(dir: &Path) -> Vec<PatternRule> {
+    let Ok(text) = std::fs::read_to_string(dir.join(".gitignore")) else {
+        return Vec::new();
+    };
+    text.lines()
+        .filter_map(|line| PatternRule::parse(line, true))
+        .collect()
+}
+
+fn ignored_by_layers(rel: &str, is_dir: bool, layers: &[IgnoreLayer]) -> bool {
+    let mut ignored = false;
+    for layer in layers {
+        let local = if layer.base.is_empty() {
+            rel
+        } else {
+            let Some(rest) = rel.strip_prefix(&layer.base) else {
+                continue;
+            };
+            let Some(rest) = rest.strip_prefix('/') else {
+                continue;
+            };
+            rest
+        };
+        for rule in &layer.rules {
+            if rule.matches(local, is_dir) {
+                ignored = !rule.negated;
+            }
+        }
+    }
+    ignored
+}
+
+fn matches_any(rules: &[PatternRule], rel: &str, is_dir: bool) -> bool {
+    rules.iter().any(|rule| rule.matches(rel, is_dir))
+}
+
+/// 单条 glob：`*`/`?` 不跨 `/`，`**` 跨目录，支持 `[abc]`、范围与 `[!a]`，
+/// 反斜杠转义下一个字符。用状态图搜索，避免大路径上的指数回溯。
+fn glob_match(pattern: &[char], text: &str) -> bool {
+    let text: Vec<char> = text.chars().collect();
+    let (p_len, t_len) = (pattern.len(), text.len());
+    let mut seen = vec![vec![false; t_len + 1]; p_len + 1];
+    let mut stack = vec![(0usize, 0usize)];
+    while let Some((pi, ti)) = stack.pop() {
+        if seen[pi][ti] {
+            continue;
+        }
+        seen[pi][ti] = true;
+        if pi == p_len {
+            if ti == t_len {
+                return true;
+            }
+            continue;
+        }
+        match pattern[pi] {
+            '*' => {
+                let mut next = pi + 1;
+                while next < p_len && pattern[next] == '*' {
+                    next += 1;
+                }
+                if next - pi >= 2 {
+                    // 跨目录的 `**`；紧邻的 `**/` 可以先吃掉任意前缀
+                    if next < p_len && pattern[next] == '/' {
+                        stack.push((next + 1, ti));
+                    } else {
+                        stack.push((next, ti));
+                    }
+                    if ti < t_len {
+                        stack.push((pi, ti + 1));
+                    }
+                } else {
+                    stack.push((next, ti));
+                    if ti < t_len && text[ti] != '/' {
+                        stack.push((pi, ti + 1));
+                    }
+                }
+            }
+            '?' => {
+                if ti < t_len && text[ti] != '/' {
+                    stack.push((pi + 1, ti + 1));
+                }
+            }
+            '[' => {
+                if ti < t_len && text[ti] != '/' {
+                    if let Some((next, matched)) = match_class(pattern, pi, text[ti]) {
+                        if matched {
+                            stack.push((next, ti + 1));
+                        }
+                    } else if text[ti] == '[' {
+                        stack.push((pi + 1, ti + 1));
+                    }
+                }
+            }
+            '\\' => {
+                if pi + 1 < p_len && ti < t_len && pattern[pi + 1] == text[ti] {
+                    stack.push((pi + 2, ti + 1));
+                }
+            }
+            ch => {
+                if ti < t_len && ch == text[ti] {
+                    stack.push((pi + 1, ti + 1));
+                }
+            }
+        }
+    }
+    false
+}
+
+/// 尝试从 `start` 的 `[` 起匹配一个字符类；返回闭合 `]` 之后的位置与是否命中。
+fn match_class(pattern: &[char], start: usize, ch: char) -> Option<(usize, bool)> {
+    let mut i = start + 1;
+    if i >= pattern.len() {
+        return None;
+    }
+    let negated = pattern[i] == '!' || pattern[i] == '^';
+    if negated {
+        i += 1;
+    }
+    let mut matched = false;
+    let mut first = true;
+    while i < pattern.len() {
+        if pattern[i] == ']' && !first {
+            return Some((i + 1, matched != negated));
+        }
+        first = false;
+        let low = if pattern[i] == '\\' && i + 1 < pattern.len() {
+            i += 1;
+            pattern[i]
+        } else {
+            pattern[i]
+        };
+        if i + 2 < pattern.len() && pattern[i + 1] == '-' && pattern[i + 2] != ']' {
+            let mut end_i = i + 2;
+            let high = if pattern[end_i] == '\\' && end_i + 1 < pattern.len() {
+                end_i += 1;
+                pattern[end_i]
+            } else {
+                pattern[end_i]
+            };
+            if low <= ch && ch <= high {
+                matched = true;
+            }
+            i = end_i + 1;
+        } else {
+            if low == ch {
+                matched = true;
+            }
+            i += 1;
+        }
+    }
+    None
+}
+
 // 测试钩子（O-13 早退契约）：`walk_dir` 里 `std::fs::read_dir` 的**调用次数**。
 //
 // 「封顶后不再进剩余目录」在返回值上完全不可观测（收与不收结果同为前
@@ -53,17 +280,55 @@ thread_local! {
 ///
 /// `max_files` = 文件数封顶（0 = 不收任何文件，遇到文件即判截断）。
 pub fn walk_files(root: &Path, max_files: usize) -> WalkOutput {
+    walk_files_filtered(root, max_files, &WalkFilter::default())
+}
+
+/// 带用户包含/排除过滤的 [`walk_files`]。
+///
+/// 根与进入的每个非隐藏子目录都会读取 `.gitignore`（后匹配的规则优先，
+/// 子目录规则只作用于该子树，`!` 可反选）；内置噪音目录始终跳过。
+pub fn walk_files_filtered(root: &Path, max_files: usize, filter: &WalkFilter) -> WalkOutput {
     let mut out = WalkOutput {
         files: Vec::new(),
         truncated: false,
     };
-    walk_dir(root, max_files, 0, &mut out);
+    let include: Vec<PatternRule> = filter
+        .include
+        .iter()
+        .filter_map(|pattern| PatternRule::parse(pattern, false))
+        .collect();
+    let exclude: Vec<PatternRule> = filter
+        .exclude
+        .iter()
+        .filter_map(|pattern| PatternRule::parse(pattern, false))
+        .collect();
+    let mut layers = Vec::new();
+    walk_dir(
+        root,
+        "",
+        max_files,
+        0,
+        &mut out,
+        &mut layers,
+        &include,
+        &exclude,
+    );
     out.files.sort();
     out.files.dedup();
     out
 }
 
-fn walk_dir(dir: &Path, max_files: usize, depth: usize, out: &mut WalkOutput) {
+#[allow(clippy::too_many_arguments)]
+fn walk_dir(
+    dir: &Path,
+    base_rel: &str,
+    max_files: usize,
+    depth: usize,
+    out: &mut WalkOutput,
+    layers: &mut Vec<IgnoreLayer>,
+    include: &[PatternRule],
+    exclude: &[PatternRule],
+) {
     // O-13：封顶已判 → 逐层立即收口。旧实现只在当前目录 return，父层的
     // for 继续对**剩余每个目录** read_dir + 判文件——20k 上限之后面对百万
     // 条目树全是白做的 syscall。收口点放在函数首与循环首，递归的每一层都受管。
@@ -80,27 +345,63 @@ fn walk_dir(dir: &Path, max_files: usize, depth: usize, out: &mut WalkOutput) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
+    let rules = load_ignore_rules(dir);
+    let pushed_layer = if rules.is_empty() {
+        false
+    } else {
+        layers.push(IgnoreLayer {
+            base: base_rel.to_owned(),
+            rules,
+        });
+        true
+    };
     for entry in entries.flatten() {
         if out.truncated {
-            return; // 同上：封顶后连剩余条目都不必再看
+            break; // 同上：封顶后连剩余条目都不必再看
         }
         let Ok(ft) = entry.file_type() else { continue };
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let rel = if base_rel.is_empty() {
+            name.to_string()
+        } else {
+            format!("{base_rel}/{name}")
+        };
         if ft.is_dir() {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
             // 隐藏目录（`.` 开头）与噪音目录常量：整棵子树跳过
             if name.starts_with('.') || IGNORED_DIRS.contains(&name.as_ref()) {
                 continue;
             }
-            walk_dir(&entry.path(), max_files, depth + 1, out);
+            if ignored_by_layers(&rel, true, layers) || matches_any(exclude, &rel, true) {
+                continue;
+            }
+            walk_dir(
+                &entry.path(),
+                &rel,
+                max_files,
+                depth + 1,
+                out,
+                layers,
+                include,
+                exclude,
+            );
         } else if ft.is_file() {
+            if ignored_by_layers(&rel, false, layers) || matches_any(exclude, &rel, false) {
+                continue;
+            }
+            if !include.is_empty() && !matches_any(include, &rel, false) {
+                continue;
+            }
             if out.files.len() >= max_files {
                 out.truncated = true; // 封顶后仍遇到真实文件 → 截断明示
-                return;
+                break;
             }
             out.files.push(entry.path());
         }
         // 符号链接（file_type 既非 dir 也非 file）：一律跳过（防环）
+    }
+    if pushed_layer {
+        layers.pop();
     }
 }
 

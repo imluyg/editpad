@@ -66,6 +66,10 @@ impl Editpad {
             max_files: FIF_MAX_FILES,
             max_total_hits: FIF_MAX_TOTAL_HITS,
             max_hits_per_file: FIF_MAX_HITS_PER_FILE,
+            filter: editpad_core::WalkFilter {
+                include: crate::find_scan::split_filter_patterns(&self.fif_include),
+                exclude: crate::find_scan::split_filter_patterns(&self.fif_exclude),
+            },
         };
         self.fif_progress = payload.progress.clone();
         self.fif_scan = Some(self.fif_seq);

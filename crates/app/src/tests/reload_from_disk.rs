@@ -1,6 +1,6 @@
 use super::*;
 use editpad_core::{Document, Key, Lang};
-use iced::keyboard::{self, Modifiers};
+use iced::keyboard::Modifiers;
 
 fn seed_named_app(tag: &str, shown: &str, disk: &str) -> (Editpad, PathBuf) {
     let dir = scratch_dir(tag);
@@ -100,20 +100,17 @@ fn reload_command_is_discoverable_bilingual_keyless_and_bindable() {
     let mut bind = Editpad::default();
     bind.settings_path_override = Some(scratch_dir("reload-hotkey-config").join("config.toml"));
     dispatch(&mut bind, Message::HotkeyCaptureStarted("reload_from_disk"));
-    dispatch(&mut bind, Message::HotkeyCaptureKey("F1".into()));
+    dispatch(&mut bind, Message::HotkeyCaptureKey("Ctrl+Shift+1".into()));
     assert_eq!(
         bind.settings
             .hotkeys
             .get("reload_from_disk")
             .map(String::as_str),
-        Some("F1")
+        Some("Ctrl+Shift+1")
     );
-    let routed = handle_key(
-        keyboard::Key::Named(keyboard::key::Named::F1),
-        Modifiers::empty(),
-        &bind.settings.hotkeys,
-    )
-    .expect("F1 应命中用户给重新加载赋的键");
+    let (mods, key) = parse_combo_for_test("Ctrl+Shift+1");
+    let routed = handle_key(key, mods, &bind.settings.hotkeys)
+        .expect("Ctrl+Shift+1 应命中用户给重新加载赋的键");
     assert!(matches!(routed, Message::ReloadFromDisk));
 }
 

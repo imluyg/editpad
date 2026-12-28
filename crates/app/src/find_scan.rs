@@ -152,6 +152,17 @@ pub(crate) struct FifScanPayload {
     pub(crate) max_files: usize,
     pub(crate) max_total_hits: usize,
     pub(crate) max_hits_per_file: usize,
+    /// 目录遍历的用户包含/排除；`.gitignore` 仍由 core 先行应用。
+    pub(crate) filter: editpad_core::WalkFilter,
+}
+
+/// 面板里用分号、逗号或换行分隔多条过滤模式；空项丢弃。
+pub(crate) fn split_filter_patterns(raw: &str) -> Vec<String> {
+    raw.split([';', ',', '\n'])
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 /// 目录扫描本体（同步、可直接单测）：walk_files 遍历 → 逐文件大小
@@ -175,7 +186,7 @@ pub(crate) fn fif_scan_dir(payload: &FifScanPayload) -> (Vec<FileHits>, bool, us
     let mut results: Vec<FileHits> = Vec::new();
     let mut total_hits = 0usize;
     let mut failed_files = 0usize;
-    let walk = editpad_core::walk_files(&payload.dir, payload.max_files);
+    let walk = editpad_core::walk_files_filtered(&payload.dir, payload.max_files, &payload.filter);
     let mut truncated = walk.truncated;
     for path in walk.files {
         if payload.cancelled.load(Ordering::Relaxed) {

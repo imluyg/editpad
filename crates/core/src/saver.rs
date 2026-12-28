@@ -9,6 +9,19 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+#[cfg(windows)]
+use std::os::windows::ffi::OsStrExt;
+#[cfg(windows)]
+use std::os::windows::fs::OpenOptionsExt;
+#[cfg(windows)]
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_ABANDONED, WAIT_OBJECT_0};
+#[cfg(windows)]
+use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, FILE_SHARE_DELETE, FILE_SHARE_READ};
+#[cfg(windows)]
+use windows_sys::Win32::System::Threading::{
+    CreateMutexW, ReleaseMutex, WaitForSingleObject, INFINITE,
+};
+
 use crate::document::Document;
 use crate::encoding::{ByteOrder, TextEncoding};
 use crate::error::CoreError;
@@ -74,6 +87,137 @@ fn commit_error(path: &Path, error: CommitError) -> CoreError {
     }
 }
 
+/// 同一个目标文件在本进程/其他 Editpad 实例中的提交串行化。
+///
+/// 命名互斥体活在 Local 会话命名空间，进程崩溃由系统自动释放；它只让遵守
+/// 同一协议的 Editpad 写者排队。非 Windows 平台暂时退化为无锁。
+#[cfg(windows)]
+struct SaveCommitLock {
+    handle: usize,
+}
+
+#[cfg(windows)]
+impl SaveCommitLock {
+    fn acquire(path: &Path) -> io::Result<Self> {
+        let key = crate::paths::normalized_path_key(path);
+        let name = format!(
+            "Local\\Editpad-Save-{:016x}",
+            crate::paths::fnv1a64(key.as_bytes())
+        );
+        let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+        unsafe {
+            let handle = CreateMutexW(std::ptr::null(), 0, wide.as_ptr());
+            if handle.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let wait = WaitForSingleObject(handle, INFINITE);
+            if wait != WAIT_OBJECT_0 && wait != WAIT_ABANDONED {
+                let error = io::Error::last_os_error();
+                let _ = CloseHandle(handle);
+                return Err(error);
+            }
+            Ok(Self {
+                handle: handle as usize,
+            })
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for SaveCommitLock {
+    fn drop(&mut self) {
+        let handle = self.handle as HANDLE;
+        unsafe {
+            let _ = ReleaseMutex(handle);
+            let _ = CloseHandle(handle);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+struct SaveCommitLock;
+
+#[cfg(not(windows))]
+impl SaveCommitLock {
+    fn acquire(_path: &Path) -> io::Result<Self> {
+        Ok(Self)
+    }
+}
+
+/// 复核与替换期间阻止新的普通写打开目标文件。
+///
+/// 共享模式允许读和删除，因此本函数自己的 rename 能替换目标；其他持写句柄
+/// 的程序会让这里的 open 失败，从而按外部修改冲突拒写。非协作的原子替换
+/// 不经过这个句柄，窗口仍无法由普通文件 API 完全消除。
+#[cfg(windows)]
+fn hold_target_writer(path: &Path) -> io::Result<Option<fs::File>> {
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
+        .open(path)?;
+    Ok(Some(file))
+}
+
+#[cfg(not(windows))]
+fn hold_target_writer(_path: &Path) -> io::Result<Option<fs::File>> {
+    Ok(None)
+}
+
+/// `Absent` 目标用“目标已存在就失败”的移动，补上“检查后到 rename 前别人
+/// 新建了同名文件”的窗口。其他情况仍是原子替换。
+#[cfg(windows)]
+fn move_new_only(source: &Path, target: &Path) -> io::Result<()> {
+    fn wide(path: &Path) -> io::Result<Vec<u16>> {
+        let absolute = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            std::env::current_dir()?.join(path)
+        };
+        let raw: Vec<u16> = absolute.as_os_str().encode_wide().collect();
+        let mut out = Vec::with_capacity(raw.len() + 8);
+        if raw.len() >= 240 {
+            if raw.starts_with(&[b'\\' as u16, b'\\' as u16, b'?' as u16, b'\\' as u16]) {
+                out.extend(raw);
+            } else if raw.starts_with(&[b'\\' as u16, b'\\' as u16]) {
+                out.extend("\\\\?\\UNC\\".encode_utf16());
+                out.extend(&raw[2..]);
+            } else {
+                out.extend("\\\\?\\".encode_utf16());
+                out.extend(raw);
+            }
+        } else {
+            out.extend(raw);
+        }
+        out.push(0);
+        Ok(out)
+    }
+    let from = wide(source)?;
+    let to = wide(target)?;
+    let ok = unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) };
+    if ok != 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+fn commit_rename(source: &Path, target: &Path, expected: ExpectedStamp) -> Result<(), CommitError> {
+    #[cfg(windows)]
+    if matches!(expected, ExpectedStamp::Absent) {
+        return match move_new_only(source, target) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                if fs::symlink_metadata(target).is_ok() {
+                    Err(CommitError::StampChanged)
+                } else {
+                    Err(CommitError::Io(error))
+                }
+            }
+        };
+    }
+    fs::rename(source, target).map_err(CommitError::Io)
+}
+
 // 测试钩子（O-15 flush 时序契约）：原子写各步骤的**执行顺序**。
 //
 // 「缓冲必须在 rename 之前 flush」是数据损毁级的时序命题，但在返回值与
@@ -88,6 +232,9 @@ thread_local! {
     /// 测试用：在 sync 之后、竞争复核之前改写目标，确定性模拟外部修改。
     static BEFORE_COMMIT_HOOK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         std::cell::RefCell::new(None);
+    /// 测试用：在复核通过之后、真正替换之前制造竞争。
+    static AFTER_CHECK_HOOK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        std::cell::RefCell::new(None);
 }
 
 #[cfg(test)]
@@ -98,6 +245,11 @@ fn write_steps() -> Vec<&'static str> {
 #[cfg(test)]
 fn set_before_commit_hook(hook: impl FnOnce() + 'static) {
     BEFORE_COMMIT_HOOK.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+}
+
+#[cfg(test)]
+fn set_after_check_hook(hook: impl FnOnce() + 'static) {
+    AFTER_CHECK_HOOK.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
 }
 
 #[cfg(test)]
@@ -459,7 +611,34 @@ where
         }
     });
 
-    // 临时文件已经完整并 sync；此刻再看目标，外部改动才不会被 rename 盖掉。
+    // 临时文件已经完整并 sync。先进入同目标的 Editpad 提交临界区，再复核并替换：
+    // 命名互斥体让多份 Editpad 的「检查 → 替换」不再互相穿插。
+    let _commit_lock = if matches!(expected, ExpectedStamp::Unchecked) {
+        None
+    } else {
+        match SaveCommitLock::acquire(path) {
+            Ok(lock) => Some(lock),
+            Err(source) => {
+                let _ = fs::remove_file(&tmp_path);
+                return Err(CommitError::Io(source));
+            }
+        }
+    };
+    // 目标已在时，只要外部程序还持写打开，这里的 open 就会失败；通过后到
+    // 替换前，新的普通写打开也会被共享模式挡住。
+    let _writer_guard = if matches!(expected, ExpectedStamp::Exact(_)) {
+        match hold_target_writer(path) {
+            Ok(guard) => guard,
+            Err(_) => {
+                let _ = fs::remove_file(&tmp_path);
+                return Err(CommitError::StampChanged);
+            }
+        }
+    } else {
+        None
+    };
+
+    // 此刻再看目标，外部改动才不会被 rename 盖掉。
     if !matches!(expected, ExpectedStamp::Unchecked) {
         #[cfg(test)]
         WRITE_STEPS.with(|s| s.borrow_mut().push("check"));
@@ -469,9 +648,16 @@ where
         }
     }
 
-    if let Err(source) = fs::rename(&tmp_path, path) {
+    #[cfg(test)]
+    AFTER_CHECK_HOOK.with(|slot| {
+        if let Some(hook) = slot.borrow_mut().take() {
+            hook();
+        }
+    });
+
+    if let Err(error) = commit_rename(&tmp_path, path, expected) {
         let _ = fs::remove_file(&tmp_path);
-        return Err(CommitError::Io(source));
+        return Err(error);
     }
     #[cfg(test)]
     WRITE_STEPS.with(|s| s.borrow_mut().push("rename"));
@@ -697,6 +883,85 @@ mod tests {
             write_steps(),
             vec!["produce", "flush", "sync", "check"],
             "复核必须发生在 sync 之后、rename 之前"
+        );
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 两个 Editpad 写者对同一目标时，后到者必须等前一个提交区释放。
+    #[test]
+    #[cfg(windows)]
+    fn save_commit_mutex_serializes_same_target() {
+        let dir = scratch_dir("save-lock-mutex");
+        let target = dir.join("shared.txt");
+        let first = SaveCommitLock::acquire(&target).expect("首个提交锁应成功");
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let waited = target.clone();
+        let thread = std::thread::spawn(move || {
+            ready_tx.send(()).unwrap();
+            let _guard = SaveCommitLock::acquire(&waited).expect("释放后应能获得提交锁");
+            done_tx.send(()).unwrap();
+        });
+        ready_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("写者线程应已启动");
+        assert!(
+            done_rx
+                .recv_timeout(std::time::Duration::from_millis(150))
+                .is_err(),
+            "同名目标的后到写者必须被互斥体挡住"
+        );
+        drop(first);
+        done_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("前一个提交释放后，后到写者应继续");
+        thread.join().unwrap();
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 目标被普通写句柄占用时，复核点必须拒写而不是覆盖。
+    #[test]
+    #[cfg(windows)]
+    fn checked_save_refuses_target_held_open_for_write() {
+        let dir = scratch_dir("save-lock-writer");
+        let target = dir.join("busy.txt");
+        fs::write(&target, b"old").unwrap();
+        let expected = ExpectedStamp::Exact(file_stamp(&target).unwrap());
+        let writer = fs::OpenOptions::new().write(true).open(&target).unwrap();
+        let doc = Document::from_str("new");
+        let result =
+            save_document_with_encoding_checked(&target, &doc, TextEncoding::UTF8, expected);
+        assert!(matches!(result, Err(CoreError::ChangedOnDisk { .. })));
+        assert_eq!(fs::read(&target).unwrap(), b"old");
+        drop(writer);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// `Absent` 目标在复核通过后被别人新建：不替换的新建移动必须失败，
+    /// 对方文件保持原样。这是旧 `fs::rename` 在 Windows 上会覆盖的窗口。
+    #[test]
+    #[cfg(windows)]
+    fn checked_save_absent_refuses_target_created_after_check() {
+        let dir = scratch_dir("save-lock-absent-race");
+        let target = dir.join("raced.txt");
+        clear_write_steps();
+        set_after_check_hook({
+            let target = target.clone();
+            move || fs::write(&target, b"created after check").unwrap()
+        });
+        let doc = Document::from_str("ours");
+        let result = save_document_with_encoding_checked(
+            &target,
+            &doc,
+            TextEncoding::UTF8,
+            ExpectedStamp::Absent,
+        );
+        assert!(matches!(result, Err(CoreError::ChangedOnDisk { .. })));
+        assert_eq!(fs::read(&target).unwrap(), b"created after check");
+        assert_eq!(
+            write_steps(),
+            vec!["produce", "flush", "sync", "check"],
+            "新建目标竞争应在 rename 之前被拦下"
         );
         fs::remove_dir_all(&dir).ok();
     }

@@ -339,6 +339,8 @@ enum Message {
     EditorCtxCommand(Box<Message>),
 
     OpenRequested,
+    /// F1 / 菜单「使用手册」：打开随包本地手册，缺失时退回在线文档。
+    OpenManual,
     FileChosen(Option<PathBuf>),
     /// 后台加载进度：(任务 id, 已读字节, 总字节)
     LoadProgress(u64, u64, u64),
@@ -457,6 +459,9 @@ enum Message {
     FifBrowseFolder,
     /// 「浏览…」选定目录（None = 用户取消对话框，不动现有目录）
     FifDirPicked(Option<PathBuf>),
+    /// 在文件中查找的包含/排除模式编辑（触发重扫与原预览作废）
+    FifIncludeChanged(String),
+    FifExcludeChanged(String),
     /// 后台目录扫描完成：(任务序号, 结果, 是否封顶截断, 未完成匹配的文件数)。
     /// 序号过期丢弃；末项是正则运行期错误（回溯超限）的文件数，与零命中不同义
     FifScanDone(u64, Vec<crate::find_scan::FileHits>, bool, usize),
@@ -712,6 +717,12 @@ enum Message {
     PendingOpenPaths(Vec<PathBuf>),
     /// 深浅主题切换（写回设置）
     ThemeToggled,
+    /// 设置页主题按钮：浅色 → 深色 → 跟随系统 → 浅色。
+    ThemePreferenceToggled,
+    /// iced 报告的系统明暗变化。
+    SystemThemeChanged(iced::theme::Mode),
+    /// 高对比度配色变化（Windows 后台轮询只在变化时发）。
+    HighContrastChanged(Option<HighContrastColors>),
     /// P155：下拉框选中项（`pick_list` 按选项类型发消息，故单列一档，
     /// 由 update 解包转 `Message::apply_language` 并带上完整语言信息）。
     LanguageOptionSelected(editpad_core::LangOption),
@@ -1021,6 +1032,8 @@ mod heartbeat;
 use heartbeat::*;
 mod state;
 use state::*;
+mod system_appearance;
+use system_appearance::*;
 mod chrome;
 // P446：壳层中性样式自 settings_ui.rs 纯移动拆出
 mod chrome_styles;

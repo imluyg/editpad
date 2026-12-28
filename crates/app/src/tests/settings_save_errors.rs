@@ -47,7 +47,7 @@ fn preference_echoes_do_not_cover_a_real_save_failure() {
 
     app.settings
         .hotkeys
-        .insert("save".to_owned(), "F1".to_owned());
+        .insert("save".to_owned(), "Ctrl+Shift+1".to_owned());
     app.hotkey_capture = Some("save");
     app.set_status("哨兵".to_owned());
     dispatch(&mut app, Message::HotkeysResetAll);
@@ -97,10 +97,13 @@ fn recording_a_new_hotkey_keeps_save_error_visible_and_still_exits_capture() {
     let mut app = Editpad::default();
     install_broken_settings_path(&mut app, "settings-save-hotkey");
     app.hotkey_capture = Some("save");
-    dispatch(&mut app, Message::HotkeyCaptureKey("F1".to_owned()));
+    dispatch(
+        &mut app,
+        Message::HotkeyCaptureKey("Ctrl+Shift+1".to_owned()),
+    );
     assert_eq!(
         app.settings.hotkeys.get("save").map(String::as_str),
-        Some("F1"),
+        Some("Ctrl+Shift+1"),
         "内存映射照常提交"
     );
     assert!(app.hotkey_capture.is_none(), "录键态要退出");

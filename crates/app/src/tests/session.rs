@@ -2638,6 +2638,23 @@ fn heartbeat_refreshes_manifest_after_autosave_cleans_tab() {
 }
 
 #[test]
+fn unsnapshotted_timer_starts_at_first_edit_and_survives_later_edits() {
+    let mut app = loaded_txt_app();
+    dispatch(&mut app, Message::Edit(EditOp::InsertText("x".into())));
+    let first = app
+        .tab()
+        .large_unsnapshotted_since
+        .expect("首次编辑应启动未快照计时");
+    assert!(app.tab().last_content_change.is_some());
+    dispatch(&mut app, Message::Edit(EditOp::InsertText("y".into())));
+    assert_eq!(
+        app.tab().large_unsnapshotted_since,
+        Some(first),
+        "连续编辑不得重置首次未快照时刻，否则强制快照永远到不了点"
+    );
+}
+
+#[test]
 fn heartbeat_defers_large_pages_until_content_idle_and_snapshots_one_per_tick() {
     let dir = scratch_dir("hb-large-idle");
     let mut app = heartbeat_app(&dir);
@@ -2651,6 +2668,7 @@ fn heartbeat_defers_large_pages_until_content_idle_and_snapshots_one_per_tick() 
         tab.dirty = true;
         tab.version += 1;
         tab.last_content_change = Some(now);
+        tab.large_unsnapshotted_since = Some(now);
     }
     let mut second = Tab::empty();
     second
@@ -2660,9 +2678,10 @@ fn heartbeat_defers_large_pages_until_content_idle_and_snapshots_one_per_tick() 
     second.dirty = true;
     second.version += 1;
     second.last_content_change = Some(now);
+    second.large_unsnapshotted_since = Some(now);
     app.tabs.push(second);
 
-    // 刚改动过：两页都不进入空闲快照计划；Loaded 留下的过期标记仍可让清单清算一次。
+    // 刚改动过：两页都不进入低频快照计划；Loaded 留下的过期标记仍可让清单清算一次。
     let first = app
         .run_heartbeat_cycle_at(&dir, now)
         .expect("过期清单应触发一次记账提交");
@@ -2710,6 +2729,34 @@ fn heartbeat_defers_large_pages_until_content_idle_and_snapshots_one_per_tick() 
 
     // 账目已回到当前版本：同一时刻再巡检是零 IO。
     assert!(app.run_heartbeat_cycle_at(&dir, later).is_none());
+
+    // 持续编辑：空闲时间一直是 0，但首次未快照改动满 3 分钟后必须强制写一拍。
+    let edit_at = later + std::time::Duration::from_secs(10);
+    {
+        let tab = &mut app.tabs[0];
+        tab.version += 1;
+        tab.last_content_change = Some(edit_at);
+        tab.large_unsnapshotted_since = Some(edit_at);
+    }
+    app.tabs[0].last_content_change = Some(edit_at + std::time::Duration::from_secs(179));
+    assert!(
+        app.run_heartbeat_cycle_at(&dir, edit_at + std::time::Duration::from_secs(179))
+            .is_none(),
+        "连续编辑未满 3 分钟且无空闲时不得写整页快照"
+    );
+    let force_at = edit_at + std::time::Duration::from_secs(180);
+    app.tabs[0].last_content_change = Some(force_at);
+    let forced = app
+        .run_heartbeat_cycle_at(&dir, force_at)
+        .expect("连续编辑满 3 分钟应强制写一拍");
+    assert!(forced.result.is_ok());
+    assert_eq!(forced.plan.len(), 1);
+    assert_eq!(forced.plan[0].1, app.tabs[0].id);
+    assert!(app.tabs[0].heartbeat_snap.is_some());
+    assert!(
+        app.tabs[0].large_unsnapshotted_since.is_none(),
+        "强制快照成功后应清空未快照计时"
+    );
 
     editpad_core::snapshot::clear_session(&dir);
 }
