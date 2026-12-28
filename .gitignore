@@ -28,6 +28,7 @@ desktop.ini
 # 进度台账仅存本地，不入库
 HANDOFF.md
 HANDOFF_ARCHIVE.md
+/tmp/
 
 # ===== 发布打包产物 =====
 # package.ps1 的输出目录（zip 与暂存区），可随时重建
@@ -47,6 +48,13 @@ docs/*
 !docs/assets/
 !docs/assets/**
 !docs/AI-LOOP.md
+# 对外使用、架构、决策与发布文档随仓库发布；本地工作日志仍由上面的 docs/* 排除。
+!docs/manual.md
+!docs/architecture.md
+!docs/accessibility.md
+!docs/release-checklist.md
+!docs/decisions/
+!docs/decisions/**
 
 # ===== 平台 / 工具目录 =====
 # 代码托管与 CI 平台配置：.github/ 随仓库发布（GitHub Actions 需要），

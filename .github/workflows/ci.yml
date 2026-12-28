@@ -95,6 +95,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - name: package provenance guard self-check
+        shell: pwsh
+        run: ./tools/package-guard-selfcheck.ps1
       # 2026-12-10：改走真实发布路径，不再用 `cargo build` + `package.ps1
       # -SkipBuild` 拼一条平行构建。package.ps1 现在带 --locked，CI 因此真的
       # 覆盖发布物唯一的构建行；EDITPAD_BUILD 也由脚本设置，exe 的出处戳不再

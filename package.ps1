@@ -4,6 +4,8 @@
 #   & .\package.ps1             # full flow (includes release build)
 #   & .\package.ps1 -SkipBuild  # repackage existing exe only
 #   & .\package.ps1 -SkipCheck  # skip the release-tag check (local trials)
+#   & .\package.ps1 -CheckOnly  # run provenance/artifact guards only
+#   & .\package.ps1 -Overwrite  # replace an existing same-version artifact
 #
 # Output: dist/Editpad-<version>-win64.zip (exe + README + license) and
 # dist/Editpad-<version>-sha256.txt (full hashes for the release page).
@@ -12,7 +14,7 @@
 # without a BOM using the legacy ANSI codepage, so non-ASCII comments
 # would turn into mojibake and can break parsing.
 
-param([switch]$SkipBuild, [switch]$SkipCheck)
+param([switch]$SkipBuild, [switch]$SkipCheck, [switch]$CheckOnly, [switch]$Overwrite)
 
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
@@ -66,8 +68,10 @@ if ($git) { $rev = (& $git -C $root rev-parse --short HEAD 2>$null) }
 $tag = ''
 if (-not $SkipCheck) {
     if ($git) {
-        $dirty = & $git -C $root status --porcelain
-        if ($dirty) { throw 'working tree is dirty - commit before packaging (or pass -SkipCheck)' }
+        # Only tracked changes affect what a tag can reproduce. Untracked local
+        # scratch (tmp/, logs, extracted notes) must not block a release.
+        $dirty = & $git -C $root status --porcelain --untracked-files=no
+        if ($dirty) { throw 'tracked files have uncommitted changes - commit before packaging (or pass -SkipCheck)' }
         # ⚠️ 本机实测：$ErrorActionPreference='Stop' 下，未打 tag 的 HEAD 上跑
         # `git describe --tags --exact-match` 会抛 RemoteException（原生 stderr 被
         # 转成 ErrorRecord，`2>$null` 也拦不住），把下面那句人话提示顶成难懂报错
@@ -78,6 +82,7 @@ if (-not $SkipCheck) {
         if ($LASTEXITCODE -ne 0) { $tag = $null }
         $ErrorActionPreference = $prevEAP
         if (-not $tag) { throw 'HEAD is not tagged - tag the release commit before packaging (or pass -SkipCheck)' }
+        $tag = "$tag".Trim()
         Write-Host ("== release: {0} @ {1} ==" -f $tag, $rev)
     } else {
         Write-Warning 'git not found - skipping release-tag check'
@@ -96,6 +101,28 @@ for ($i = $table.LineNumber; $i -lt $cargoToml.Count; $i++) {
     if ($cargoToml[$i] -match '^\s*version\s*=\s*"(.+)"') { $version = $Matches[1]; break }
 }
 if (-not $version) { throw "no version in [workspace.package] ($cargoTomlPath)" }
+
+# A tag is part of the artifact identity: an unrelated tag must not let a
+# different workspace version through. -SkipCheck remains the explicit local
+# trial escape hatch and stamps the result [UNTAGGED].
+if (-not $SkipCheck -and $tag -and $tag -ne "v$version") {
+    throw "tag '$tag' does not match workspace version 'v$version' - retag or fix Cargo.toml (or pass -SkipCheck)"
+}
+
+$stageName = "Editpad-$version"
+$zip = Join-Path $root "dist\$stageName-win64.zip"
+$shaFile = Join-Path $root "dist\$stageName-sha256.txt"
+if (-not $Overwrite) {
+    foreach ($artifact in @($zip, $shaFile)) {
+        if (Test-Path -LiteralPath $artifact) {
+            throw "release artifact already exists: $artifact - pass -Overwrite after checking it"
+        }
+    }
+}
+if ($CheckOnly) {
+    Write-Host ("== release checks passed: v{0} @ {1} (no build or package) ==" -f $version, $rev)
+    exit 0
+}
 
 # 1. Build release.
 #    出处标签在这里一次算好，同时喂给编译期常量与下面的清单首行——两件事
@@ -134,7 +161,6 @@ if ($vi.FileVersion -ne $version) { throw "version resource stale (FileVersion '
 Write-Host ("version resource: {0} / {1} v{2}" -f $vi.ProductName, $vi.FileDescription, $vi.FileVersion)
 
 # 2. Stage.
-$stageName = "Editpad-$version"
 $stage = Join-Path $root "dist\$stageName"
 if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
@@ -142,18 +168,30 @@ Copy-Item -LiteralPath $exe -Destination $stage
 Copy-Item -LiteralPath (Join-Path $root 'README.md') -Destination $stage
 Copy-Item -LiteralPath (Join-Path $root 'README.en.md') -Destination $stage
 Copy-Item -LiteralPath (Join-Path $root 'LICENSE-APACHE') -Destination $stage
-# 两份 README 首屏都是相对路径引用的截图（README.md:13 的
-# docs/assets/screenshot-dark.png——那张真实截图本身就是卖点）。只拷 README
-# 不拷资源，离线用户解开 zip 看到的就是碎图标。
+Copy-Item -LiteralPath (Join-Path $root 'CHANGELOG.md') -Destination $stage
+Copy-Item -LiteralPath (Join-Path $root 'CONTRIBUTING.md') -Destination $stage
+# README and manual use relative links. Copy every tracked document they point
+# at, plus the screenshot assets, so the extracted zip is self-contained.
+$docsStage = Join-Path $stage 'docs'
+New-Item -ItemType Directory -Force -Path $docsStage | Out-Null
+foreach ($doc in @('manual.md', 'architecture.md', 'accessibility.md', 'release-checklist.md')) {
+    $docPath = Join-Path $root "docs\$doc"
+    if (-not (Test-Path -LiteralPath $docPath)) { throw "missing documentation file: $docPath" }
+    Copy-Item -LiteralPath $docPath -Destination $docsStage
+}
+$decisions = Join-Path $root 'docs\decisions'
+if (-not (Test-Path -LiteralPath $decisions)) { throw "missing documentation directory: $decisions" }
+Copy-Item -LiteralPath $decisions -Destination (Join-Path $docsStage 'decisions') -Recurse -Force
 $assets = Join-Path $root 'docs\assets'
 if (Test-Path -LiteralPath $assets) {
-    New-Item -ItemType Directory -Force -Path (Join-Path $stage 'docs') | Out-Null
-    Copy-Item -LiteralPath $assets -Destination (Join-Path $stage 'docs\assets') -Recurse -Force
+    Copy-Item -LiteralPath $assets -Destination (Join-Path $docsStage 'assets') -Recurse -Force
 }
 
 # 3. Zip (top-level folder keeps the archive self-contained on extraction).
-$zip = Join-Path $root "dist\$stageName-win64.zip"
-if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
+if (Test-Path -LiteralPath $zip) {
+    if (-not $Overwrite) { throw "release artifact appeared during packaging: $zip - refusing to overwrite" }
+    Remove-Item -LiteralPath $zip -Force
+}
 Compress-Archive -LiteralPath $stage -DestinationPath $zip
 
 # 4. Report.
@@ -170,7 +208,9 @@ Get-ChildItem -LiteralPath $stage | ForEach-Object { Write-Host ("  {0,-20} {1,1
 
 # 5. Checksum manifest: full hashes on disk, ready to paste into release
 #    notes. Copying them by hand off the console is how typos get shipped.
-$shaFile = Join-Path $root "dist\$stageName-sha256.txt"
+if ((Test-Path -LiteralPath $shaFile) -and -not $Overwrite) {
+    throw "release checksum appeared during packaging: $shaFile - refusing to overwrite"
+}
 # $revLabel / $tagLabel 在第 1 步之前算好（同一对值也喂给了 exe 里的
 # EDITPAD_BUILD）；这里只是复用，不再各算一遍——走 -SkipCheck 时清单行过去
 # 只是「少了 (tag …) 后缀」＝隐式痕迹，事后无法与「忘了打 tag」区分

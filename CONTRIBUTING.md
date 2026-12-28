@@ -60,6 +60,7 @@ Font::MONOSPACE …
 ## 3. 提交前检查
 
 ```powershell
+powershell -ExecutionPolicy Bypass -File tools\package-guard-selfcheck.ps1  # 打包来源守卫自测
 & "$env:USERPROFILE\.cargo\bin\cargo.exe" test --locked --workspace     # 必须全绿
 & "$env:USERPROFILE\.cargo\bin\cargo.exe" clippy --locked --workspace --all-targets -- -D warnings
 & "$env:USERPROFILE\.cargo\bin\cargo.exe" fmt --all -- --check
@@ -85,9 +86,10 @@ Remove-Item Env:RUSTDOCFLAGS
 
 ## 5. 发布记录
 
-- 打包发布时打 **tag**（`v0.1.0`），release note 从该区间的提交首行摘取；
-- `dist/` 里 exe 附 SHA256，与 tag 一起构成可追溯的发行记录；
-- 版本节点的表达放在 tag/release note，**不要塞进提交信息**。
+- 版本号写在 `[workspace.package]`，发布时打 **`v<版本号>`** 标签；`package.ps1` 默认要求 HEAD 带精确标签且标签与版本一致。
+- 打包前会检查被跟踪文件是否干净；`tmp/` 等未跟踪临时文件不阻止发布。已有同版本 zip / 校验文件默认拒绝覆盖，只有显式 `-Overwrite` 才可替换。
+- 完整版本、验证、手工冒烟与产物核对步骤见 [docs/release-checklist.md](docs/release-checklist.md)。推送、打标签和创建 GitHub Release 仍需维护者明确确认。
+- `dist/` 里 exe 与 zip 附 SHA256，与 tag 一起构成可追溯的发行记录；版本节点的表达放在 tag / release note，**不要塞进提交信息**。
 
 ## 6. 文案底线
 
@@ -95,18 +97,26 @@ Remove-Item Env:RUSTDOCFLAGS
 表述（如「同类编辑器」「主流编辑器」），**不点名其他软件、不引用其界面文案或
 命名**。
 
-### 语言口径（第 239 轮定，第 240 轮把中文挪到首页）
+### 文档地图
 
-**中文为准**：`README.md` 是权威文档，随每次提交同步更新，并且它就是仓库首页渲染的
-那一份；`README.en.md`（英文）是摘要，只在**发版那一笔**同步一次——两份不一致时以
-中文为准。这条不再靠"自觉"：`crates/app/src/tests/readmes.rs` 钉住两份的结构齐步
-（英文多出一节或一条功能 ⇒ 红），并钉住两边都不留改走前的老文件名（那是死链）。
-打包脚本 `package.ps1` 跟着拷这两份，改名要同步改它。
+- [README.md](README.md)：仓库首页，只留定位、五分钟上手、安全边界和入口；英文摘要为 [README.en.md](README.en.md)。
+- [docs/manual.md](docs/manual.md)：完整功能与快捷键参考；功能和限制变化时同步更新。
+- [docs/architecture.md](docs/architecture.md) 与 [docs/decisions/](docs/decisions/README.md)：可独立理解的架构与长期取舍；改口径时新增决策，不只改代码注释。
+- [docs/accessibility.md](docs/accessibility.md)：当前能力与缺口，不能在验收前写成已支持。
+- [docs/release-checklist.md](docs/release-checklist.md) 与 [CHANGELOG.md](CHANGELOG.md)：发布步骤和用户可见变化。
+- `HANDOFF.md`、按天日志、个人验收记录只留在本地，不入库，也不能成为公开文档唯一的依据。
+
+### 语言口径
+
+**中文为准**：`README.md` 是仓库首页和权威入口，中文完整功能参考是
+`docs/manual.md`；`README.en.md`（英文）是摘要，只在**发版那一笔**同步一次。
+首页保持短小，不再承载完整功能清单。这条不靠「自觉」：
+`crates/app/src/tests/readmes.rs` 钉住两份 README 的结构齐步、长度上限与共同文档入口，
+并钉住两边都不留改走前的老文件名（那是死链）；`docs/manual.md` 必须保留完整章节。
+打包脚本 `package.ps1` 会拷两份 README、手册与工程入口文档；改名要同步改它。
 
 界面文案不在此列：`key_table!` 编译期就要求每个 `Key` 中英两列同时给，英文界面
-（`Lang::En`）照常可用。也就是说"以中文为主"改的是**散文文档的维护优先级**，
-不是删翻译——历史上"双语逐条同步"每条功能都要多写一段英文散文，成本落在每轮上、
-收益只落在"陌生人读英文页"那一瞬，而本仓至今没有一个外部用户提过 issue。
+（`Lang::En`）照常可用。"以中文为主"改变的是**散文文档的维护优先级**，不是删翻译。
 
 ## 7. 同语义孪生：先合并再改
 
