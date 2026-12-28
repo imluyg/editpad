@@ -3513,3 +3513,265 @@ fn restore_placeholder_replacement_gets_untitled_number() {
     );
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// 带文件参数启动：旧崩溃会话只挂起、不替换当前内容；心跳在裁决前冻结；
+/// 选择恢复时追加到现有标签之后，当前页与新建的未命名序号都不受挤压。
+#[test]
+fn cli_start_pending_session_keeps_open_tab_and_appends_on_accept() {
+    let dir = snapshot_scratch_dir("cli-pending-append");
+    plant_orphan_session(&dir);
+    let mut app = Editpad::default();
+    app.snapshot_dir_override = Some(dir.clone());
+    dispatch(
+        &mut app,
+        Message::Edit(EditOp::InsertText("刚打开文件的内容".into())),
+    );
+    app.tabs[0].untitled_num = Some(2);
+    let current_id = app.tabs[0].id;
+
+    app.offer_pending_session_on_cli_start();
+
+    assert!(
+        app.recover_prompt.is_some(),
+        "有旧崩溃会话应提供追加恢复入口"
+    );
+    assert!(app.recover_append_only, "带文件启动的入口是追加而不是替换");
+    assert_eq!(app.tabs.len(), 1, "裁决前不得动当前标签");
+    assert_eq!(
+        app.tabs[0].editor.borrow().doc.to_text(),
+        "刚打开文件的内容"
+    );
+    assert!(
+        app.prepare_heartbeat_commit(&dir).is_none(),
+        "待裁决期间心跳必须冻结，旧会话清单不能被当前页覆盖"
+    );
+
+    let _ = app.accept_session_recover(Some(dir.clone()));
+
+    assert!(app.recover_prompt.is_none(), "追加恢复后提示条收起");
+    assert!(!app.recover_append_only, "一次性标志必须复位");
+    assert_eq!(app.tabs.len(), 2, "当前页保留并追加旧会话的草稿");
+    assert_eq!(app.tabs[0].id, current_id, "当前页身份不变");
+    assert_eq!(
+        app.tabs[0].editor.borrow().doc.to_text(),
+        "刚打开文件的内容"
+    );
+    assert_eq!(app.tabs[0].untitled_num, Some(2), "当前页的未命名序号不变");
+    assert_eq!(
+        app.tabs[1].editor.borrow().doc.to_text(),
+        "崩溃前的未保存草稿"
+    );
+    assert!(app.tabs[1].dirty, "旧草稿仍是未保存态");
+    assert_eq!(app.active_tab, 0, "不抢走当前活动页");
+    assert_eq!(
+        app.tabs[1].untitled_num,
+        Some(3),
+        "冲突的未命名序号应取未占用号"
+    );
+    assert!(
+        app.prepare_heartbeat_commit(&dir).is_some(),
+        "裁决完成后应能写出包含当前页与恢复页的新清单"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Secondary 窗口不读取也不挂起 Primary 的旧会话。
+#[test]
+fn cli_start_pending_session_is_ignored_by_secondary_launch() {
+    let dir = snapshot_scratch_dir("cli-pending-secondary");
+    plant_orphan_session(&dir);
+    let mut app = Editpad::default();
+    app.launch = LaunchPlan {
+        new_instance: true,
+        ..Default::default()
+    };
+    app.snapshot_dir_override = Some(dir.clone());
+
+    app.offer_pending_session_on_cli_start();
+
+    assert!(app.recover_prompt.is_none());
+    assert!(!app.recover_append_only);
+    assert!(
+        editpad_core::snapshot::read_manifest(&dir).is_some(),
+        "Secondary 不得删除或改写 Primary 的旧清单"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// 正常退出但含脏页的清单也要提供入口；追加时跳过已在当前窗口的干净重复
+/// 路径，恢复页与干净排队页的下标按当前页数整体偏移。
+#[test]
+fn cli_start_pending_session_skips_clean_duplicate_and_offsets_queue() {
+    let work = scratch_dir("cli-pending-files");
+    std::fs::create_dir_all(&work).unwrap();
+    let dup = work.join("dup.txt");
+    let other = work.join("other.txt");
+    std::fs::write(&dup, "dup").unwrap();
+    std::fs::write(&other, "other").unwrap();
+
+    let snap = snapshot_scratch_dir("cli-pending-mixed");
+    let dirty_untitled = editpad_core::snapshot::SessionTab {
+        path: None,
+        untitled_num: Some(2),
+        dirty: true,
+        file: None,
+        cursor_line: 0,
+        cursor_col: 0,
+        scroll_top: 0.0,
+        scroll_left: 0.0,
+        wrap_override: None,
+        font_size_override: None,
+        encoding_label: None,
+        save_encoding: None,
+        disk_stamp: None,
+    };
+    let pages = vec![
+        editpad_core::snapshot::SessionPage {
+            tab: dirty_untitled,
+            doc: editpad_core::Document::from_str("旧会话的未保存内容"),
+        },
+        editpad_core::snapshot::SessionPage {
+            tab: clean_named_tab(&dup.display().to_string()),
+            doc: editpad_core::Document::new(),
+        },
+        editpad_core::snapshot::SessionPage {
+            tab: clean_named_tab(&other.display().to_string()),
+            doc: editpad_core::Document::new(),
+        },
+    ];
+    let manifest = editpad_core::snapshot::write_session(&snap, &pages, 0, 3).unwrap();
+    assert!(manifest.clean_exit, "夹具：正常退出快照");
+    assert!(manifest.tabs[0].dirty, "夹具：正常退出但含脏页");
+
+    let mut app = Editpad::default();
+    app.snapshot_dir_override = Some(snap.clone());
+    app.tabs[0].path = Some(dup.clone());
+    app.tabs[0].untitled_num = None;
+    let mut second = app.fresh_tab();
+    second.untitled_num = Some(2);
+    app.tabs.push(second);
+    assert_eq!(app.tabs.len(), 2);
+
+    app.offer_pending_session_on_cli_start();
+    assert!(app.recover_prompt.is_some() && app.recover_append_only);
+    // 占住通道，追加恢复只建队列、不在这里启动后台装载。
+    app.busy = true;
+    let _ = app.accept_session_recover(Some(snap.clone()));
+
+    assert_eq!(app.tabs.len(), 4, "当前 2 页 + 脏页 + 未重复的干净页");
+    assert_eq!(app.active_tab, 0, "活动页保持当前页");
+    assert_eq!(app.tabs[0].path.as_deref(), Some(dup.as_path()));
+    assert_eq!(app.tabs[1].untitled_num, Some(2));
+    assert_eq!(
+        app.tabs[2].editor.borrow().doc.to_text(),
+        "旧会话的未保存内容"
+    );
+    assert_eq!(app.tabs[2].untitled_num, Some(3), "当前页占用的 2 不得复用");
+    assert!(
+        app.tabs[3].path.is_none(),
+        "干净页先占位，路径在加载成功后回填"
+    );
+    assert_eq!(app.restore_queue.len(), 1, "只有干净页需要走加载队列");
+    assert_eq!(app.restore_queue[0].path, other);
+    assert_eq!(
+        app.restore_queue[0].tab, 3,
+        "队列目标必须加上当前页数偏移，不能落到当前页上"
+    );
+    assert_eq!(
+        app.tabs
+            .iter()
+            .filter(|t| t.path.as_deref() == Some(dup.as_path()))
+            .count(),
+        1,
+        "已在当前窗口打开的干净路径不重复追加"
+    );
+    std::fs::remove_dir_all(&snap).ok();
+    std::fs::remove_dir_all(&work).ok();
+
+    // 仅含干净页的正常退出快照不弹追加入口：旧标签列表对刚打开的文件无价值。
+    let clean_snap = snapshot_scratch_dir("cli-pending-clean-only");
+    let pages = vec![editpad_core::snapshot::SessionPage {
+        tab: clean_named_tab("C:/w/old-clean.txt"),
+        doc: editpad_core::Document::new(),
+    }];
+    let manifest = editpad_core::snapshot::write_session(&clean_snap, &pages, 0, 1).unwrap();
+    assert!(manifest.clean_exit && !manifest.tabs[0].dirty);
+    let mut clean_app = Editpad::default();
+    clean_app.snapshot_dir_override = Some(clean_snap.clone());
+    clean_app.offer_pending_session_on_cli_start();
+    assert!(clean_app.recover_prompt.is_none());
+    std::fs::remove_dir_all(&clean_snap).ok();
+}
+
+/// 关窗时若恰有在途心跳，必须先等它回报，再写最终 clean_exit 清单；
+/// 否则上一拍快照可能晚到并覆盖"正常退出"的最终状态。
+#[test]
+fn snapshot_close_waits_for_inflight_heartbeat_before_final_manifest() {
+    let dir = snapshot_scratch_dir("close-heartbeat-race");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut app = Editpad::default();
+    app.settings.enable_snapshots = true;
+    app.settings.remember_session = true;
+    app.settings.exit_mode = editpad_core::EXIT_MODE_SNAPSHOT.to_owned();
+    app.snapshot_dir_override = Some(dir.clone());
+    dispatch(
+        &mut app,
+        Message::Edit(EditOp::InsertText("最终退出前的内容".into())),
+    );
+
+    app.heartbeat_inflight = true;
+    let _ = app.handle_close_request(iced::window::Id::unique(), Some(dir.clone()));
+    assert!(
+        app.pending_snapshot_close.is_some(),
+        "在途心跳期间关窗应排队等待"
+    );
+    assert!(
+        !dir.join(editpad_core::snapshot::MANIFEST_NAME).exists(),
+        "等待时不得先写一份可能被在途快照覆盖的最终清单"
+    );
+
+    let rev = app.manifest_rev;
+    dispatch(
+        &mut app,
+        Message::HeartbeatDone(HeartbeatOutcome {
+            plan: Vec::new(),
+            rev,
+            result: Ok(editpad_core::snapshot::SessionManifest {
+                generation: 1,
+                tabs: Vec::new(),
+                active: 0,
+                next_untitled: 1,
+                clean_exit: false,
+            }),
+        }),
+    );
+
+    assert!(app.pending_snapshot_close.is_none(), "心跳回报后继续关窗");
+    assert!(!app.heartbeat_inflight);
+    assert!(
+        app.snapshot_exit_committed,
+        "最终清单已提交，阻止后续心跳覆盖"
+    );
+    let manifest = editpad_core::snapshot::read_manifest(&dir).expect("最终清单应已写出");
+    assert!(manifest.clean_exit, "最后落盘的必须是正常退出清单");
+    assert_eq!(manifest.tabs.len(), 1);
+    let doc = editpad_core::snapshot::read_page(&dir, &manifest.tabs[0])
+        .expect("最终清单应包含当前脏页内容");
+    assert_eq!(doc.to_text(), "最终退出前的内容");
+    let generation = manifest.generation;
+
+    // 关窗提交后再来一拍心跳不得重新开写（即使窗口关闭 Task 还没被运行时处理）。
+    dispatch(&mut app, Message::SnapshotHeartbeatTick);
+    assert!(
+        !app.heartbeat_inflight,
+        "退出清单提交后心跳应保持冻结，不再与关窗竞争"
+    );
+    assert_eq!(
+        editpad_core::snapshot::read_manifest(&dir)
+            .unwrap()
+            .generation,
+        generation,
+        "退出后不应再产生新的心跳清单代次"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}

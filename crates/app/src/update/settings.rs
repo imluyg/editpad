@@ -523,6 +523,29 @@ impl Editpad {
                 self.font_filter = filter;
                 Task::none()
             }
+            Message::CopyDiagnosticsRequested => {
+                let report = crate::diagnostics::report(self.diagnostics_dir().as_deref());
+                self.set_status(self.t(editpad_core::Key::StDiagnosticsCopied).to_owned());
+                self.clip_write(report)
+            }
+            Message::OpenLogFolderRequested => {
+                let Some(dir) = self.diagnostics_dir() else {
+                    self.set_status_error(
+                        self.t(editpad_core::Key::StLogFolderUnavailable).to_owned(),
+                    );
+                    return Task::none();
+                };
+                if std::fs::create_dir_all(&dir).is_err()
+                    || super::open_external(&dir.to_string_lossy()).is_err()
+                {
+                    self.set_status_error(
+                        self.t(editpad_core::Key::StLogFolderUnavailable).to_owned(),
+                    );
+                } else {
+                    self.set_status(self.t(editpad_core::Key::StLogFolderOpened).to_owned());
+                }
+                Task::none()
+            }
             _ => Task::none(),
         }
     }

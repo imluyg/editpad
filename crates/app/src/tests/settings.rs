@@ -1650,3 +1650,98 @@ fn settings_dialog_takes_focus_and_keeps_stray_edits_out_of_the_document() {
         "对照：弹窗关着时同一条写入动作必须真的改正文"
     );
 }
+
+/// 关于页必须真的挂出两个诊断按钮，且点击它们会产生对应消息。
+#[test]
+fn about_page_exposes_diagnostics_buttons() {
+    let mut app = Editpad::default();
+    app.viewport_size = (1000.0, 800.0);
+    dispatch(&mut app, Message::SettingsToggled);
+    dispatch(&mut app, Message::SettingsPageSelected(SettingsPage::About));
+
+    let rects = {
+        let ui = ViewTree::layout_default(&app);
+        ui.find_all(|r| r.width > 40.0 && (18.0..=30.0).contains(&r.height))
+    };
+    let mut ui = ViewTree::layout_default(&app);
+    let mut messages = Vec::new();
+    for rect in rects {
+        let at = rect.center();
+        messages.extend(ui.send(
+            iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)),
+            at,
+        ));
+        messages.extend(ui.send(
+            iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                iced::mouse::Button::Left,
+            )),
+            at,
+        ));
+    }
+    assert!(
+        messages
+            .iter()
+            .any(|m| matches!(m, Message::CopyDiagnosticsRequested)),
+        "关于页应能点击“复制诊断信息”"
+    );
+    assert!(
+        messages
+            .iter()
+            .any(|m| matches!(m, Message::OpenLogFolderRequested)),
+        "关于页应能点击“打开日志目录”"
+    );
+}
+
+/// 诊断复制只读本应用日志尾部；正文、剪贴板旧内容、状态栏与配置/会话
+/// 副本都不得混入。打开日志目录成功/失败都要给出准确反馈。
+#[test]
+fn diagnostics_actions_stay_local_and_do_not_copy_document_or_clipboard() {
+    let dir = scratch_dir("diagnostics-actions");
+    let logs = dir.join("logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    std::fs::write(
+        logs.join("editpad.log"),
+        "2026-01-01T00:00:00Z event=app_started version=test\n",
+    )
+    .unwrap();
+    let mut app = Editpad::default();
+    app.diagnostics_dir_override = Some(logs.clone());
+    dispatch(
+        &mut app,
+        Message::Edit(EditOp::InsertText("DOC_SECRET_9231".into())),
+    );
+    app.note_clip("CLIP_SECRET_9231");
+    app.status = "STATUS_SECRET_9231".to_owned();
+
+    dispatch(&mut app, Message::CopyDiagnosticsRequested);
+
+    let copied = app.clip_history.first().expect("诊断报告应写入剪贴板历史");
+    assert!(copied.contains("Editpad diagnostics"));
+    assert!(copied.contains(env!("CARGO_PKG_VERSION")));
+    assert!(copied.contains("event=app_started version=test"));
+    assert!(!copied.contains("DOC_SECRET_9231"), "正文不得进入诊断报告");
+    assert!(
+        !copied.contains("CLIP_SECRET_9231"),
+        "旧剪贴板内容不得进入报告"
+    );
+    assert!(
+        !copied.contains("STATUS_SECRET_9231"),
+        "状态栏文字不得进入报告"
+    );
+    assert_eq!(app.status, app.t(editpad_core::Key::StDiagnosticsCopied));
+    assert!(!app.status_is_error);
+
+    let created = dir.join("new-logs");
+    app.diagnostics_dir_override = Some(created.clone());
+    dispatch(&mut app, Message::OpenLogFolderRequested);
+    assert!(created.is_dir(), "入口应先创建日志目录");
+    assert_eq!(app.status, app.t(editpad_core::Key::StLogFolderOpened));
+
+    let blocker = dir.join("occupied");
+    std::fs::write(&blocker, "not a dir").unwrap();
+    app.diagnostics_dir_override = Some(blocker.join("logs"));
+    dispatch(&mut app, Message::OpenLogFolderRequested);
+    assert!(app.status_is_error);
+    assert_eq!(app.status, app.t(editpad_core::Key::StLogFolderUnavailable));
+    std::fs::remove_dir_all(&dir).ok();
+}

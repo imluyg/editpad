@@ -459,6 +459,9 @@ pub(crate) struct Editpad {
     /// 那个「已经问过」的记号。**只跟随提示条的生命周期**：收起/丢弃/替换完成
     /// 都归零，下次再弹出来还要重新问过。
     pub(crate) recover_overwrite_ok: bool,
+    /// 带文件参数启动时发现的待恢复会话：〔恢复〕是**追加**到当前标签页，
+    /// 不替换已经打开的文件，因此不需要覆盖确认。
+    pub(crate) recover_append_only: bool,
     /// 本轮恢复中未能还原原内容的页数（快照缺失/加载失败；汇总提示口径）
     pub(crate) restore_failed: usize,
     /// 因内存护栏被放弃恢复的页数（§3 P30 第 5 条的截断提示口径）
@@ -467,6 +470,11 @@ pub(crate) struct Editpad {
     // ---------- 周期快照心跳（P31） ----------
     /// 心跳提交任务在途标记（全局至多一个；页级账目在 Tab 上）
     pub(crate) heartbeat_inflight: bool,
+    /// 关窗动作已经请求、正在等待在途心跳结束后再写最终清单的目录。
+    pub(crate) pending_snapshot_close: Option<PathBuf>,
+    /// 最终退出清单已写入并即将关窗：阻止窗口关闭前最后一拍心跳启动
+    /// 用旧的中间态覆盖刚写好的 clean_exit 清单。
+    pub(crate) snapshot_exit_committed: bool,
     /// 清单**意图**代次：每次「内存态比最近一次已提交清单更新/结构已变」的
     /// 事件 +1（保存清脏、关页、换文档、重命名等；编辑置脏不置位——崩溃丢
     /// ≤1 个间隔的输入正是心跳的设计语义）。心跳派发时随载荷带走，成功回报
@@ -479,6 +487,8 @@ pub(crate) struct Editpad {
     pub(crate) manifest_committed_rev: u64,
     /// 快照目录注入点（测试用）；None = 系统配置目录。
     pub(crate) snapshot_dir_override: Option<PathBuf>,
+    /// 诊断日志目录注入点（测试用）；None = 实例数据目录下的 logs。
+    pub(crate) diagnostics_dir_override: Option<PathBuf>,
     /// P102：窗口几何最后一次落盘时刻（拖动/拉伸事件高频，节流用）。
     /// None = 本会话尚无几何变化（关闭时的兜底落盘据此门控，测试
     /// 环境不发窗口事件 = 永不触碰真实配置目录）。
@@ -686,13 +696,17 @@ impl Default for Editpad {
             recover_prompt: None,
             recover_prompt_hidden: false,
             recover_overwrite_ok: false,
+            recover_append_only: false,
             restore_failed: 0,
             restore_dropped: 0,
             // P31：周期快照心跳状态
             heartbeat_inflight: false,
+            pending_snapshot_close: None,
+            snapshot_exit_committed: false,
             manifest_rev: 0,
             manifest_committed_rev: 0,
             snapshot_dir_override: None,
+            diagnostics_dir_override: None,
             last_geometry_persist: None,
         }
     }

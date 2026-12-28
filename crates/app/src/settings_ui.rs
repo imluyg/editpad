@@ -773,6 +773,40 @@ impl Editpad {
             for r in self.rows_for(current_page) {
                 list = list.push(self.settings_row_widget(r));
             }
+            // 本地诊断入口放在关于页末尾：不改静态行目录，也不让应用
+            // 关于页原本无控件的行断言失效。
+            if current_page == SettingsPage::About {
+                list = list.push(
+                    container(
+                        row![
+                            button(
+                                text(self.t(editpad_core::Key::ButtonCopyDiagnostics))
+                                    .size(uipx)
+                                    .font(uifont)
+                            )
+                            .padding([3, 12])
+                            .style(chrome_button_style)
+                            .on_press(Message::CopyDiagnosticsRequested),
+                            button(
+                                text(self.t(editpad_core::Key::ButtonOpenLogFolder))
+                                    .size(uipx)
+                                    .font(uifont)
+                            )
+                            .padding([3, 12])
+                            .style(chrome_button_style)
+                            .on_press(Message::OpenLogFolderRequested),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding(Padding {
+                        top: 10.0,
+                        right: 4.0,
+                        bottom: 4.0,
+                        left: 4.0,
+                    }),
+                );
+            }
         } else {
             // 搜索：按分类顺序分组展示命中行
             let mut total_hits = 0;

@@ -27,6 +27,11 @@ pub fn data_root() -> Option<PathBuf> {
     data_root_for(std::env::current_exe().ok().as_deref())
 }
 
+/// 实例本地诊断日志目录：与配置、会话快照同属一个实例，绝不写 exe 目录。
+pub fn logs_dir() -> Option<PathBuf> {
+    data_root().map(|root| root.join("logs"))
+}
+
 /// 可注入 exe 路径的判定（单测用；`exe` = None 等价于查不到自身路径）。
 pub fn data_root_for(exe: Option<&Path>) -> Option<PathBuf> {
     data_root_for_base(exe, dirs::config_dir().as_deref())

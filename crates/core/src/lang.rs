@@ -424,6 +424,8 @@ key_table! {
     { CloseConfirmDirty => "文档有未保存的更改，确定要关闭吗？", "This document has unsaved changes. Close it anyway?" },
     { ButtonSaveAndClose => "保存并关闭", "Save and Close" },
     { ButtonSaveAsAndClose => "另存为并关闭", "Save As and Close" },
+    { ButtonCopyDiagnostics => "复制诊断信息", "Copy Diagnostics" },
+    { ButtonOpenLogFolder => "打开日志目录", "Open Log Folder" },
     { ButtonDiscardChanges => "放弃更改", "Discard Changes" },
     { ButtonCancel => "取消", "Cancel" },
     { ButtonDiscardAndClose => "放弃更改并关闭", "Discard and Close" },
@@ -438,7 +440,9 @@ key_table! {
     { ButtonIgnore => "忽略", "Ignore" },
     { ButtonIgnoreAll => "全部忽略", "Ignore All" },
     { RestoreTitle => "检测到上次未正常退出的未保存工作区", "An unsaved workspace from an abnormal exit was found" },
+    { RestorePendingTitle => "上次会话还有未恢复的标签页；可追加到当前窗口，不会替换已打开的文件", "The previous session still has tabs to recover; they can be added alongside the files already open" },
     { ButtonRestore => "恢复", "Restore" },
+    { ButtonRestoreAlongside => "追加恢复", "Restore Alongside" },
     { ButtonDiscard => "丢弃", "Discard" },
     { RestoreOverwriteWarn => "当前标签页里有未保存的改动，恢复会把它们全部替换掉。再点一次即放弃这些改动并恢复。", "Restoring would replace the unsaved changes in the open tabs. Press again to discard them and restore." },
     { ButtonDiscardAndRestore => "放弃未保存并恢复", "Discard unsaved and restore" },
@@ -491,6 +495,8 @@ key_table! {
     { StatusOverwriteBadge => "覆写", "OVR" },
     { StatusReadOnlyBadge => "只读", "RO" },
     { StatusMonitorBadge => "监视", "WATCH" },
+    { StatusSnapshotProtectedBadge => "快照", "SNAP" },
+    { StatusSnapshotUnprotectedBadge => "无快照", "NO SNAP" },
     { StInsertMode => "插入模式", "Insert mode" },
     { StReadOnlyOn => "已锁定只读：编辑与撤销被拒收（Ctrl+R 解除）", "Read-only locked: edits and undo are rejected (Ctrl+R to unlock)" },
     { StReadOnlyOff => "已解除只读", "Read-only unlocked" },
@@ -533,6 +539,11 @@ key_table! {
     { StOpenedExternal => "已用系统默认程序打开 ", "Opened with the system default application: " },
     { StSwitchCancelledClose => "保存期间切换了标签页，已取消关窗", "The tab changed while saving; closing was cancelled" },
     { StSaveFailed => "保存失败：", "Save failed: " },
+    { StSaveAsConflict => "另存为已取消：目标文件在保存期间被其他程序修改，未覆盖该文件；请重新选择目标", "Save As was cancelled: the target was changed by another program while saving and was not overwritten. Choose the target again" },
+    { StLargePageNoHeartbeat => "本页超过 16 MB，不参与周期心跳快照；异常退出可能丢失未保存的修改。正常退出仍会写入，建议先手动保存。", "This page is over 16 MB and is not covered by periodic heartbeat snapshots; unsaved changes may be lost after a crash. A normal exit still writes one; save now to be safe." },
+    { StDiagnosticsCopied => "诊断信息已复制到剪贴板（只含版本、构建、平台和本地日志尾部）", "Diagnostics copied to the clipboard (version, build, platform, and local log tail only)" },
+    { StLogFolderOpened => "已打开日志目录", "Opened the log folder" },
+    { StLogFolderUnavailable => "无法打开日志目录：数据目录不可用或无法创建", "Could not open the log folder: the data directory is unavailable or could not be created" },
     { StExternallyModifiedSkip => "文件已被外部修改，已跳过自动写盘", "The file changed on disk; autosave was skipped" },
     { StAutosaveFailed => "自动保存失败：", "Autosave failed: " },
     { StUntitledPickEncoding => "未命名页请先「另存为」取得路径，再选择保存编码", "Use “Save As…” to give this untitled tab a path before choosing a save encoding" },
@@ -657,6 +668,7 @@ key_table! {
     { NoticeTranscodedSuffix => " 落盘（转码不可逆）", " (the conversion is irreversible)" },
     { ErrRead => "无法读取文件", "Cannot read file" },
     { ErrWrite => "无法写入文件", "Cannot write file" },
+    { ErrChangedOnDisk => "文件已被其他程序修改，保存已取消；请重新加载或另存", "The file was changed by another program; save was cancelled. Reload it or save under a new name" },
     { ErrBinaryDetected => "疑似二进制文件（含 NUL 字节或替换符占比过高），已拒绝打开以保护原文件", "looks like a binary file (NUL bytes or too many replacement characters); opening was refused to protect the original" },
     { ErrCancelled => "加载已取消", "Loading canceled" },
     { RecentReopenPrefix => "恢复上次关闭的文件（", "Reopen last closed file (" },
@@ -1297,6 +1309,9 @@ pub fn fmt_core_error(lang: Lang, err: &crate::CoreError) -> String {
             Lang::ZhCn => format!("无法写入文件 {}: {source}", path.display()),
             Lang::En => format!("Cannot write file {}: {source}", path.display()),
         },
+        crate::CoreError::ChangedOnDisk { path } => {
+            format!("{}: {}", Key::ErrChangedOnDisk.text(lang), path.display())
+        }
         crate::CoreError::BinaryDetected { path } => match lang {
             Lang::ZhCn => format!(
                 "{} 疑似二进制文件（含 NUL 字节或替换符占比过高），已拒绝打开以保护原文件",

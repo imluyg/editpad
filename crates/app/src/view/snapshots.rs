@@ -4,7 +4,69 @@
 
 use super::*;
 
+/// 当前活动页的崩溃快照保护状态（仅对置脏页有意义）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SnapshotProtection {
+    /// 无未保存内容，无需快照保护。
+    Clean,
+    /// 快照/会话恢复开关关闭，或退出模式不是快照直退。
+    Disabled,
+    /// Secondary 窗口不参与会话快照。
+    Secondary,
+    /// 旧会话待裁决，心跳冻结。
+    PendingRecovery,
+    /// 超过周期心跳的单页大小上限，只在正常退出时写入。
+    Oversized,
+    /// 进入下一拍心跳后会写入内容。
+    Protected,
+}
+
 impl Editpad {
+    /// 当前页的快照保护分类。判定顺序即提示优先级：干净页没有风险；
+    /// 设置/启动模式整体关闭；待恢复会话会冻结心跳；最后才看单页大小。
+    pub(crate) fn snapshot_protection(&self) -> SnapshotProtection {
+        let tab = self.tab();
+        if !tab.dirty {
+            return SnapshotProtection::Clean;
+        }
+        if !self.settings.enable_snapshots
+            || !self.settings.remember_session
+            || self.settings.exit_mode != editpad_core::EXIT_MODE_SNAPSHOT
+        {
+            return SnapshotProtection::Disabled;
+        }
+        if !self.launch.restores_session() {
+            return SnapshotProtection::Secondary;
+        }
+        if self.recover_prompt.is_some() {
+            return SnapshotProtection::PendingRecovery;
+        }
+        if tab.editor.borrow().doc.text_len_bytes() as u64
+            > editpad_core::snapshot::HEARTBEAT_MAX_PAGE_BYTES
+        {
+            return SnapshotProtection::Oversized;
+        }
+        SnapshotProtection::Protected
+    }
+
+    /// 状态栏常驻的快照保护徽标：置脏页至少给出“有/无周期快照保护”的
+    /// 一眼可见状态；干净页不占位。原因细分由 [`Self::snapshot_protection`]
+    /// 和超大页提示条负责。
+    pub(crate) fn snapshot_protection_badge(&self) -> Option<&'static str> {
+        match self.snapshot_protection() {
+            SnapshotProtection::Clean => None,
+            SnapshotProtection::Protected => {
+                Some(self.t(editpad_core::Key::StatusSnapshotProtectedBadge))
+            }
+            SnapshotProtection::Disabled
+            | SnapshotProtection::Secondary
+            | SnapshotProtection::PendingRecovery
+            | SnapshotProtection::Oversized => {
+                Some(self.t(editpad_core::Key::StatusSnapshotUnprotectedBadge))
+            }
+        }
+    }
+
     /// Tab → 清单页元数据的统一映射。`file` 由调用方决定：
     /// 退出流恒 None（全量重写）；心跳流对「版本未变的置脏页」预填
     /// 旧文件名（core 侧据此复用不重写）。
@@ -149,6 +211,9 @@ impl Editpad {
                 }
             }
             Err(error) => {
+                crate::diagnostics::log(crate::diagnostics::Event::SnapshotWriteFailed {
+                    phase: "heartbeat",
+                });
                 for tab in &mut self.tabs {
                     tab.heartbeat_snap = None;
                 }

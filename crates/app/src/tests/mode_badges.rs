@@ -1,4 +1,5 @@
 use super::*;
+use crate::view::SnapshotProtection;
 use editpad_core::{Document, Key, Lang};
 
 fn badge_texts(app: &Editpad) -> Vec<&'static str> {
@@ -280,4 +281,76 @@ fn monitoring_an_untitled_page_is_refused_and_says_save_first() {
         !en.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)),
         "英文文案不得夹汉字：{en:?}"
     );
+}
+
+/// 置脏页的快照保护必须可从常驻徽标判断；设置关闭、Secondary、待裁决
+/// 与超过 16 MB 都要落回“无快照”，不能只画一句笼统的“已保护”。
+#[test]
+fn snapshot_protection_badge_tracks_coverage_boundaries() {
+    let mut app = loaded_txt_app();
+    assert_eq!(app.snapshot_protection(), SnapshotProtection::Clean);
+    assert_eq!(app.snapshot_protection_badge(), None, "干净页不占状态栏");
+
+    dispatch(&mut app, Message::Edit(EditOp::InsertText("x".into())));
+    assert_eq!(app.snapshot_protection(), SnapshotProtection::Protected);
+    assert_eq!(
+        app.snapshot_protection_badge(),
+        Some(Key::StatusSnapshotProtectedBadge.text(Lang::ZhCn))
+    );
+
+    app.recover_prompt = Some(editpad_core::snapshot::SessionManifest {
+        generation: 1,
+        tabs: Vec::new(),
+        active: 0,
+        next_untitled: 1,
+        clean_exit: false,
+    });
+    assert_eq!(
+        app.snapshot_protection(),
+        SnapshotProtection::PendingRecovery
+    );
+    assert_eq!(
+        app.snapshot_protection_badge(),
+        Some(Key::StatusSnapshotUnprotectedBadge.text(Lang::ZhCn))
+    );
+    app.recover_prompt = None;
+
+    app.settings.enable_snapshots = false;
+    assert_eq!(app.snapshot_protection(), SnapshotProtection::Disabled);
+    app.settings.enable_snapshots = true;
+    app.settings.exit_mode = editpad_core::EXIT_MODE_ASK.to_owned();
+    assert_eq!(app.snapshot_protection(), SnapshotProtection::Disabled);
+    app.settings.exit_mode = editpad_core::EXIT_MODE_SNAPSHOT.to_owned();
+
+    app.launch = LaunchPlan {
+        new_instance: true,
+        ..Default::default()
+    };
+    assert_eq!(app.snapshot_protection(), SnapshotProtection::Secondary);
+    app.launch = LaunchPlan::default();
+
+    // 17 MB > 16 MB：周期心跳不写内容，徽标必须显示无快照保护。
+    let big = Document::from_str(&"a".repeat(17_000_000));
+    app.cur_handle.borrow_mut().reset_document(big);
+    app.tabs[0].dirty = true;
+    assert_eq!(app.snapshot_protection(), SnapshotProtection::Oversized);
+    assert_eq!(
+        app.snapshot_protection_badge(),
+        Some(Key::StatusSnapshotUnprotectedBadge.text(Lang::ZhCn))
+    );
+    app.settings.language = Lang::En;
+    assert_eq!(
+        app.snapshot_protection_badge(),
+        Some(Key::StatusSnapshotUnprotectedBadge.text(Lang::En))
+    );
+
+    for key in [
+        Key::StatusSnapshotProtectedBadge,
+        Key::StatusSnapshotUnprotectedBadge,
+    ] {
+        let zh = key.text(Lang::ZhCn);
+        let en = key.text(Lang::En);
+        assert!(!zh.is_empty() && !en.is_empty());
+        assert!(!en.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)));
+    }
 }

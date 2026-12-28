@@ -546,11 +546,27 @@ pub(crate) fn fif_replace_all(payload: &FifReplaceAllPayload) -> FifReplaceAppli
             continue;
         }
         let doc = editpad_core::Document::from_str(&new_text);
-        match editpad_core::save_document_encoded(&target.path, &doc, encoding) {
+        // 预览时的比对戳（大小 + mtime）在真正提交前再复核一次：预览之后的
+        // 外部改动已被上面的预检拦住，写盘途中的改动由这个预期戳在 rename
+        // 前拦住。文件系统不提供 mtime 时退回当前可得戳，真不可得才不拦截。
+        let expected = match target.modified {
+            Some(modified) => editpad_core::ExpectedStamp::Exact((modified, target.len)),
+            None => editpad_core::file_stamp(&target.path)
+                .map(editpad_core::ExpectedStamp::Exact)
+                .unwrap_or(editpad_core::ExpectedStamp::Unchecked),
+        };
+        match editpad_core::save_document_with_encoding_checked(
+            &target.path,
+            &doc,
+            encoding.text_encoding(),
+            expected,
+        ) {
             Ok(_) => {
                 out.files += 1;
                 out.replacements += count;
             }
+            // 写盘途中文件被外部改动：与预检拦下的情形同口径，计入跳过。
+            Err(editpad_core::CoreError::ChangedOnDisk { .. }) => out.skipped += 1,
             // 原子写：临时文件在 rename 前失败 ⇒ 目标文件仍是旧内容
             Err(_) => note_failed(&mut out, &target.path),
         }

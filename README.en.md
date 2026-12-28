@@ -57,7 +57,9 @@ By default, closing the window does not ask about each dirty page. Unsaved conte
 
 While editing, dirty pages are checked every 10 seconds and changed content is incrementally written to snapshots. Pages larger than 16 MB are excluded from the periodic heartbeat and are written only on a normal exit. After a crash, large documents can therefore come back only as of an earlier heartbeat, or may not be recoverable. See [Decision 0002](docs/decisions/0002-snapshots-and-close.md) and the manual for the boundaries and conditions for improving this. Snapshots are plaintext files in the local instance data directory; enable or disable them according to your privacy needs.
 
-Opening files through arguments (for example, a file association) prioritizes those files and skips automatic restoration of the old session. The old snapshot is retained and can be restored by a launch without file arguments.
+Opening files through arguments (for example, a file association) prioritizes those files and does not replace the old session automatically. If the old snapshot still has unsaved content, a “Restore Alongside” entry appears at the top and the old snapshot is protected from the heartbeat until you decide.
+
+Diagnostic logs live under `logs\` in the same instance data directory and record only the version, platform, and fixed events—not document text, clipboard contents, or secrets. Settings → About can copy diagnostics or open the log folder; nothing is uploaded.
 
 ## Documentation
 

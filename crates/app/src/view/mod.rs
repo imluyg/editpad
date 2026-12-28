@@ -40,6 +40,7 @@ mod scans;
 #[cfg(test)]
 pub(crate) use scans::run_find_scan;
 mod snapshots;
+pub(crate) use snapshots::SnapshotProtection;
 mod tab_menu;
 
 /// 状态栏自适应断点：按**可用视口宽度**决定保留多少非关键信息。
@@ -1005,6 +1006,30 @@ impl Editpad {
             }
         }
 
+        // 大文档保护边界：周期心跳明确不覆盖超过 16 MB 的页；这是持续、
+        // 不打断操作的提示，给出一键保存出口。正常退出仍会写入快照。
+        if self.snapshot_protection() == SnapshotProtection::Oversized {
+            let save_label = if self.tab().path.is_some() {
+                editpad_core::Key::MenuSave
+            } else {
+                editpad_core::Key::TabSaveAs
+            };
+            body = body.push(rule::horizontal(1)).push(
+                row![
+                    text(self.t(editpad_core::Key::StLargePageNoHeartbeat))
+                        .size(uipx)
+                        .font(uifont),
+                    button(text(self.t(save_label)).size(uipx).font(uifont))
+                        .padding([4, 12])
+                        .style(chrome_button_style)
+                        .on_press(Message::SaveRequested),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .padding([6, 10]),
+            );
+        }
+
         // P30 崩溃恢复一次性提示条：上次未正常收尾（崩溃/P31 心跳中间态）。
         // 「恢复」按快照全量重建；「丢弃」连快照一起丢。数据原封留在磁盘，
         // 不裁决就一直挂着——与「未保存确认条」同级的强提醒语义。
@@ -1012,7 +1037,12 @@ impl Editpad {
         // 所以第一下点击只把这一条改写成「会替换掉这些改动」的口径＋加重按钮
         // 文案，第二下才真替换（`accept_session_recover` 里判）。
         if self.recover_prompt.is_some() && !self.recover_prompt_hidden {
-            let (title_key, restore_key) = if self.recover_overwrite_ok {
+            let (title_key, restore_key) = if self.recover_append_only {
+                (
+                    editpad_core::Key::RestorePendingTitle,
+                    editpad_core::Key::ButtonRestoreAlongside,
+                )
+            } else if self.recover_overwrite_ok {
                 (
                     editpad_core::Key::RestoreOverwriteWarn,
                     editpad_core::Key::ButtonDiscardAndRestore,
@@ -1186,6 +1216,11 @@ impl Editpad {
                 .size(uipx)
                 .font(uifont),
             );
+        // 快照保护徽标（阶段 1）：让“当前置脏页是否会被周期心跳接住”成为
+        // 常驻信息；超过 16 MB 等不可保护原因由提示条给出具体动作。
+        if let Some(badge) = self.snapshot_protection_badge() {
+            status_bar = status_bar.push(text(format!("● {badge}")).size(uipx).font(uifont));
+        }
         // 编辑模式徽标（B1）：不只是一次性状态文字，必须常驻到模式真正改变。
         // 放在统计组末尾、弹性段之前；纯文本标签不抢点击，窄窗也先于右侧
         // 文件身份按钮保留，用户随时能看出覆写/只读/监视是否仍开着。

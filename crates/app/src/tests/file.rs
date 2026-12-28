@@ -7343,3 +7343,168 @@ fn focus_attention_requests_critical() {
         Some(iced::window::UserAttention::Critical)
     ));
 }
+
+/// 普通保存撞上提交点外部修改：保持置脏与路径，清掉本次在途账目，
+/// 把裁决交给外部修改提示条，且不触发关窗/关闭链。
+#[test]
+fn save_conflict_keeps_dirty_page_and_queues_external_prompt() {
+    let (mut app, path) = loaded_real_file_app("save-conflict-state");
+    dispatch(&mut app, Message::Edit(EditOp::InsertText("x".into())));
+    let tab_id = app.tabs[0].id;
+    app.busy = true;
+    app.tabs[0].pending_save_encoding = Some(editpad_core::TextEncoding::UTF8);
+    app.pending_close = true;
+    app.pending_close_tab = Some(tab_id);
+    app.pending_backup_notice = Some("stale backup".to_owned());
+    app.pending_save_as = Some((tab_id, path.with_file_name("unused.txt")));
+
+    dispatch(&mut app, Message::SaveConflict(tab_id));
+
+    assert!(!app.busy, "冲突后恢复为可操作");
+    assert!(app.tabs[0].dirty, "本地内容仍置脏，不能当作已保存");
+    assert_eq!(app.tabs[0].path.as_deref(), Some(path.as_path()));
+    assert!(app.tabs[0].pending_save_encoding.is_none());
+    assert!(
+        !app.pending_close,
+        "关窗意图必须作废，不能待下一次保存突然关窗"
+    );
+    assert!(app.pending_close_tab.is_none());
+    assert!(app.pending_backup_notice.is_none());
+    assert!(app.pending_save_as.is_none());
+    assert_eq!(app.external_change, prompt_ids(&app, &[0]));
+    assert!(
+        app.status.contains("外部修改"),
+        "状态应说明已暂停：{:?}",
+        app.status
+    );
+}
+
+/// 另存为撞上提交点外部修改：不能提交待定路径/编码，也不能关闭页面；
+/// 页面继续指向原文件，用户可重新选择目标。
+#[test]
+fn save_as_conflict_does_not_commit_target_or_close_tab() {
+    let (mut app, original) = loaded_real_file_app("save-as-conflict-state");
+    dispatch(&mut app, Message::Edit(EditOp::InsertText("x".into())));
+    let tab_id = app.tabs[0].id;
+    let target = original.with_file_name("external-target.txt");
+    std::fs::write(&target, "external target content").unwrap();
+    app.busy = true;
+    app.tabs[0].pending_save_encoding = Some(editpad_core::TextEncoding::UTF8);
+    app.pending_save_as = Some((tab_id, target.clone()));
+    app.pending_close = true;
+    app.pending_close_tab_save_as = Some(tab_id);
+    app.pending_backup_notice = Some("stale backup".to_owned());
+
+    dispatch(&mut app, Message::SaveAsConflict(tab_id));
+
+    assert!(!app.busy);
+    assert!(app.tabs[0].dirty, "另存为失败不能清掉本地编辑");
+    assert_eq!(
+        app.tabs[0].path.as_deref(),
+        Some(original.as_path()),
+        "不得认领失败的目标"
+    );
+    assert!(app.tabs[0].pending_save_encoding.is_none());
+    assert!(app.pending_save_as.is_none());
+    assert!(!app.pending_close);
+    assert!(app.pending_close_tab_save_as.is_none(), "不得因此关闭标签");
+    assert!(app.pending_backup_notice.is_none());
+    assert_eq!(
+        std::fs::read_to_string(&target).unwrap(),
+        "external target content"
+    );
+    assert!(
+        app.status_is_error && app.status.contains("另存为已取消"),
+        "{:?}",
+        app.status
+    );
+    assert!(
+        app.external_change.is_none(),
+        "旧路径未变，不应借新目标的冲突暂停旧页"
+    );
+}
+
+/// 「保存并关闭」链在提交点冲突：不关页、不清脏、清掉关闭链与在途编码账。
+#[test]
+fn tab_save_conflict_keeps_tab_open_and_dirty() {
+    let (mut app, _path) = loaded_real_file_app("tab-save-conflict-state");
+    dispatch(&mut app, Message::Edit(EditOp::InsertText("x".into())));
+    let tab_id = app.tabs[0].id;
+    app.busy = true;
+    app.tabs[0].pending_save_encoding = Some(editpad_core::TextEncoding::UTF8);
+    app.pending_close_tab = Some(tab_id);
+    app.pending_backup_notice = Some("stale backup".to_owned());
+
+    dispatch(&mut app, Message::TabSaveConflict(tab_id));
+
+    assert!(!app.busy);
+    assert_eq!(app.tabs.len(), 1, "冲突不得关闭标签");
+    assert!(app.tabs[0].dirty);
+    assert!(app.tabs[0].pending_save_encoding.is_none());
+    assert!(app.pending_close_tab.is_none());
+    assert!(app.pending_backup_notice.is_none());
+    assert_eq!(app.external_change, prompt_ids(&app, &[0]));
+    assert!(app.status.contains("外部修改"));
+}
+
+/// 全部保存中的提交点冲突记入 refused（被拦下），不算写盘失败。
+#[test]
+fn save_all_counts_commit_conflict_as_refused() {
+    let (mut app, _path) = loaded_real_file_app("save-all-conflict");
+    dispatch(&mut app, Message::Edit(EditOp::InsertText("x".into())));
+    let tab_id = app.tabs[0].id;
+    app.busy = true;
+    app.save_all = Some(SaveAllBatch {
+        queue: Vec::new(),
+        total: 1,
+        done: 1,
+        saved: 0,
+        failed: 0,
+        refused: 0,
+        unnamed: 0,
+        errors: Vec::new(),
+        notes: Vec::new(),
+    });
+
+    dispatch(&mut app, Message::SaveConflict(tab_id));
+
+    assert!(app.save_all.is_none(), "队列空后应结算批次");
+    assert!(
+        app.status.contains("1 个页被拦下"),
+        "冲突应计入 refused：{:?}",
+        app.status
+    );
+    assert!(
+        !app.status.contains("失败"),
+        "冲突不是写盘失败：{:?}",
+        app.status
+    );
+}
+
+/// 自动保存的提交点复核命中外部修改时必须是「跳过」而不是「失败」，
+/// 且磁盘上的外部版本原样保留。
+#[test]
+fn autosave_checked_write_maps_commit_conflict_to_skipped() {
+    let dir = scratch_dir("autosave-commit-conflict");
+    std::fs::create_dir_all(&dir).unwrap();
+    let target = dir.join("note.txt");
+    std::fs::write(&target, "v1").unwrap();
+    let stale = editpad_core::file_stamp(&target).unwrap();
+    std::fs::write(&target, "external version that is longer").unwrap();
+
+    let outcome = crate::autosave::write_to_disk_checked(
+        &target,
+        &editpad_core::Document::from_str("local version"),
+        editpad_core::TextEncoding::UTF8,
+        editpad_core::Lang::default(),
+        editpad_core::ExpectedStamp::Exact((stale.0, stale.1)),
+    );
+    assert!(matches!(
+        outcome,
+        crate::autosave::AutosaveOutcome::SkippedExternalChange
+    ));
+    assert_eq!(
+        std::fs::read_to_string(&target).unwrap(),
+        "external version that is longer"
+    );
+}

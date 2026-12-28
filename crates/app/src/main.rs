@@ -15,6 +15,7 @@
 
 mod cli;
 mod cli_io;
+mod diagnostics;
 mod editor;
 #[cfg(test)]
 mod test_scratch;
@@ -100,6 +101,12 @@ fn main() -> iced::Result {
         }
         return Ok(());
     }
+    // 诊断日志放在实例数据目录：单实例判定之后才初始化，避免第二实例
+    // 与迁移/日志初始化并发；release 隐藏控制台，panic 与启动/退出至少留痕。
+    let log_dir = editpad_core::logs_dir();
+    diagnostics::init(log_dir.as_deref());
+    diagnostics::install_panic_hook();
+    diagnostics::log(diagnostics::Event::AppStarted);
     // iced 0.14：第一个参数是 boot 函数（返回初始状态），title/theme/subscription 走 builder
     // 第 76 轮（用户点单）：窗口标题栏图标 = 应用自定义 Logo（P71 四档
     // ICO 的 48px 条目；解析失败回退 exe 资源图标，见 window_title_icon）
@@ -117,7 +124,7 @@ fn main() -> iced::Result {
     };
     // boot 函数不收参数，用闭包捕获启动计划与文件清单传入——boot 仅在事件循环
     // 启动时调用一次，clone 开销可忽略。
-    iced::application(
+    let result = iced::application(
         move || Editpad::new(plan, cli_files.clone()),
         Editpad::update,
         Editpad::view,
@@ -135,7 +142,9 @@ fn main() -> iced::Result {
     // 关闭请求必须以事件流转到 subscription（exit_on_close_request 默认 true，
     // 不显式关掉的话点 X 会直接退进程，永远轮不到未保存确认）
     .exit_on_close_request(false)
-    .run()
+    .run();
+    diagnostics::log(diagnostics::Event::AppExited { ok: result.is_ok() });
+    result
 }
 
 /// `--version` 输出（单行）。
@@ -361,6 +370,12 @@ enum Message {
     Saved(u64, u64, Result<editpad_core::EncodeNotice, String>),
     /// 标签页保存完成（「保存并关闭」流程用）：(页 id, 快照版本, 结果)
     TabSaved(u64, u64, Result<(), String>),
+    /// 普通保存到提交点时发现目标被外部修改：写盘已中止，页保持置脏并进入外部修改队列。
+    SaveConflict(u64),
+    /// 另存为在提交点发现目标被外部修改：未提交待定路径/编码，未覆盖目标。
+    SaveAsConflict(u64),
+    /// 「保存并关闭」链在提交点发现目标被外部修改：不关页，内容仍保留。
+    TabSaveConflict(u64),
     /// 自动保存完成（P63 载荷扩展）：(页 id, 快照版本, 调度时页路径,
     /// 结局)。版本不符 = 期间又有编辑，不清脏；页 id 解析不到 = 页已被
     /// 关（账目整条丢弃）；结局四分见 [`AutosaveOutcome`]。
@@ -755,6 +770,11 @@ enum Message {
     SettingsFontReset,
     /// 设置弹窗的字体过滤输入框变化（仅影响列表展示，不落盘）
     FontFilterChanged(String),
+    // ---------- 本地诊断 ----------
+    /// 设置→关于：把版本、构建、平台与本地日志尾部复制到剪贴板。
+    CopyDiagnosticsRequested,
+    /// 设置→关于：创建并打开实例数据目录下的 logs 文件夹。
+    OpenLogFolderRequested,
 
     // ---------- 设置弹窗分类导航（P47，侧栏分类风格） ----------
     /// 侧栏选中一个分类页（同时清空搜索词，离开搜索态——同款语义）

@@ -521,6 +521,47 @@ impl Editpad {
                 }
                 task
             }
+            Message::SaveConflict(tab_id) => {
+                self.busy = false;
+                self.pending_backup_notice = None;
+                self.pending_save_as = self.pending_save_as.take().filter(|(id, _)| *id != tab_id);
+                self.pending_close = false;
+                if self.pending_close_tab == Some(tab_id) {
+                    self.pending_close_tab = None;
+                }
+                if self.pending_close_tab_save_as == Some(tab_id) {
+                    self.pending_close_tab_save_as = None;
+                }
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                    // 不提交 encoding、不描新戳：页仍对应开始保存时那份内容，
+                    // 磁盘上的外部版本留给「重新加载 / 忽略」裁决。
+                    tab.pending_save_encoding = None;
+                    let queue = self.external_change.get_or_insert_with(Vec::new);
+                    if !queue.contains(&tab_id) {
+                        queue.push(tab_id);
+                    }
+                    self.set_status(self.t(editpad_core::Key::StExternalPaused).to_owned());
+                }
+                if let Some(batch) = self.save_all.as_mut() {
+                    batch.refused += 1;
+                    return self.save_all_next();
+                }
+                Task::none()
+            }
+            Message::SaveAsConflict(tab_id) => {
+                self.busy = false;
+                self.pending_backup_notice = None;
+                self.pending_save_as = self.pending_save_as.take().filter(|(id, _)| *id != tab_id);
+                self.pending_close = false;
+                if self.pending_close_tab_save_as == Some(tab_id) {
+                    self.pending_close_tab_save_as = None;
+                }
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                    tab.pending_save_encoding = None;
+                }
+                self.set_status_error(self.t(editpad_core::Key::StSaveAsConflict).to_owned());
+                Task::none()
+            }
             Message::Saved(tab_id, version, Ok(notice)) => {
                 // P402：批量保存在途时先记一笔成功（失败那一侧在 Err 臂里记）。
                 if let Some(batch) = self.save_all.as_mut() {
@@ -1038,6 +1079,22 @@ impl Editpad {
                     return Task::batch([find_task, self.maybe_schedule_autosave()]);
                 }
                 self.maybe_schedule_autosave()
+            }
+            Message::TabSaveConflict(tab_id) => {
+                self.busy = false;
+                self.pending_backup_notice = None;
+                if self.pending_close_tab == Some(tab_id) {
+                    self.pending_close_tab = None;
+                }
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                    tab.pending_save_encoding = None;
+                    let queue = self.external_change.get_or_insert_with(Vec::new);
+                    if !queue.contains(&tab_id) {
+                        queue.push(tab_id);
+                    }
+                    self.set_status(self.t(editpad_core::Key::StExternalPaused).to_owned());
+                }
+                Task::none()
             }
             Message::TabSaved(tab_id, version, result) => {
                 self.busy = false;
@@ -1890,7 +1947,15 @@ impl Editpad {
             self.set_status(self.t(editpad_core::Key::StDocReadOnlyLocked).to_owned());
             return (Task::none(), false);
         }
-        self.start_save(idx, &path, encoding, true, as_close_chain)
+        let expected = match tab.file_stamp {
+            Some(stamp) => editpad_core::ExpectedStamp::Exact(stamp),
+            None => match editpad_core::file_stamp(&path) {
+                Some(stamp) => editpad_core::ExpectedStamp::Exact(stamp),
+                None if !path.exists() => editpad_core::ExpectedStamp::Absent,
+                None => editpad_core::ExpectedStamp::Unchecked,
+            },
+        };
+        self.start_save(idx, &path, encoding, expected, true, as_close_chain)
     }
 
     /// 「另存为」那一条落盘次序（P349）：目标是对话框里**显式选定**的路径，
@@ -1909,7 +1974,14 @@ impl Editpad {
         // 另存为同样沿用统一有效编码（显式偏好 > 源编码事实 > UTF-8）；
         // 成功后才把新路径的源事实改为实际写出的编码。
         let encoding = tab.effective_encoding();
-        self.start_save(idx, target, encoding, false, false)
+        // 目标在用户确认对话框时可能已经变了；按此刻的磁盘状态作为预期，
+        // 写盘线程在 rename 前仍会复核，期间的外部改动不会被覆盖。
+        let expected = match editpad_core::file_stamp(target) {
+            Some(stamp) => editpad_core::ExpectedStamp::Exact(stamp),
+            None if !target.exists() => editpad_core::ExpectedStamp::Absent,
+            None => editpad_core::ExpectedStamp::Unchecked,
+        };
+        self.start_save(idx, target, encoding, expected, false, false)
     }
 
     /// 落盘次序的唯一实现：busy → [P63 外部改动守卫] → `enter_busy` →
@@ -1922,6 +1994,7 @@ impl Editpad {
         idx: usize,
         path: &Path,
         encoding: editpad_core::TextEncoding,
+        expected: editpad_core::ExpectedStamp,
         check_external: bool,
         as_close_chain: bool,
     ) -> (Task<Message>, bool) {
@@ -1972,6 +2045,7 @@ impl Editpad {
         // P18 版本守卫：记录本次落盘对应的内容版本
         let version = self.tabs[idx].version;
         let close_chain = as_close_chain;
+        let save_as = !check_external;
         if as_close_chain {
             self.pending_close_tab = Some(tab_id);
         }
@@ -1982,12 +2056,28 @@ impl Editpad {
         let lang = self.lang();
         let task = Task::perform(
             async move {
-                let saved = editpad_core::save_document_with_encoding(&path, &doc, encoding)
-                    .map_err(|e| e.message(lang));
-                (version, saved)
+                let (saved, conflict): (Result<editpad_core::EncodeNotice, String>, bool) =
+                    match editpad_core::save_document_with_encoding_checked(
+                        &path, &doc, encoding, expected,
+                    ) {
+                        Ok(notice) => (Ok(notice), false),
+                        Err(editpad_core::CoreError::ChangedOnDisk { .. }) => {
+                            (Err(String::new()), true)
+                        }
+                        Err(error) => (Err(error.message(lang)), false),
+                    };
+                (version, saved, conflict)
             },
-            move |(version, result)| {
-                if close_chain {
+            move |(version, result, conflict)| {
+                if conflict {
+                    if close_chain {
+                        Message::TabSaveConflict(tab_id)
+                    } else if save_as {
+                        Message::SaveAsConflict(tab_id)
+                    } else {
+                        Message::SaveConflict(tab_id)
+                    }
+                } else if close_chain {
                     // TabSaved 只关心成/败（关链不提示转码结果）
                     Message::TabSaved(tab_id, version, result.map(|_| ()))
                 } else {

@@ -77,12 +77,13 @@ pub use pairing::{
     closer_for, opener_for, pair_action, pair_deletes_whole_pair, PairAction, PairProbe, AUTO_PAIRS,
 };
 pub use paths::{
-    data_root, data_root_for, data_root_for_base, instance_mutex_name, lexical_path_key,
+    data_root, data_root_for, data_root_for_base, instance_mutex_name, lexical_path_key, logs_dir,
     normalized_path_key, pending_open_path,
 };
 pub use saver::{
-    save_atomic, save_document_atomic, save_document_encoded, save_document_with_encoding,
-    EncodeNotice, SaveEncoding,
+    file_stamp, save_atomic, save_document_atomic, save_document_encoded,
+    save_document_with_encoding, save_document_with_encoding_checked, EncodeNotice, ExpectedStamp,
+    FileStamp, SaveEncoding,
 };
 pub use search::{
     compile_regex, expand_regex_at, filter_whole_word, find_all, find_all_document,

@@ -63,7 +63,11 @@ pub(crate) async fn drive_autosave_once(
         } else if autosave_must_skip(task.expected_stamp, file_stamp(&path)) {
             AutosaveOutcome::SkippedExternalChange
         } else {
-            write_to_disk(&path, &doc, task.encoding, task.lang)
+            let expected = task
+                .expected_stamp
+                .map(editpad_core::ExpectedStamp::Exact)
+                .unwrap_or(editpad_core::ExpectedStamp::Unchecked);
+            write_to_disk_checked(&path, &doc, task.encoding, task.lang, expected)
         }
     })
     .await
@@ -97,14 +101,37 @@ pub(crate) fn autosave_encoding(tab: &Tab) -> editpad_core::TextEncoding {
 /// 覆写，备份到的只是「上一秒的自己」——没有保留价值，却带来持续的整文件
 /// IO 放大，timestamped 模式下还是无界增长。备份语义属「用户显式覆写磁盘」，
 /// 留在 `save()` 那条路径上。
+#[cfg(test)]
 pub(crate) fn write_to_disk(
     path: &Path,
     doc: &editpad_core::Document,
     encoding: editpad_core::TextEncoding,
     lang: editpad_core::Lang,
 ) -> AutosaveOutcome {
-    match editpad_core::save_document_with_encoding(path, doc, encoding) {
+    write_to_disk_checked(
+        path,
+        doc,
+        encoding,
+        lang,
+        editpad_core::ExpectedStamp::Unchecked,
+    )
+}
+
+/// 带提交点预期戳的自动保存落盘。写盘线程睡醒后的预检与这里（rename
+/// 前）的复核是两道互补的闸：前者挡住睡眠期间的外部改动，后者挡住写盘
+/// 过程中发生的改动；两者都命中时按「跳过」回报，不把写盘失败报给用户。
+pub(crate) fn write_to_disk_checked(
+    path: &Path,
+    doc: &editpad_core::Document,
+    encoding: editpad_core::TextEncoding,
+    lang: editpad_core::Lang,
+    expected: editpad_core::ExpectedStamp,
+) -> AutosaveOutcome {
+    match editpad_core::save_document_with_encoding_checked(path, doc, encoding, expected) {
         Ok(_) => AutosaveOutcome::Written(encoding),
+        Err(editpad_core::CoreError::ChangedOnDisk { .. }) => {
+            AutosaveOutcome::SkippedExternalChange
+        }
         // P377：CoreError 的 `Display` 恒中文，界面那条要用键表（外层前缀已是本地化的，
         // detail 再是中文就是「英文半句 + 中文半句」）
         Err(e) => AutosaveOutcome::Failed(e.message(lang)),

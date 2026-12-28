@@ -86,6 +86,13 @@ impl Editpad {
         if self.recover_prompt.is_some() {
             return self.confirm_or_close();
         }
+        // 在途心跳先结束后再写最终清单：否则两笔写盘会并发，旧一拍可能
+        // 在关窗后落地并覆盖 clean_exit=true 的最终状态。等待完成后由
+        // HeartbeatDone 再调用本函数（此时 heartbeat_inflight 已清除）。
+        if self.heartbeat_inflight {
+            self.pending_snapshot_close = Some(dir.to_path_buf());
+            return Task::none();
+        }
         let pages: Vec<editpad_core::snapshot::SessionPage> = self
             .tabs
             .iter()
@@ -102,10 +109,14 @@ impl Editpad {
             self.untitled_next,
         ) {
             Ok(_) => {
+                self.snapshot_exit_committed = true;
                 self.clear_status();
                 self.close_window()
             }
             Err(error) => {
+                crate::diagnostics::log(crate::diagnostics::Event::SnapshotWriteFailed {
+                    phase: "exit",
+                });
                 self.set_status_error(editpad_core::fmt_suffix(
                     self.lang(),
                     editpad_core::Key::StSessionSnapshotFailed,

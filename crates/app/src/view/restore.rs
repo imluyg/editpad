@@ -30,6 +30,61 @@ impl Editpad {
         }
     }
 
+    /// 带命令行文件启动时的旧会话入口：不替换刚打开的文件，只把仍有未保存
+    /// 内容的旧会话挂成待恢复提示；用户点“追加恢复”后才并入当前标签页。
+    ///
+    /// 必须在 `boot_cli_kickoff` 之前调用：提示挂起后心跳与快照直退都会冻结，
+    /// 旧清单和页文件不会被随后启动的会话提交覆盖。只有 Primary 且快照开关
+    /// 都开启时才读取，Secondary 绝不碰 Primary 的快照。
+    pub(crate) fn offer_pending_session_on_cli_start(&mut self) {
+        if !self.launch.restores_session()
+            || !session_restore_allowed(
+                self.settings.enable_snapshots,
+                self.settings.remember_session,
+            )
+        {
+            return;
+        }
+        let Some(dir) = self.session_dir() else {
+            return;
+        };
+        let manifest = match editpad_core::snapshot::read_manifest_checked(&dir) {
+            editpad_core::snapshot::ManifestRead::Good(manifest) => manifest,
+            editpad_core::snapshot::ManifestRead::Absent => return,
+            editpad_core::snapshot::ManifestRead::Broken { raw, .. } => {
+                // 与无参数启动同口径：坏清单先留档，不能随心跳静默覆盖。
+                let kept = editpad_core::snapshot::preserve_broken_manifest(&dir, &raw);
+                crate::diagnostics::log(crate::diagnostics::Event::SessionManifestBroken {
+                    had_raw: !raw.is_empty(),
+                    archived: kept.is_some(),
+                });
+                let hint = match kept {
+                    Some(path) => path.display().to_string(),
+                    None => dir.display().to_string(),
+                };
+                self.set_status_error(editpad_core::fmt_suffix(
+                    self.lang(),
+                    editpad_core::Key::StSessionManifestBroken,
+                    &hint,
+                ));
+                return;
+            }
+        };
+        if manifest.tabs.is_empty() {
+            return;
+        }
+        // 正常退出但仍有置脏页的快照也要提供入口：只恢复干净的旧标签列表
+        // 对刚打开的文件没有价值，反而会制造重复页，因此不打扰。
+        let has_unsaved = !manifest.clean_exit || manifest.tabs.iter().any(|tab| tab.dirty);
+        if !has_unsaved {
+            return;
+        }
+        self.recover_prompt = Some(manifest);
+        self.recover_prompt_hidden = false;
+        self.recover_overwrite_ok = false;
+        self.recover_append_only = true;
+    }
+
     /// 从注入的快照目录执行恢复决策。生产路径经 [`Self::boot_restore`]；
     /// 测试注入项目内目录，避免触碰真实 %APPDATA%（同 P29 先例）。
     pub(crate) fn restore_from_dir(&mut self, dir: &Path) -> Task<Message> {
@@ -45,6 +100,10 @@ impl Editpad {
             }
             editpad_core::snapshot::ManifestRead::Broken { raw, .. } => {
                 let kept = editpad_core::snapshot::preserve_broken_manifest(dir, &raw);
+                crate::diagnostics::log(crate::diagnostics::Event::SessionManifestBroken {
+                    had_raw: !raw.is_empty(),
+                    archived: kept.is_some(),
+                });
                 // 连原文都没读到（读文件本身就失败）时，能给的最后一线索是目录
                 let hint = match kept {
                     Some(path) => path.display().to_string(),
@@ -67,6 +126,7 @@ impl Editpad {
             self.recover_prompt = Some(manifest);
             self.recover_prompt_hidden = false;
             self.recover_overwrite_ok = false;
+            self.recover_append_only = false;
             return Task::none();
         }
         self.restore_from_manifest(dir, &manifest)
@@ -83,16 +143,67 @@ impl Editpad {
         dir: &Path,
         manifest: &editpad_core::snapshot::SessionManifest,
     ) -> Task<Message> {
+        self.restore_from_manifest_mode(dir, manifest, false)
+    }
+
+    /// 追加恢复：保留当前所有标签页，把旧会话的页追加到末尾。用于带文件
+    /// 参数启动时用户选择“追加恢复”；队列下标整体后移当前页数。
+    pub(crate) fn restore_from_manifest_append(
+        &mut self,
+        dir: &Path,
+        manifest: &editpad_core::snapshot::SessionManifest,
+    ) -> Task<Message> {
+        self.restore_from_manifest_mode(dir, manifest, true)
+    }
+
+    fn restore_from_manifest_mode(
+        &mut self,
+        dir: &Path,
+        manifest: &editpad_core::snapshot::SessionManifest,
+        append: bool,
+    ) -> Task<Message> {
         let (kept, dropped) = plan_restore_order(manifest, dir, MULTI_TAB_MEM_CAP_BYTES);
-        self.restore_dropped = dropped;
-        self.restore_failed = 0;
+        if append {
+            self.restore_dropped += dropped;
+        } else {
+            self.restore_dropped = dropped;
+            self.restore_failed = 0;
+        }
 
         let mut tabs: Vec<Tab> = Vec::with_capacity(kept.len());
         let mut queue: Vec<RestoreLoad> = Vec::new();
-        let mut next_untitled = 2u64;
+        let base_offset = if append { self.tabs.len() } else { 0 };
+        let mut next_untitled = if append {
+            self.untitled_next.max(manifest.next_untitled).max(2)
+        } else {
+            2u64
+        };
+        if append {
+            if let Some(max_used) = self.tabs.iter().filter_map(|t| t.untitled_num).max() {
+                next_untitled = next_untitled.max(max_used.saturating_add(1));
+            }
+        }
+        let mut used_untitled: std::collections::HashSet<u64> = if append {
+            self.tabs.iter().filter_map(|t| t.untitled_num).collect()
+        } else {
+            std::collections::HashSet::new()
+        };
 
         for &i in &kept {
             let meta = &manifest.tabs[i];
+            // 旧会话里干净的已命名页若已经在当前窗口打开，重复追加只会
+            // 制造同名标签；脏页（哪怕同名）必须保留，否则会丢未存内容。
+            if append
+                && meta.file.is_none()
+                && !meta.dirty
+                && meta.path.as_deref().is_some_and(|p| {
+                    self.tabs
+                        .iter()
+                        .any(|t| t.path.as_deref() == Some(Path::new(p)))
+                })
+            {
+                continue;
+            }
             let mut tab = self.fresh_tab();
             // P134：每页显示覆盖随会话恢复（C7）——fresh_tab 落的是全局
             // 有效值，此处按清单覆盖并回填编辑器（三个分支共用同一占位
@@ -227,7 +338,7 @@ impl Editpad {
                             self.restore_failed += 1;
                             queue.push(RestoreLoad {
                                 path: PathBuf::from(path),
-                                tab: tabs.len(),
+                                tab: base_offset + tabs.len(),
                                 cursor_line: meta.cursor_line,
                                 cursor_col: meta.cursor_col,
                                 scroll_top: meta.scroll_top,
@@ -245,7 +356,7 @@ impl Editpad {
                     }
                     queue.push(RestoreLoad {
                         path: PathBuf::from(path),
-                        tab: tabs.len(),
+                        tab: base_offset + tabs.len(),
                         cursor_line: meta.cursor_line,
                         cursor_col: meta.cursor_col,
                         scroll_top: meta.scroll_top,
@@ -253,34 +364,70 @@ impl Editpad {
                     });
                 }
             }
+            if append && tab.path.is_none() {
+                // 当前窗口可能已经占用同名未命名序号；旧会话里的号在不冲突时
+                // 保留，冲突时另取一个未占用号，内容与光标都不受影响。
+                let desired = tab.untitled_num;
+                let number = match desired {
+                    Some(n) if !used_untitled.contains(&n) => n,
+                    _ => {
+                        let mut n = next_untitled.max(1);
+                        while used_untitled.contains(&n) {
+                            n += 1;
+                        }
+                        n
+                    }
+                };
+                tab.untitled_num = Some(number);
+                used_untitled.insert(number);
+                next_untitled = next_untitled.max(number.saturating_add(1));
+            }
             tabs.push(tab);
         }
 
-        self.tabs = tabs;
-        // P147：全部页超内存护栏被规划放弃时 `kept` 为空——必须补一个
-        // 空页保持「tabs 恒非空」不变式，否则下方 tabs[active_tab] 直接
-        // 越界（启动即崩，需手删快照目录才能恢复；触发场景：退出快照无
-        // 单页上限，文档编辑超 256MB 后正常退出，或干净页被外部增大）
-        if self.tabs.is_empty() {
-            let tab = self.fresh_tab();
-            self.tabs.push(tab);
+        if append {
+            let old_active = self.active_tab;
+            self.tabs.extend(tabs);
+            // 现有不变量保证 tabs 非空；这里仍兜底，避免异常状态越界。
+            if self.tabs.is_empty() {
+                let tab = self.fresh_tab();
+                self.tabs.push(tab);
+            }
+            // 不抢走用户当前打开的文件：追加的恢复页留在后面，活动页保持。
+            self.active_tab = old_active.min(self.tabs.len() - 1);
+        } else {
+            self.tabs = tabs;
+            // P147：全部页超内存护栏被规划放弃时 `kept` 为空——必须补一个
+            // 空页保持「tabs 恒非空」不变式，否则下方 tabs[active_tab] 直接
+            // 越界（启动即崩，需手删快照目录才能恢复；触发场景：退出快照无
+            // 单页上限，文档编辑超 256MB 后正常退出，或干净页被外部增大）
+            if self.tabs.is_empty() {
+                let tab = self.fresh_tab();
+                self.tabs.push(tab);
+            }
+            // 激活页最后还原，而且**按保留集里的新位置**解析。内存护栏可以把激活页
+            // **之前**的页整页弃掉（`plan_restore_order`＝先装激活页、其余按下标升序，
+            // 最后再把 `kept` 排序 ⇒ 落地顺序是清单下标的**子集**，不是同一串下标）。
+            // 改前这一句拿清单原始下标直接 `.min(len-1)`：第 0 页被弃而激活页本是第 1 页时，
+            // `active_tab` 指到清单第 2 页那份文档——选中的标签、标题栏与 `cur_handle`
+            // 一起错位，用户第一下键入落进他没选过的那一页（第 366 轮那条「判据只写在
+            // 汇点、没写在源头」的同族：`tabs` 已经换了一套坐标，当前页却还在问旧坐标）。
+            // 清单的 `active` 越界、或激活页**自己**超护栏被弃 ⇒ `position` 给不出落点，
+            // 一律落回第一页（改前那种情形指到**最后一页**＝随机指向某页）。
+            self.active_tab = kept.iter().position(|&i| i == manifest.active).unwrap_or(0);
         }
-        // 激活页最后还原，而且**按保留集里的新位置**解析。内存护栏可以把激活页
-        // **之前**的页整页弃掉（`plan_restore_order`＝先装激活页、其余按下标升序，
-        // 最后再把 `kept` 排序 ⇒ 落地顺序是清单下标的**子集**，不是同一串下标）。
-        // 改前这一句拿清单原始下标直接 `.min(len-1)`：第 0 页被弃而激活页本是第 1 页时，
-        // `active_tab` 指到清单第 2 页那份文档——选中的标签、标题栏与 `cur_handle`
-        // 一起错位，用户第一下键入落进他没选过的那一页（第 366 轮那条「判据只写在
-        // 汇点、没写在源头」的同族：`tabs` 已经换了一套坐标，当前页却还在问旧坐标）。
-        // 清单的 `active` 越界、或激活页**自己**超护栏被弃 ⇒ `position` 给不出落点，
-        // 一律落回第一页（改前那种情形指到**最后一页**＝随机指向某页）。
-        self.active_tab = kept.iter().position(|&i| i == manifest.active).unwrap_or(0);
         self.cur_handle = self.tabs[self.active_tab].editor.clone();
         // 编号计数取「清单值」与「实际用号+1」的较大者
         next_untitled = next_untitled.max(manifest.next_untitled);
         self.untitled_next = next_untitled;
 
-        self.restore_queue = queue;
+        if append {
+            self.restore_queue.extend(queue);
+            // 旧清单不能再当当前会话的提交基线；尽快写出包含两边页面的新清单。
+            self.touch_manifest_stale();
+        } else {
+            self.restore_queue = queue;
+        }
         self.begin_restore_load()
     }
 
@@ -363,6 +510,12 @@ impl Editpad {
                 self.restore_dropped,
                 true,
             ));
+        }
+        if self.restore_failed > 0 || self.restore_dropped > 0 {
+            crate::diagnostics::log(crate::diagnostics::Event::SessionRestorePartial {
+                failed: self.restore_failed,
+                dropped: self.restore_dropped,
+            });
         }
         if !notes.is_empty() {
             self.set_status(editpad_core::fmt_suffix(
@@ -452,15 +605,18 @@ impl Editpad {
         if self.recover_prompt.is_none() {
             return Task::none();
         }
+        let append = self.recover_append_only;
         let Some(dir) = dir else {
             // 目录没了：无从恢复；数据仍在磁盘原处，本次空白起步
             // （原语义：提示条就此收起，不做任何替换）
             self.recover_prompt = None;
             self.recover_prompt_hidden = false;
             self.recover_overwrite_ok = false;
+            self.recover_append_only = false;
             return Task::none();
         };
-        if !self.recover_overwrite_ok && self.any_dirty() {
+        // 追加模式不替换当前页，因此不需要“会丢掉未保存改动”的二次确认。
+        if !append && !self.recover_overwrite_ok && self.any_dirty() {
             self.recover_overwrite_ok = true;
             return Task::none();
         }
@@ -469,6 +625,10 @@ impl Editpad {
             return Task::none();
         };
         self.recover_prompt_hidden = false;
+        self.recover_append_only = false;
+        if append {
+            return self.restore_from_manifest_append(&dir, &manifest);
+        }
         let current: Vec<usize> = (0..self.tabs.len()).collect();
         self.close_tabs_now(&current);
         self.restore_from_manifest(&dir, &manifest)
@@ -485,6 +645,7 @@ impl Editpad {
         let discarded = self.recover_prompt.take();
         self.recover_prompt_hidden = false;
         self.recover_overwrite_ok = false;
+        self.recover_append_only = false;
         if let (Some(dir), Some(manifest)) = (dir, discarded.as_ref()) {
             // P383（池 N6）：删除失败不再被吞。提示条照旧收起（用户已经表过态，
             // 留着只会让他以为点错了按钮），但**部分失败必须出声**：清单删掉了而

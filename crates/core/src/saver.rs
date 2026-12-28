@@ -7,6 +7,7 @@ use std::fs;
 use std::io;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use crate::document::Document;
 use crate::encoding::{ByteOrder, TextEncoding};
@@ -17,6 +18,61 @@ use crate::error::CoreError;
 /// 直写 `File`——50 MB 文档即几十万次 `WriteFile` syscall；经此缓冲后
 /// syscall 次数 ≈ 文档字节数 / 64 KB。
 const SAVE_BUF_BYTES: usize = 64 * 1024;
+
+/// 目标文件在某一时刻的外部修改比对戳：`(mtime, size)`。
+pub type FileStamp = (SystemTime, u64);
+
+/// 写盘方在真正替换目标之前要复核的文件状态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExpectedStamp {
+    /// 兼容旧调用：不做复核。
+    Unchecked,
+    /// 开始时目标不存在；提交时仍须不存在。
+    Absent,
+    /// 开始时目标的 `(mtime, size)`；提交时必须一模一样。
+    Exact(FileStamp),
+}
+
+/// 取目标文件的当前比对戳；元数据或 mtime 不可得时返回 `None`。
+pub fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let meta = fs::metadata(path).ok()?;
+    let mtime = meta.modified().ok()?;
+    Some((mtime, meta.len()))
+}
+
+impl ExpectedStamp {
+    /// 提交前复核。`Absent` 只把明确的 NotFound 当“仍不存在”，权限等
+    /// 未知状态按冲突处理；宁可拒写，也不冒覆盖未知目标的风险。
+    fn matches(self, path: &Path) -> bool {
+        match self {
+            ExpectedStamp::Unchecked => true,
+            ExpectedStamp::Absent => matches!(
+                fs::metadata(path),
+                Err(error) if error.kind() == io::ErrorKind::NotFound
+            ),
+            ExpectedStamp::Exact(expected) => file_stamp(path) == Some(expected),
+        }
+    }
+}
+
+/// 原子写内部的提交失败：I/O 失败或竞争复核失败。
+#[derive(Debug)]
+enum CommitError {
+    Io(io::Error),
+    StampChanged,
+}
+
+fn commit_error(path: &Path, error: CommitError) -> CoreError {
+    match error {
+        CommitError::Io(source) => CoreError::Write {
+            path: path.to_path_buf(),
+            source,
+        },
+        CommitError::StampChanged => CoreError::ChangedOnDisk {
+            path: path.to_path_buf(),
+        },
+    }
+}
 
 // 测试钩子（O-15 flush 时序契约）：原子写各步骤的**执行顺序**。
 //
@@ -29,11 +85,19 @@ const SAVE_BUF_BYTES: usize = 64 * 1024;
 thread_local! {
     static WRITE_STEPS: std::cell::RefCell<Vec<&'static str>> =
         const { std::cell::RefCell::new(Vec::new()) };
+    /// 测试用：在 sync 之后、竞争复核之前改写目标，确定性模拟外部修改。
+    static BEFORE_COMMIT_HOOK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        std::cell::RefCell::new(None);
 }
 
 #[cfg(test)]
 fn write_steps() -> Vec<&'static str> {
     WRITE_STEPS.with(|s| s.borrow().clone())
+}
+
+#[cfg(test)]
+fn set_before_commit_hook(hook: impl FnOnce() + 'static) {
+    BEFORE_COMMIT_HOOK.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
 }
 
 #[cfg(test)]
@@ -168,11 +232,26 @@ pub fn save_document_with_encoding(
     doc: &Document,
     encoding: TextEncoding,
 ) -> Result<EncodeNotice, CoreError> {
+    save_document_with_encoding_checked(path, doc, encoding, ExpectedStamp::Unchecked)
+}
+
+/// 与 [`save_document_with_encoding`] 相同，但在临时文件已 flush、sync 后、
+/// `rename` 之前复核 `expected`。若磁盘已被其他程序改动，返回
+/// [`CoreError::ChangedOnDisk`] 并删除临时文件，目标文件保持外部版本不动。
+///
+/// 复核与 `rename` 之间仍存在操作系统层面的极窄窗口；本函数提供的是
+/// “保存启动后到提交点之间的外部修改不覆盖”，不是跨进程文件锁。
+pub fn save_document_with_encoding_checked(
+    path: &Path,
+    doc: &Document,
+    encoding: TextEncoding,
+    expected: ExpectedStamp,
+) -> Result<EncodeNotice, CoreError> {
     match encoding {
         TextEncoding::Utf8 { bom: false } => {
-            save_document_atomic(path, doc).map(|_| EncodeNotice::default())
+            save_document_atomic_checked(path, doc, expected).map(|_| EncodeNotice::default())
         }
-        TextEncoding::Utf8 { bom: true } => write_atomic_with(path, |file| {
+        TextEncoding::Utf8 { bom: true } => write_atomic_checked(path, expected, |file| {
             if let Some(bom) = encoding.bom_bytes() {
                 file.write_all(bom)?;
             }
@@ -182,18 +261,17 @@ pub fn save_document_with_encoding(
             Ok(())
         })
         .map(|_| EncodeNotice::default())
-        .map_err(|source| CoreError::Write {
-            path: path.to_path_buf(),
-            source,
-        }),
+        .map_err(|error| commit_error(path, error)),
         TextEncoding::Utf16Le { .. } | TextEncoding::Utf16Be { .. } => {
-            save_with_utf16(path, doc, encoding)
+            save_with_utf16(path, doc, encoding, expected)
         }
-        TextEncoding::Gbk => save_with_legacy_encoder(path, doc, encoding_rs::GBK),
-        TextEncoding::Big5 => save_with_legacy_encoder(path, doc, encoding_rs::BIG5),
-        TextEncoding::ShiftJis => save_with_legacy_encoder(path, doc, encoding_rs::SHIFT_JIS),
-        TextEncoding::EucJp => save_with_legacy_encoder(path, doc, encoding_rs::EUC_JP),
-        TextEncoding::EucKr => save_with_legacy_encoder(path, doc, encoding_rs::EUC_KR),
+        TextEncoding::Gbk => save_with_legacy_encoder(path, doc, encoding_rs::GBK, expected),
+        TextEncoding::Big5 => save_with_legacy_encoder(path, doc, encoding_rs::BIG5, expected),
+        TextEncoding::ShiftJis => {
+            save_with_legacy_encoder(path, doc, encoding_rs::SHIFT_JIS, expected)
+        }
+        TextEncoding::EucJp => save_with_legacy_encoder(path, doc, encoding_rs::EUC_JP, expected),
+        TextEncoding::EucKr => save_with_legacy_encoder(path, doc, encoding_rs::EUC_KR, expected),
     }
 }
 
@@ -205,9 +283,10 @@ fn save_with_utf16(
     path: &Path,
     doc: &Document,
     encoding: TextEncoding,
+    expected: ExpectedStamp,
 ) -> Result<EncodeNotice, CoreError> {
     let order = encoding.byte_order().expect("UTF-16 目标必须有字节序");
-    let io = write_atomic_with(path, |file| {
+    let io = write_atomic_checked(path, expected, |file| {
         if let Some(bom) = encoding.bom_bytes() {
             file.write_all(bom)?;
         }
@@ -226,10 +305,7 @@ fn save_with_utf16(
         Ok(())
     });
     io.map(|_| EncodeNotice::default())
-        .map_err(|source| CoreError::Write {
-            path: path.to_path_buf(),
-            source,
-        })
+        .map_err(|error| commit_error(path, error))
 }
 
 /// P127：CJK 传统编码的通用落盘路径（GBK 原实现泛化）：有状态编码器
@@ -240,11 +316,12 @@ fn save_with_legacy_encoder(
     path: &Path,
     doc: &Document,
     enc: &'static encoding_rs::Encoding,
+    expected: ExpectedStamp,
 ) -> Result<EncodeNotice, CoreError> {
     let mut encoder = enc.new_encoder();
     let mut buf: Vec<u8> = Vec::new();
     let mut unmappable = false;
-    let io = write_atomic_with(path, |file| {
+    let io = write_atomic_checked(path, expected, |file| {
         for chunk in doc.chunks() {
             feed_encoder(&mut encoder, chunk, false, &mut buf, file, &mut unmappable)?;
         }
@@ -252,10 +329,7 @@ fn save_with_legacy_encoder(
         feed_encoder(&mut encoder, "", true, &mut buf, file, &mut unmappable)
     });
     io.map(|_| EncodeNotice { unmappable })
-        .map_err(|source| CoreError::Write {
-            path: path.to_path_buf(),
-            source,
-        })
+        .map_err(|error| commit_error(path, error))
 }
 
 /// 把 `src` 喂给编码器直到全部消费，产出的字节即时经 `file` 落盘。
@@ -300,16 +374,21 @@ fn feed_encoder(
 /// 降回「只有 rope」。字节产物与 [`save_atomic`](`save_atomic`)
 /// 写 `doc.to_text()` 完全一致。
 pub fn save_document_atomic(path: &Path, doc: &Document) -> Result<(), CoreError> {
-    write_atomic_with(path, |file| {
+    save_document_atomic_checked(path, doc, ExpectedStamp::Unchecked)
+}
+
+fn save_document_atomic_checked(
+    path: &Path,
+    doc: &Document,
+    expected: ExpectedStamp,
+) -> Result<(), CoreError> {
+    write_atomic_checked(path, expected, |file| {
         for chunk in doc.chunks() {
             file.write_all(chunk.as_bytes())?;
         }
         Ok(())
     })
-    .map_err(|source| CoreError::Write {
-        path: path.to_path_buf(),
-        source,
-    })
+    .map_err(|error| commit_error(path, error))
 }
 
 /// 原子写核心：先写同目录临时文件再 rename 替换。
@@ -326,6 +405,23 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// 顺序若写成「先 rename 后 flush」或忽略 flush 的错误，掉电/崩溃后目标
 /// 文件会是空文件或半截文件——数据损毁级回归，比性能问题严重得多。
 fn write_atomic_with<F>(path: &Path, produce: F) -> std::io::Result<()>
+where
+    F: FnOnce(&mut std::io::BufWriter<fs::File>) -> std::io::Result<()>,
+{
+    write_atomic_checked(path, ExpectedStamp::Unchecked, produce).map_err(|error| match error {
+        CommitError::Io(source) => source,
+        // Unchecked 不做复核，带戳错误不可能从这一支产生。
+        CommitError::StampChanged => io::Error::other("unchecked atomic write reported a conflict"),
+    })
+}
+
+/// 带提交点复核的原子写：produce → flush → sync →（测试注入）→ 复核
+/// → rename。复核不通过时删除临时文件并返回 [`CommitError::StampChanged`]。
+fn write_atomic_checked<F>(
+    path: &Path,
+    expected: ExpectedStamp,
+    produce: F,
+) -> Result<(), CommitError>
 where
     F: FnOnce(&mut std::io::BufWriter<fs::File>) -> std::io::Result<()>,
 {
@@ -353,12 +449,29 @@ where
     })();
     if let Err(source) = result {
         let _ = fs::remove_file(&tmp_path); // 失败时清理现场
-        return Err(source);
+        return Err(CommitError::Io(source));
+    }
+
+    #[cfg(test)]
+    BEFORE_COMMIT_HOOK.with(|slot| {
+        if let Some(hook) = slot.borrow_mut().take() {
+            hook();
+        }
+    });
+
+    // 临时文件已经完整并 sync；此刻再看目标，外部改动才不会被 rename 盖掉。
+    if !matches!(expected, ExpectedStamp::Unchecked) {
+        #[cfg(test)]
+        WRITE_STEPS.with(|s| s.borrow_mut().push("check"));
+        if !expected.matches(path) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(CommitError::StampChanged);
+        }
     }
 
     if let Err(source) = fs::rename(&tmp_path, path) {
         let _ = fs::remove_file(&tmp_path);
-        return Err(source);
+        return Err(CommitError::Io(source));
     }
     #[cfg(test)]
     WRITE_STEPS.with(|s| s.borrow_mut().push("rename"));
@@ -472,6 +585,119 @@ mod tests {
             "临时文件必须被 rename 消费掉"
         );
 
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 九种编码都必须经过同一个提交点复核：开始时目标存在，写盘途中
+    /// 被外部改动时不得 rename 覆盖，返回 ChangedOnDisk 并清理临时文件。
+    #[test]
+    fn checked_save_rejects_external_change_for_every_encoding() {
+        let dir = scratch_dir("checked-conflict");
+        let doc = Document::from_str("编辑器里的内容\nsecond line");
+        for (i, enc) in SaveEncoding::ALL_TARGETS.iter().enumerate() {
+            let target = dir.join(format!("conflict-{i}.txt"));
+            fs::write(&target, b"opened version").unwrap();
+            let expected = ExpectedStamp::Exact(file_stamp(&target).unwrap());
+            let external = format!("external version {i}").into_bytes();
+            let external_for_hook = external.clone();
+            let target_for_hook = target.clone();
+            set_before_commit_hook(move || {
+                fs::write(&target_for_hook, &external_for_hook).unwrap();
+            });
+            let result =
+                save_document_with_encoding_checked(&target, &doc, enc.text_encoding(), expected);
+            assert!(
+                matches!(result, Err(CoreError::ChangedOnDisk { .. })),
+                "{enc:?} 必须报告 ChangedOnDisk，实际 {result:?}"
+            );
+            assert_eq!(
+                fs::read(&target).unwrap(),
+                external,
+                "{enc:?} 不得覆盖外部版本"
+            );
+            let leftovers: Vec<_> = fs::read_dir(&dir)
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .filter(|e| {
+                    e.file_name()
+                        .to_string_lossy()
+                        .starts_with(&format!("conflict-{i}.txt"))
+                        && e.file_name().to_string_lossy().ends_with(".editpad-tmp")
+                })
+                .collect();
+            assert!(
+                leftovers.is_empty(),
+                "{enc:?} 冲突后不得留下临时文件: {leftovers:?}"
+            );
+        }
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 九种编码的复核成功路径保持原行为：目标按预期戳未变时正常替换。
+    #[test]
+    fn checked_save_succeeds_for_every_encoding_when_stamp_matches() {
+        let dir = scratch_dir("checked-success");
+        let doc = Document::from_str("新内容\nline two");
+        for (i, enc) in SaveEncoding::ALL_TARGETS.iter().enumerate() {
+            let target = dir.join(format!("success-{i}.txt"));
+            fs::write(&target, b"old version").unwrap();
+            let expected = ExpectedStamp::Exact(file_stamp(&target).unwrap());
+            let result =
+                save_document_with_encoding_checked(&target, &doc, enc.text_encoding(), expected);
+            assert!(result.is_ok(), "{enc:?} 复核通过时应保存成功：{result:?}");
+            assert_ne!(
+                fs::read(&target).unwrap(),
+                b"old version",
+                "{enc:?} 应写入新内容"
+            );
+        }
+        let leftovers: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".editpad-tmp"))
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "成功保存后不得留下临时文件: {leftovers:?}"
+        );
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// `Absent` 只接受目标仍不存在；新建后被别人先写出时必须拒写。
+    /// `check` 步骤位于 sync 之后、rename 之前，冲突路径不会走到 rename。
+    #[test]
+    fn checked_save_absent_and_commit_order() {
+        let dir = scratch_dir("checked-absent");
+        let doc = Document::from_str("local");
+        let fresh = dir.join("fresh.txt");
+        save_document_with_encoding_checked(
+            &fresh,
+            &doc,
+            TextEncoding::UTF8,
+            ExpectedStamp::Absent,
+        )
+        .expect("目标开始时不存在，应允许新建");
+        assert_eq!(fs::read_to_string(&fresh).unwrap(), "local");
+
+        let raced = dir.join("raced.txt");
+        set_before_commit_hook({
+            let raced = raced.clone();
+            move || fs::write(&raced, b"someone else").unwrap()
+        });
+        clear_write_steps();
+        let result = save_document_with_encoding_checked(
+            &raced,
+            &doc,
+            TextEncoding::UTF8,
+            ExpectedStamp::Absent,
+        );
+        assert!(matches!(result, Err(CoreError::ChangedOnDisk { .. })));
+        assert_eq!(fs::read_to_string(&raced).unwrap(), "someone else");
+        assert_eq!(
+            write_steps(),
+            vec!["produce", "flush", "sync", "check"],
+            "复核必须发生在 sync 之后、rename 之前"
+        );
         fs::remove_dir_all(&dir).ok();
     }
 

@@ -458,7 +458,7 @@ impl Editpad {
     /// P146：推进清单**意图**代次（＝置「过期」）。心跳派发时把代次随载荷带走，
     /// 成功回报只在代次未变时才推进已提交代次——在途心跳期间的结构变化（关页）
     /// 不会被人写出的旧清单「洗白」。
-    fn touch_manifest_stale(&mut self) {
+    pub(crate) fn touch_manifest_stale(&mut self) {
         self.manifest_rev += 1;
     }
 
@@ -575,6 +575,9 @@ impl Editpad {
             };
             (state, task)
         } else {
+            // 带文件参数启动：保留旧快照并可追加恢复，不能直接让心跳/正常退出
+            // 把旧清单覆盖掉；先把待恢复会话挂起（心跳与快照直退都会冻结）。
+            state.offer_pending_session_on_cli_start();
             state.boot_cli_kickoff(cli_files);
             (state, Task::none())
         };
@@ -862,6 +865,8 @@ impl Editpad {
             | Message::SettingsIntervalDelta(..)
             | Message::SettingsFontSelected(..)
             | Message::SettingsFontReset
+            | Message::CopyDiagnosticsRequested
+            | Message::OpenLogFolderRequested
             | Message::FontFilterChanged(..) => self.update_settings(message),
             // ---------- 文件：打开/保存/编码/行尾/拖放/外部变更 ----------
             Message::OpenRequested
@@ -878,6 +883,8 @@ impl Editpad {
             | Message::SaveAllRequested
             | Message::SaveTargetChosen(..)
             | Message::Saved(..)
+            | Message::SaveConflict(..)
+            | Message::SaveAsConflict(..)
             | Message::TabAutosaved(..)
             | Message::WindowFocused
             | Message::ConfirmExternalReload(..)
@@ -894,7 +901,8 @@ impl Editpad {
             | Message::ConfirmReloadFromDisk
             | Message::CancelReloadFromDisk
             | Message::ConvertEol(..)
-            | Message::TabSaved(..) => self.update_file(message),
+            | Message::TabSaved(..)
+            | Message::TabSaveConflict(..) => self.update_file(message),
             // ---------- 菜单栏/最近文件/面板 ----------
             Message::MenuToggled(..)
             | Message::MenubarHovered(..)
@@ -1242,7 +1250,7 @@ impl Editpad {
                     return Task::none();
                 }
                 // 至多一个提交在途：本轮巡检跳过（页级账目不受影响）
-                if self.heartbeat_inflight {
+                if self.heartbeat_inflight || self.snapshot_exit_committed {
                     return Task::none();
                 }
                 // 目录解析走唯一开关（Secondary 恒 None = 心跳整体不写）
@@ -1262,6 +1270,9 @@ impl Editpad {
             }
             Message::HeartbeatDone(outcome) => {
                 self.heartbeat_apply(outcome);
+                if let Some(dir) = self.pending_snapshot_close.take() {
+                    return self.exit_via_snapshot(&dir);
+                }
                 Task::none()
             }
             // P126：全屏切换（F11）。iced 0.14：window::set_mode。
@@ -1526,14 +1537,21 @@ impl Editpad {
             return; // Absent = 首次启动，静默；Good = 读得出来，无事可报
         };
         let dir = config.parent().unwrap_or(config);
-        let hint = match original {
+        let had_bytes = original.is_some();
+        let (hint, archived) = match original {
             Some(bytes) => {
-                editpad_core::snapshot::preserve_broken_bytes(dir, "config.corrupt", bytes)
-                    .unwrap_or_else(|| config.to_path_buf())
+                match editpad_core::snapshot::preserve_broken_bytes(dir, "config.corrupt", bytes) {
+                    Some(path) => (path, true),
+                    None => (config.to_path_buf(), false),
+                }
             }
             // 连字节都没读到（占用／权限）：能给的最后一线索是那份文件本身的位置
-            None => config.to_path_buf(),
+            None => (config.to_path_buf(), false),
         };
+        crate::diagnostics::log(crate::diagnostics::Event::ConfigUnreadable {
+            had_bytes,
+            archived,
+        });
         if !self.status.is_empty() {
             return;
         }
@@ -1569,6 +1587,12 @@ impl Editpad {
             None => self.settings.save(),
         };
         if let Err(error) = result {
+            if !self.settings_save_error {
+                crate::diagnostics::log(crate::diagnostics::Event::ConfigSaveFailed {
+                    kind: format!("{:?}", error.kind()),
+                    os_code: error.raw_os_error(),
+                });
+            }
             self.set_status_error(editpad_core::fmt_suffix(
                 self.lang(),
                 editpad_core::Key::StSettingsSaveFailed,
@@ -1582,6 +1606,7 @@ impl Editpad {
         // 恢复成功：只撤下自己上次留下的那条红字；别的操作写下的错误保持不动。
         if self.settings_save_error {
             self.clear_status();
+            crate::diagnostics::log(crate::diagnostics::Event::ConfigSaveRecovered);
         }
         true
     }
@@ -1599,6 +1624,13 @@ impl Editpad {
         self.snapshot_dir_override
             .clone()
             .or_else(editpad_core::snapshot::snapshot_dir)
+    }
+
+    /// 本地诊断目录：测试注入优先，否则实例数据目录下的 `logs`。
+    pub(crate) fn diagnostics_dir(&self) -> Option<PathBuf> {
+        self.diagnostics_dir_override
+            .clone()
+            .or_else(editpad_core::logs_dir)
     }
 
     /// P126 的那把尺**只允许有一处**：全屏期间窗口尺寸与位置都是全屏值，

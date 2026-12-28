@@ -20,6 +20,11 @@ pub enum CoreError {
         source: std::io::Error,
     },
 
+    /// 保存开始后、真正替换目标之前，外部程序改动了目标文件。
+    /// 写盘方必须拒绝覆盖，保留磁盘上的外部版本，让用户重新加载或显式另存。
+    #[error("{path} 已被其他程序修改，保存已取消")]
+    ChangedOnDisk { path: PathBuf },
+
     /// P1 二进制防护：文件被识别为二进制内容，拒绝打开。
     /// 打开再保存会把原文件替换成乱码，宁可拒开也不损毁数据。
     #[error("{path} 疑似二进制文件（含 NUL 字节或替换符占比过高），已拒绝打开以保护原文件")]
@@ -45,6 +50,9 @@ impl CoreError {
             CoreError::Write { path, source } => {
                 format!("{} {}: {source}", Key::ErrWrite.text(lang), path.display())
             }
+            CoreError::ChangedOnDisk { path } => {
+                format!("{}: {}", Key::ErrChangedOnDisk.text(lang), path.display())
+            }
             CoreError::BinaryDetected { path } => {
                 // 两种语言的键文本都是"谓语段"，拼在路径之后都读得通
                 format!("{}: {}", path.display(), Key::ErrBinaryDetected.text(lang))
@@ -69,7 +77,7 @@ mod tests {
     /// 模板），英文界面就变成「Failed to save: 无法写入文件 …」这种半中半英。
     #[test]
     fn core_error_message_follows_language() {
-        let cases: [(&str, CoreError, &str, &str); 3] = [
+        let cases: [(&str, CoreError, &str, &str); 4] = [
             (
                 "Read",
                 CoreError::Read {
@@ -96,6 +104,14 @@ mod tests {
                 "疑似二进制文件",
                 "binary file",
             ),
+            (
+                "ChangedOnDisk",
+                CoreError::ChangedOnDisk {
+                    path: PathBuf::from("C:/data/note.txt"),
+                },
+                "已被其他程序修改",
+                "changed by another program",
+            ),
         ];
         for (name, err, zh_needle, en_needle) in cases {
             let zh = err.message(Lang::ZhCn);
@@ -108,7 +124,7 @@ mod tests {
             );
             // 两种语言都得留下定位线索：路径 ＋ OS 细节（BinaryDetected 没有 source）
             assert!(en.contains("note.txt"), "{name} 英文文丢了路径：{en}");
-            if name != "BinaryDetected" {
+            if name != "BinaryDetected" && name != "ChangedOnDisk" {
                 assert!(
                     en.contains("Access is denied"),
                     "{name} 英文文丢了 OS 细节：{en}"
