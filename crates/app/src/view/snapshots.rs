@@ -15,7 +15,9 @@ pub(crate) enum SnapshotProtection {
     Secondary,
     /// 旧会话待裁决，心跳冻结。
     PendingRecovery,
-    /// 超过周期心跳的单页大小上限，只在正常退出时写入。
+    /// 超过常规心搏上限但仍在空闲低频快照上限内：停止编辑后才会写入。
+    IdleSnapshot,
+    /// 超过空闲低频快照的单页上限，只在正常退出时写入。
     Oversized,
     /// 进入下一拍心跳后会写入内容。
     Protected,
@@ -41,10 +43,12 @@ impl Editpad {
         if self.recover_prompt.is_some() {
             return SnapshotProtection::PendingRecovery;
         }
-        if tab.editor.borrow().doc.text_len_bytes() as u64
-            > editpad_core::snapshot::HEARTBEAT_MAX_PAGE_BYTES
-        {
+        let bytes = tab.editor.borrow().doc.text_len_bytes() as u64;
+        if bytes > editpad_core::snapshot::IDLE_HEARTBEAT_MAX_PAGE_BYTES {
             return SnapshotProtection::Oversized;
+        }
+        if bytes > editpad_core::snapshot::HEARTBEAT_MAX_PAGE_BYTES {
+            return SnapshotProtection::IdleSnapshot;
         }
         SnapshotProtection::Protected
     }
@@ -57,6 +61,9 @@ impl Editpad {
             SnapshotProtection::Clean => None,
             SnapshotProtection::Protected => {
                 Some(self.t(editpad_core::Key::StatusSnapshotProtectedBadge))
+            }
+            SnapshotProtection::IdleSnapshot => {
+                Some(self.t(editpad_core::Key::StatusSnapshotIdleBadge))
             }
             SnapshotProtection::Disabled
             | SnapshotProtection::Secondary
@@ -103,9 +110,11 @@ impl Editpad {
 
     /// 心跳选页：返回需要**重写内容**的 (派发时刻下标, 页 id, 派发时刻版本)
     /// 列表。判定核心在 core 的 [`editpad_core::snapshot::heartbeat_page_selected`]：
-    /// 置脏 + 未超大小上限（按 rope 真实字节数）+ 版本自上次快照有推进。
-    pub(super) fn heartbeat_plan(&self) -> Vec<(usize, u64, u64)> {
-        self.tabs
+    /// 置脏 + 未超常规上限（按 rope 真实字节数）+ 版本自上次快照有推进；
+    /// 大页另走空闲低频谓词，每拍至多带一页。
+    pub(super) fn heartbeat_plan(&self, now: std::time::Instant) -> Vec<(usize, u64, u64)> {
+        let mut plan = self
+            .tabs
             .iter()
             .enumerate()
             .filter(|(_, t)| {
@@ -118,7 +127,36 @@ impl Editpad {
                 )
             })
             .map(|(i, t)| (i, t.id, t.version))
-            .collect()
+            .collect::<Vec<_>>();
+        let mut idle_large: Option<(usize, std::time::Duration, u64, u64)> = None;
+        for (i, t) in self.tabs.iter().enumerate() {
+            if !t.dirty {
+                continue;
+            }
+            let bytes = t.editor.borrow().doc.text_len_bytes() as u64;
+            let idle = t
+                .last_content_change
+                .map_or(std::time::Duration::MAX, |since| {
+                    now.saturating_duration_since(since)
+                });
+            let last = t.heartbeat_snap.as_ref().map(|(v, _)| *v);
+            if editpad_core::snapshot::idle_heartbeat_page_selected(
+                t.dirty,
+                bytes,
+                last,
+                t.version,
+                idle.as_secs(),
+            ) && idle_large
+                .as_ref()
+                .is_none_or(|(_, best_idle, _, _)| idle > *best_idle)
+            {
+                idle_large = Some((i, idle, t.id, t.version));
+            }
+        }
+        if let Some((i, _, id, version)) = idle_large {
+            plan.push((i, id, version));
+        }
+        plan
     }
 
     /// 组装全部页的心跳提交输入（逐页意图见 core `HeartbeatPage`）：
@@ -153,6 +191,15 @@ impl Editpad {
 
     /// 心跳提交准备：无变化且清单不过期时返回 None（本轮零 IO）。
     pub(crate) fn prepare_heartbeat_commit(&self, dir: &Path) -> Option<HeartbeatPayload> {
+        self.prepare_heartbeat_commit_at(dir, std::time::Instant::now())
+    }
+
+    /// 带可注入时钟的心跳准备（测试用）：大页空闲判据只读这个时刻。
+    pub(crate) fn prepare_heartbeat_commit_at(
+        &self,
+        dir: &Path,
+        now: std::time::Instant,
+    ) -> Option<HeartbeatPayload> {
         // 崩前会话还没裁决（提示条可能显示中，也可能只是被 Esc 收起）：
         // `session.toml` 是旧页文件与恢复提示之间**唯一**的磁盘索引，不能
         // 用当前标签页写出的新清单覆盖它。提示条挂在内存里的清单无法跨
@@ -162,7 +209,7 @@ impl Editpad {
         if self.recover_prompt.is_some() {
             return None;
         }
-        let plan = self.heartbeat_plan();
+        let plan = self.heartbeat_plan(now);
         if plan.is_empty() && !self.manifest_stale() {
             return None;
         }
@@ -230,7 +277,17 @@ impl Editpad {
     /// 本入口供测试端到端验证磁盘产物与账目回填（共用 prepare/apply 两半）。
     #[cfg(test)]
     pub(crate) fn run_heartbeat_cycle(&mut self, dir: &Path) -> Option<HeartbeatOutcome> {
-        let payload = self.prepare_heartbeat_commit(dir)?;
+        self.run_heartbeat_cycle_at(dir, std::time::Instant::now())
+    }
+
+    /// 可注入时钟的同步心跳周期（测试用）：用于验证大页空闲等待与选页。
+    #[cfg(test)]
+    pub(crate) fn run_heartbeat_cycle_at(
+        &mut self,
+        dir: &Path,
+        now: std::time::Instant,
+    ) -> Option<HeartbeatOutcome> {
+        let payload = self.prepare_heartbeat_commit_at(dir, now)?;
         self.heartbeat_inflight = true;
         let result = editpad_core::snapshot::write_heartbeat_session(
             &payload.dir,

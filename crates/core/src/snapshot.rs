@@ -31,17 +31,24 @@ const PAGE_SUFFIX: &str = ".snap";
 /// 快照总量配额（字节）：超过即按最旧优先淘汰页文件（§3 P29 第 5 条）。
 /// 64MB ≈ 数十个常规文档的未保存改动量级。
 pub const SNAPSHOT_QUOTA_BYTES: u64 = 64 * 1024 * 1024;
-/// 单页参与周期心跳（P31）的大小上限：更大的页只在退出时写，
-/// 不进入 10 秒级的心跳巡检（防大文档反复全量落盘）。
+/// 单页参与常规定时心跳（P31）的大小上限：更大的页不进入 10 秒级
+/// 心跳巡检（防大文档反复全量落盘）；16–64 MiB 改走空闲低频快照，
+/// 更大的页只在退出时写。
 pub const HEARTBEAT_MAX_PAGE_BYTES: u64 = 16 * 1024 * 1024;
+/// 大页空闲低频快照的单页上限：与快照总量配额同量级。超过这个大小的页
+/// 仍只在正常退出时写，避免把单页快照变成远超配额的磁盘负担。
+pub const IDLE_HEARTBEAT_MAX_PAGE_BYTES: u64 = SNAPSHOT_QUOTA_BYTES;
+/// 大页从最后一次内容改动到允许空闲快照所需的静止秒数。
+pub const IDLE_HEARTBEAT_MIN_IDLE_SECS: u64 = 30;
 
 /// P31：单页是否参与本轮心跳重写（代次去重 + 大小节流的合并判定，
 /// 纯函数便于测试）。
 ///
 /// * 只覆盖**置脏**页——干净页的内容就在磁盘原件里，快照区无需副本；
 /// * 大小节流：估算字节（app 层传 rope 真实字节数）超过
-///   [`HEARTBEAT_MAX_PAGE_BYTES`] 的页不进心跳，只在退出时随全量
-///   提交落盘（§3 P29 第 5 条的 IO 保护）；
+///   [`HEARTBEAT_MAX_PAGE_BYTES`] 的页不进常规定时心跳；16–64 MiB 的大页
+///   改走 [`idle_heartbeat_page_selected`] 的空闲低频路径，更大的页只在
+///   退出时随全量提交落盘（§3 P29 第 5 条的 IO 保护）；
 /// * 代次去重：内容版本自上次心跳快照后没有推进（`last_snapshotted ==
 ///   Some(current)`）的页跳过——这是「仅写有变化的页」的判定核心；
 ///   从未参与过心跳的页（None）一律视为有变化。
@@ -54,6 +61,29 @@ pub fn heartbeat_page_selected(
     dirty
         && approx_bytes <= HEARTBEAT_MAX_PAGE_BYTES
         && last_snapshotted_version != Some(current_version)
+}
+
+/// 大页是否参与本轮**空闲低频**心跳快照。
+///
+/// 常规心跳每秒都巡检大页会反复全量落盘，因此把大于
+/// [`HEARTBEAT_MAX_PAGE_BYTES`] 的置脏页留到内容停止变化至少
+/// [`IDLE_HEARTBEAT_MIN_IDLE_SECS`] 后再写；写入仍走同一份原子提交、页文件和
+/// 清单。单页超过 [`IDLE_HEARTBEAT_MAX_PAGE_BYTES`] 时仍不写周期快照。
+///
+/// `last_snapshotted_version` 的去重语义与常规定时心跳一致：同一内容版本
+/// 只有第一拍落盘。
+pub fn idle_heartbeat_page_selected(
+    dirty: bool,
+    approx_bytes: u64,
+    last_snapshotted_version: Option<u64>,
+    current_version: u64,
+    idle_secs: u64,
+) -> bool {
+    dirty
+        && approx_bytes > HEARTBEAT_MAX_PAGE_BYTES
+        && approx_bytes <= IDLE_HEARTBEAT_MAX_PAGE_BYTES
+        && last_snapshotted_version != Some(current_version)
+        && idle_secs >= IDLE_HEARTBEAT_MIN_IDLE_SECS
 }
 
 /// 单个标签页的会话元数据（内容在 `file` 指向的页快照里）。
@@ -1475,6 +1505,42 @@ mod tests {
     }
 
     #[test]
+    fn idle_heartbeat_selection_covers_large_pages_only_after_idle() {
+        let small_edge = HEARTBEAT_MAX_PAGE_BYTES;
+        let large_edge = HEARTBEAT_MAX_PAGE_BYTES + 1;
+        let cap = IDLE_HEARTBEAT_MAX_PAGE_BYTES;
+        assert!(!idle_heartbeat_page_selected(
+            false, large_edge, None, 0, 999
+        ));
+        assert!(!idle_heartbeat_page_selected(
+            true, small_edge, None, 0, 999
+        ));
+        assert!(!idle_heartbeat_page_selected(
+            true,
+            large_edge,
+            None,
+            0,
+            IDLE_HEARTBEAT_MIN_IDLE_SECS - 1
+        ));
+        assert!(idle_heartbeat_page_selected(
+            true,
+            large_edge,
+            None,
+            0,
+            IDLE_HEARTBEAT_MIN_IDLE_SECS
+        ));
+        assert!(idle_heartbeat_page_selected(true, cap, Some(1), 2, 999));
+        assert!(!idle_heartbeat_page_selected(true, cap + 1, None, 0, 999));
+        assert!(!idle_heartbeat_page_selected(
+            true,
+            large_edge,
+            Some(5),
+            5,
+            999
+        ));
+    }
+
+    #[test]
     fn heartbeat_commit_reuses_unchanged_pages_and_flags_clean_exit_false() {
         let dir = scratch_dir("heartbeat");
 
@@ -1561,8 +1627,8 @@ mod tests {
         assert_eq!(names, expected, "GC 后应只剩活会话引用的页文件");
 
         // 心跳之后照常退出：全量提交把 clean_exit 翻回 true，
-        // 且此刻起 A 页转干净 → 只剩 B、C 两个内容文件（含超限页——
-        // 「只在退出时写」的最终落点）
+        // 且此刻起 A 页转干净 → 只剩 B、C 两个内容文件（含超限节流页——
+        // 退出全量写入的最终落点；空闲低频由调用方另行选择）
         let third = write_session(
             &dir,
             &[

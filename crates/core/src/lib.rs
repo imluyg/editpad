@@ -98,8 +98,9 @@ pub use settings::{
     SETTINGS_PAGE_FONT, SETTINGS_PAGE_HOTKEYS, SETTINGS_PAGE_SAVE, SETTINGS_PAGE_SESSION,
 };
 pub use snapshot::{
-    clear_session, enforce_quota, heartbeat_page_selected, read_manifest, read_page, snapshot_dir,
-    write_heartbeat_session, write_session, HeartbeatPage, SessionManifest, SessionPage,
-    SessionTab, HEARTBEAT_MAX_PAGE_BYTES, SNAPSHOT_QUOTA_BYTES,
+    clear_session, enforce_quota, heartbeat_page_selected, idle_heartbeat_page_selected,
+    read_manifest, read_page, snapshot_dir, write_heartbeat_session, write_session, HeartbeatPage,
+    SessionManifest, SessionPage, SessionTab, HEARTBEAT_MAX_PAGE_BYTES,
+    IDLE_HEARTBEAT_MAX_PAGE_BYTES, IDLE_HEARTBEAT_MIN_IDLE_SECS, SNAPSHOT_QUOTA_BYTES,
 };
 pub use stats::{is_han, TextStats};

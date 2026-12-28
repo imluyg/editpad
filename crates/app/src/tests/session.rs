@@ -2495,6 +2495,10 @@ fn heartbeat_writes_changed_dirty_page_and_marks_intermediate_manifest() {
 
     dispatch(&mut app, Message::Edit(EditOp::InsertText("x".into())));
     assert!(app.tab().dirty);
+    assert!(
+        app.tab().last_content_change.is_some(),
+        "真实编辑必须刷新大页空闲时钟"
+    );
 
     let outcome = app
         .run_heartbeat_cycle(&dir)
@@ -2634,43 +2638,78 @@ fn heartbeat_refreshes_manifest_after_autosave_cleans_tab() {
 }
 
 #[test]
-fn heartbeat_skips_oversized_page_content_but_still_records_it_dirty() {
-    let dir = scratch_dir("hb-oversize");
+fn heartbeat_defers_large_pages_until_content_idle_and_snapshots_one_per_tick() {
+    let dir = scratch_dir("hb-large-idle");
     let mut app = heartbeat_app(&dir);
-    // 17MB 文档 > HEARTBEAT_MAX_PAGE_BYTES(16MB)：不进心跳重写，
-    // 只在退出时随全量提交落盘（§3 P29 第 5 条的 IO 保护）
-    let big = editpad_core::Document::from_str(&"a".repeat(17_000_000));
+    let now = std::time::Instant::now();
+    let big_text = "a".repeat(17_000_000);
     {
         let tab = &mut app.tabs[0];
-        tab.editor.borrow_mut().reset_document(big);
+        tab.editor
+            .borrow_mut()
+            .reset_document(editpad_core::Document::from_str(&big_text));
         tab.dirty = true;
         tab.version += 1;
+        tab.last_content_change = Some(now);
     }
+    let mut second = Tab::empty();
+    second
+        .editor
+        .borrow_mut()
+        .reset_document(editpad_core::Document::from_str(&big_text));
+    second.dirty = true;
+    second.version += 1;
+    second.last_content_change = Some(now);
+    app.tabs.push(second);
 
-    // 首拍：Loaded 留下的清单过期标记驱动一次提交——超限页被记账
-    // （保持置脏）但绝不产生内容文件
-    let outcome = app
-        .run_heartbeat_cycle(&dir)
-        .expect("过期清单 + 置脏页应触发一次记账提交");
-    assert!(outcome.result.is_ok());
+    // 刚改动过：两页都不进入空闲快照计划；Loaded 留下的过期标记仍可让清单清算一次。
+    let first = app
+        .run_heartbeat_cycle_at(&dir, now)
+        .expect("过期清单应触发一次记账提交");
+    assert!(first.result.is_ok());
     assert!(
-        outcome.plan.is_empty(),
-        "超限页不得进入重写计划，实际 {:?}",
-        outcome.plan
+        first.plan.is_empty(),
+        "未到空闲阈值的两页都不得重写，实际 {:?}",
+        first.plan
     );
     let manifest = editpad_core::snapshot::read_manifest(&dir).unwrap();
-    assert!(manifest.tabs[0].dirty, "超限页保持置脏记账");
-    assert_eq!(manifest.tabs[0].file, None, "超限页不得落内容文件");
+    assert!(manifest.tabs.iter().all(|t| t.dirty && t.file.is_none()));
+    let snap_count = |dir: &Path| {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".snap"))
+            .count()
+    };
+    assert_eq!(snap_count(&dir), 0, "未空闲时不得写任何内容快照");
 
-    let snap_files: Vec<_> = std::fs::read_dir(&dir)
-        .unwrap()
-        .flatten()
-        .filter(|e| e.file_name().to_string_lossy().ends_with(".snap"))
-        .collect();
-    assert!(snap_files.is_empty(), "磁盘上不得出现任何内容快照");
+    // 内容静止满 30 秒：每拍至多带一个大页，连续两拍把两页都补齐。
+    let later = now + std::time::Duration::from_secs(30);
+    let second_cycle = app
+        .run_heartbeat_cycle_at(&dir, later)
+        .expect("空闲后应有一页进入心跳");
+    assert!(second_cycle.result.is_ok());
+    assert_eq!(second_cycle.plan.len(), 1, "每拍至多重写一个大页");
+    assert_eq!(snap_count(&dir), 1);
+    let third_cycle = app
+        .run_heartbeat_cycle_at(&dir, later)
+        .expect("第二页仍应在后续拍次补齐");
+    assert!(third_cycle.result.is_ok());
+    assert_eq!(third_cycle.plan.len(), 1);
+    assert_ne!(
+        second_cycle.plan[0].1, third_cycle.plan[0].1,
+        "两拍应覆盖不同页"
+    );
+    let manifest = editpad_core::snapshot::read_manifest(&dir).unwrap();
+    assert!(manifest.tabs.iter().all(|t| t.dirty && t.file.is_some()));
+    assert_eq!(snap_count(&dir), 2);
+    for tab in &manifest.tabs {
+        let path = dir.join(tab.file.as_ref().unwrap());
+        assert_eq!(std::fs::metadata(path).unwrap().len(), 17_000_000);
+    }
 
-    // 次拍：过期标记已清、计划仍为空 → 零 IO（节流的常态形态）
-    assert!(app.run_heartbeat_cycle(&dir).is_none());
+    // 账目已回到当前版本：同一时刻再巡检是零 IO。
+    assert!(app.run_heartbeat_cycle_at(&dir, later).is_none());
 
     editpad_core::snapshot::clear_session(&dir);
 }

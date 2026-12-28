@@ -50,6 +50,9 @@ pub(crate) struct Tab {
     pub(crate) pending_save_encoding: Option<editpad_core::TextEncoding>,
     /// 内容版本号：本页每次真实改动 +1（保存回报据此判断是否清脏）
     pub(crate) version: u64,
+    /// 最近一次正文真实改动的时刻；`None` = 本进程尚未改过（刚装载或恢复）。
+    /// 大页空闲快照据此判断“停止编辑多久”，与光标/滚动活动无关。
+    pub(crate) last_content_change: Option<std::time::Instant>,
     /// 本页自动保存任务在途标记
     pub(crate) autosave_inflight: bool,
     /// 当前占住 `autosave_inflight` 槽位的任务代次（调度时的 autosave_gen 值）。
@@ -127,6 +130,7 @@ impl Tab {
             source_encoding: None,
             pending_save_encoding: None,
             version: 0,
+            last_content_change: None,
             autosave_inflight: false,
             autosave_inflight_gen: None,
             autosave_gen: std::default::Default::default(),
@@ -190,6 +194,7 @@ impl Tab {
     /// 记一次真实改动（版本推进）。
     pub(crate) fn note_mutation(&mut self) {
         self.version += 1;
+        self.last_content_change = Some(std::time::Instant::now());
         // P146：任何真实改动都使在途自动保存快照过期（含撤销回基线：
         // 调度时刻快照可能含已撤销内容，照写会让磁盘与 UI 双向失真）
         self.invalidate_autosave();

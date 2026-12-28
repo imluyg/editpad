@@ -1006,9 +1006,15 @@ impl Editpad {
             }
         }
 
-        // 大文档保护边界：周期心跳明确不覆盖超过 16 MB 的页；这是持续、
-        // 不打断操作的提示，给出一键保存出口。正常退出仍会写入快照。
-        if self.snapshot_protection() == SnapshotProtection::Oversized {
+        // 大文档保护边界：16–64 MB 只在停止编辑后写低频快照，超过 64 MB
+        // 不写周期快照。两种边界都持续说明并给出一键保存出口；正常退出
+        // 仍会写入快照。
+        let large_hint = match self.snapshot_protection() {
+            SnapshotProtection::IdleSnapshot => Some(editpad_core::Key::StLargePageIdleSnapshot),
+            SnapshotProtection::Oversized => Some(editpad_core::Key::StLargePageNoHeartbeat),
+            _ => None,
+        };
+        if let Some(hint) = large_hint {
             let save_label = if self.tab().path.is_some() {
                 editpad_core::Key::MenuSave
             } else {
@@ -1016,9 +1022,7 @@ impl Editpad {
             };
             body = body.push(rule::horizontal(1)).push(
                 row![
-                    text(self.t(editpad_core::Key::StLargePageNoHeartbeat))
-                        .size(uipx)
-                        .font(uifont),
+                    text(self.t(hint)).size(uipx).font(uifont),
                     button(text(self.t(save_label)).size(uipx).font(uifont))
                         .padding([4, 12])
                         .style(chrome_button_style)
@@ -1217,7 +1221,7 @@ impl Editpad {
                 .font(uifont),
             );
         // 快照保护徽标（阶段 1）：让“当前置脏页是否会被周期心跳接住”成为
-        // 常驻信息；超过 16 MB 等不可保护原因由提示条给出具体动作。
+        // 常驻信息；大页空闲/无周期保护的原因由提示条给出具体动作。
         if let Some(badge) = self.snapshot_protection_badge() {
             status_bar = status_bar.push(text(format!("● {badge}")).size(uipx).font(uifont));
         }
