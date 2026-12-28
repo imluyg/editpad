@@ -697,6 +697,9 @@ pub struct EditorCore {
     /// 高对比度模式：正文强制使用主题前景色，暂停语法着色与后台铺色，
     /// 避免低对比度配色覆盖系统色。切换本身不改文档/撤销/脏标记。
     pub(crate) high_contrast: bool,
+    /// 减少动画：光标常显不闪烁，滚动条不淡出，停掉只服务于这两项动效的
+    /// 闪烁拍。切换本身不改文档/撤销/脏标记。
+    pub(crate) reduce_motion: bool,
     /// 输入法预编辑串（组字过程中的拼音/候选串），提交前显示在光标处。
     pub(crate) preedit: Option<String>,
     /// ⑧（第 185 轮）：**上一帧真正画出来的**主光标锚点（控件相对坐标）。
@@ -1073,6 +1076,7 @@ impl Default for EditorCore {
             typing_run_multi: None,
             highlight: None,
             high_contrast: false,
+            reduce_motion: false,
             preedit: None,
             ime_anchor: std::cell::Cell::new(None),
             font_size: FONT_SIZE_DEFAULT,

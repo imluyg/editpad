@@ -1644,6 +1644,21 @@ impl EditorCore {
         self.tick_blink_at(std::time::Instant::now());
     }
 
+    /// 减少动画：开启后光标常显、滚动条常显且不淡出；退出时给光标与
+    /// 滚动条一个完整活动窗，避免刚恢复动效就立刻进入隐藏相位。
+    pub fn set_reduce_motion(&mut self, enabled: bool) {
+        if self.reduce_motion == enabled {
+            return;
+        }
+        self.reduce_motion = enabled;
+        self.blink_on = true;
+        self.last_blink_at = None;
+        if !enabled {
+            self.last_activity = Some(std::time::Instant::now());
+            self.sb_activity = Some(std::time::Instant::now());
+        }
+    }
+
     /// 组字（IME 预编辑）是否进行中——preedit 非空即算。
     ///
     /// P167（应用光标组字期恒不绘制）与 P279（闪烁拍可否省掉）共用本判据，
@@ -1667,11 +1682,19 @@ impl EditorCore {
 
     /// [`Self::blink_tick_needed`] 的可注入时钟版（单测用，同 `scrollbar_fading_at`）。
     pub(crate) fn blink_tick_needed_at(&self, now: std::time::Instant) -> bool {
+        if self.reduce_motion {
+            return false;
+        }
         self.scrollbar_fading_at(now) || !self.preedit_active()
     }
 
     /// [`Self::tick_blink`] 的可注入时钟版（单测用）。
     pub(crate) fn tick_blink_at(&mut self, now: std::time::Instant) {
+        if self.reduce_motion {
+            self.blink_on = true;
+            self.last_blink_at = Some(now);
+            return;
+        }
         let blink_due = self
             .last_blink_at
             .is_none_or(|t| now.duration_since(t).as_millis() >= CARET_BLINK_MS as u128);
@@ -1702,6 +1725,9 @@ impl EditorCore {
         if self.preedit_active() {
             return false;
         }
+        if self.reduce_motion {
+            return true;
+        }
         if let Some(t) = self.last_activity {
             if t.elapsed().as_millis() < CARET_ACTIVE_MS {
                 return true;
@@ -1722,6 +1748,9 @@ impl EditorCore {
 
     /// [`Self::scrollbar_visibility`] 的可注入时钟版（单测用）。
     pub(crate) fn scrollbar_visibility_at(&self, now: std::time::Instant) -> f32 {
+        if self.reduce_motion {
+            return 1.0;
+        }
         match self.sb_activity {
             None => 0.0,
             Some(t) => scrollbar_alpha(now.duration_since(t).as_millis() as u32),
@@ -1734,6 +1763,9 @@ impl EditorCore {
     }
 
     pub(crate) fn scrollbar_fading_at(&self, now: std::time::Instant) -> bool {
+        if self.reduce_motion {
+            return false;
+        }
         match self.sb_activity {
             None => false,
             Some(t) => {

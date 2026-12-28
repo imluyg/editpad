@@ -115,15 +115,17 @@ impl Editpad {
         }
     }
 
-    /// 重新解析主题并下发到所有页面；Markdown 预览代次同时推进，避免
-    /// 高对比度切换只换 palette 却命中旧的块/widget 缓存。
+    /// 重新解析主题并下发外观与无障碍状态到所有页面；Markdown 预览代次
+    /// 同时推进，避免高对比度切换只换 palette 却命中旧的块/widget 缓存。
     pub(crate) fn refresh_theme(&mut self) {
         self.dark_mode = self.resolved_dark_mode();
         let high_contrast = self.high_contrast.is_some();
+        let reduce_motion = self.reduce_motion;
         for tab in &mut self.tabs {
             let mut ed = tab.editor.borrow_mut();
             ed.apply_highlight_theme(self.dark_mode);
             ed.set_high_contrast(high_contrast);
+            ed.set_reduce_motion(reduce_motion);
         }
         self.md_preview_seq
             .set(self.md_preview_seq.get().wrapping_add(1));

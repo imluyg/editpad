@@ -235,6 +235,11 @@ impl Editpad {
         tab.editor
             .borrow_mut()
             .set_gutter_font(self.gutter_font_family.map(fonts::family_font));
+        {
+            let mut ed = tab.editor.borrow_mut();
+            ed.set_high_contrast(self.high_contrast.is_some());
+            ed.set_reduce_motion(self.reduce_motion);
+        }
         tab
     }
 
@@ -506,6 +511,7 @@ impl Editpad {
         }
         let system_dark = crate::system_appearance::initial_system_dark();
         let high_contrast = crate::system_appearance::current_high_contrast();
+        let reduce_motion = crate::system_appearance::current_reduce_motion();
         let dark_mode = match settings.theme.as_str() {
             editpad_core::settings::THEME_DARK => true,
             editpad_core::settings::THEME_SYSTEM => system_dark,
@@ -519,6 +525,7 @@ impl Editpad {
             dark_mode,
             system_dark,
             high_contrast,
+            reduce_motion,
             available_fonts,
             active_font_family: active_font_family.map(leak_font_family),
             ui_font_family,
@@ -859,6 +866,7 @@ impl Editpad {
             | Message::ThemePreferenceToggled
             | Message::SystemThemeChanged(..)
             | Message::HighContrastChanged(..)
+            | Message::ReduceMotionChanged(..)
             | Message::LanguageToggled
             | Message::LanguageOptionSelected(..)
             | Message::FontSizeDelta(..)

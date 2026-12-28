@@ -514,6 +514,8 @@ pub(crate) struct Editpad {
     pub(crate) system_dark: bool,
     /// Windows 高对比度当前配色；None = 未启用（或非 Windows）。
     pub(crate) high_contrast: Option<HighContrastColors>,
+    /// Windows 是否要求减少动画（关闭「在 Windows 中显示动画」）。
+    pub(crate) reduce_motion: bool,
     /// Markdown 预览面板可见（P22 第三批；仅 Markdown 语法页渲染）
     pub(crate) preview_visible: bool,
     /// O-6：Markdown 预览的解析结果缓存，键/值形状与失效判据见 [`MdPreviewCache`]。
@@ -692,6 +694,7 @@ impl Default for Editpad {
             dark_mode: false,
             system_dark: false,
             high_contrast: None,
+            reduce_motion: false,
             preview_visible: false,
             md_preview_cache: std::cell::RefCell::new(Vec::new()),
             md_preview_seq: std::cell::Cell::new(0),

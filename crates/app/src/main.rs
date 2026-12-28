@@ -723,6 +723,8 @@ enum Message {
     SystemThemeChanged(iced::theme::Mode),
     /// 高对比度配色变化（Windows 后台轮询只在变化时发）。
     HighContrastChanged(Option<HighContrastColors>),
+    /// 系统减少动画偏好变化（目前由 Windows 后台轮询通知）。
+    ReduceMotionChanged(bool),
     /// P155：下拉框选中项（`pick_list` 按选项类型发消息，故单列一档，
     /// 由 update 解包转 `Message::apply_language` 并带上完整语言信息）。
     LanguageOptionSelected(editpad_core::LangOption),

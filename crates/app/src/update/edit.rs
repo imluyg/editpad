@@ -491,6 +491,7 @@ impl Editpad {
                     ed.set_language_by_name(Some(&name));
                     ed.apply_highlight_theme(self.dark_mode);
                     ed.set_high_contrast(self.high_contrast.is_some());
+                    ed.set_reduce_motion(self.reduce_motion);
                 }
                 // 档3b：有路径就记进设置（键＝扩展名，或 `.env`/`dockerfile` 这类
                 // 取不到扩展名时的整文件名）；未命名页无处可记 ⇒ 如实说"重开回到自动判定"。
@@ -540,6 +541,7 @@ impl Editpad {
                     ed.set_language_by_name(language.as_deref());
                     ed.apply_highlight_theme(self.dark_mode);
                     ed.set_high_contrast(self.high_contrast.is_some());
+                    ed.set_reduce_motion(self.reduce_motion);
                 }
                 if saved {
                     self.set_status(self.t(editpad_core::Key::HintSyntaxAutoRestored).to_owned());

@@ -49,7 +49,7 @@ The large-file acceptance fixture is not stored in the repository; generate it w
 - **Command palette**: press `Ctrl+E` to search every command. Select a row and press `F4` to assign a shortcut immediately, without a detour through Settings.
 - **Everyday editing**: multi-tab, column blocks, multiple cursors, line operations, text conversions, JSON validation, Markdown preview, and document statistics are available from menus or the palette.
 - **Get work back**: tab context menus can pin or reopen recently closed pages; after an abnormal exit, startup offers to restore the unsaved workspace.
-- **Make it yours**: choose Light, Dark, or Follow System; Windows High Contrast uses the system palette. Font, indentation, autosave, backups, snapshots, and all shortcuts live in Settings, and the interface can switch between Chinese and English. Press `F1` for the bundled user manual.
+- **Make it yours**: choose Light, Dark, or Follow System; Windows High Contrast uses the system palette, and turning off Windows animations keeps the caret and scrollbars steady. Font, indentation, autosave, backups, snapshots, and all shortcuts live in Settings, and the interface can switch between Chinese and English. Press `F1` for the bundled user manual.
 
 ## Snapshots and safety boundaries
 

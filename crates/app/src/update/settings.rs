@@ -233,6 +233,11 @@ impl Editpad {
                 self.refresh_theme();
                 Task::none()
             }
+            Message::ReduceMotionChanged(reduce) => {
+                self.reduce_motion = reduce;
+                self.refresh_theme();
+                Task::none()
+            }
             // P155：界面语言选择（下拉框）——与 P154 的循环按钮同一条链路，
             // 只多一层「目标语言」入参。三件事一起发生：界面**文案**换语言
             // （view 层每帧按 `Settings.language` 取文，无需额外失效）、

@@ -1695,6 +1695,35 @@ fn caret_hidden_while_preedit_composing() {
     assert!(c.caret_visible(), "组字结束后光标恢复");
 }
 
+#[test]
+fn reduce_motion_keeps_caret_and_scrollbar_still_without_tick() {
+    let mut c = core_with("hello");
+    let t0 = std::time::Instant::now();
+    c.blink_on = false;
+    c.sb_activity = Some(t0 - std::time::Duration::from_secs(5));
+    c.set_reduce_motion(true);
+
+    assert!(c.caret_visible(), "减少动画时光标应常显，不按相位隐没");
+    assert_eq!(c.scrollbar_visibility_at(t0), 1.0, "滚动条不再淡出");
+    assert!(!c.scrollbar_fading_at(t0));
+    assert!(!c.blink_tick_needed_at(t0), "只服务于动效的闪烁拍应停掉");
+    c.tick_blink_at(t0 + std::time::Duration::from_millis(CARET_BLINK_MS * 2));
+    assert!(c.caret_visible(), "即使收到迟到节拍也不得翻成隐藏相位");
+
+    // 组字期间主光标仍隐藏，由组字串自己的插入点替代；系统偏好不能破坏这条语义。
+    c.ime_preedit("pin".to_owned());
+    assert!(!c.caret_visible());
+    c.ime_preedit(String::new());
+
+    c.set_reduce_motion(false);
+    assert!(c.blink_tick_needed_at(std::time::Instant::now()));
+    assert!(c.caret_visible(), "退出后先给一个完整活动窗，不立刻隐没");
+    assert!(
+        c.scrollbar_visibility() > 0.99,
+        "退出后先可见再按原节奏淡出"
+    );
+}
+
 // ---------- 拖选边缘自动滚动 ----------
 
 #[test]

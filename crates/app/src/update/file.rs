@@ -215,6 +215,7 @@ impl Editpad {
                             // 语法主题随应用明暗档（浅底/深底配色必须一致）
                             ed.apply_highlight_theme(self.dark_mode);
                             ed.set_high_contrast(self.high_contrast.is_some());
+                            ed.set_reduce_motion(self.reduce_motion);
                             // P30：恢复任务的视图回填——光标与滚动回到
                             // 上次退出时的位置（无副作用定位入口）
                             if let Some((line, col, scroll_top, scroll_left)) = pending_view {

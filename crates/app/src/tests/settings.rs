@@ -1819,3 +1819,27 @@ fn high_contrast_theme_uses_system_colors_and_plain_editor_text() {
     assert!(!app.cur_handle.borrow().high_contrast);
     assert_eq!(app.theme(), Theme::Light);
 }
+
+#[test]
+fn reduce_motion_updates_existing_and_new_tabs_and_tick_eligibility() {
+    let mut app = Editpad::default();
+    dispatch(&mut app, Message::ReduceMotionChanged(true));
+    assert!(app.reduce_motion);
+    assert!(app.cur_handle.borrow().reduce_motion);
+    assert!(!app.cur_handle.borrow().blink_tick_needed());
+
+    let created = app.fresh_tab();
+    assert!(
+        created.editor.borrow().reduce_motion,
+        "新建页也必须继承系统减少动画偏好"
+    );
+    app.tabs.push(created);
+
+    dispatch(&mut app, Message::ReduceMotionChanged(false));
+    assert!(!app.reduce_motion);
+    for tab in &app.tabs {
+        let ed = tab.editor.borrow();
+        assert!(!ed.reduce_motion);
+        assert!(ed.blink_tick_needed(), "恢复动效后闪烁拍应重新可订阅");
+    }
+}
