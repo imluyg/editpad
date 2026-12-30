@@ -862,7 +862,7 @@ fn find_scan_future_parks_instead_of_blocking_the_worker() {
         debounce_ms: 150,
     };
     let probe = started.clone();
-    let mut fut = Box::pin(drive_find_scan(payload, move |_doc, _q, _cs, _rx| {
+    let mut fut = std::pin::pin!(drive_find_scan(payload, move |_doc, _q, _cs, _rx| {
         probe.store(true, Ordering::Relaxed);
         vec![editpad_core::MatchPos {
             line: 0,

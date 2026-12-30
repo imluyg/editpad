@@ -4190,7 +4190,7 @@ fn tick_stream_emits_periodic_message() {
     // P210 起改用 Monitor 作探针：转发轮询那条流现在刻意**不产空拍**
     // （见下方 pending_open_stream_* 两条用例），已经不是「周期性出声」
     // 的代表样本了。
-    let mut stream = Box::pin(crate::update::tick_stream(
+    let mut stream = std::pin::pin!(crate::update::tick_stream(
         &crate::update::TickKind::Monitor,
     ));
     let first = block_on(stream.as_mut().next());
@@ -4219,7 +4219,7 @@ fn pending_open_stream_stays_silent_while_nothing_arrived() {
         interval_ms: 20,
         poll: || Vec::new(),
     };
-    let mut stream = Box::pin(crate::update::pending_open_stream(&key));
+    let mut stream = std::pin::pin!(crate::update::pending_open_stream(&key));
     let waker = noop_waker();
     let mut cx = Context::from_waker(&waker);
     // ⚠️ 必须先 poll 一次：`stream::channel` 的建流闭包（含拉起桥接线程）
@@ -4250,7 +4250,7 @@ fn pending_open_stream_delivers_arrived_paths() {
         interval_ms: 20,
         poll: || vec![PathBuf::from("C:/p212/a.txt")],
     };
-    let mut stream = Box::pin(crate::update::pending_open_stream(&key));
+    let mut stream = std::pin::pin!(crate::update::pending_open_stream(&key));
     let waker = noop_waker();
     let mut cx = Context::from_waker(&waker);
     let _ = iced::futures::Stream::poll_next(stream.as_mut(), &mut cx); // 起线程
