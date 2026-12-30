@@ -1033,9 +1033,10 @@ impl Editpad {
             }
         }
 
-        // 大文档保护边界：16–256 MB 走低频快照（空闲或持续编辑满时限），
-        // 超过 256 MB 不写周期快照。两种边界都持续说明并给出一键保存出口；
-        // 正常退出仍会写入快照。
+        // 大文档保护边界：16–256 MB 尚无 base 时走低频整页首写（空闲或
+        // 持续编辑满时限），已有 base 后改走每拍增量段（`Incremental`，
+        // 不再显示这条“可能丢最近修改”的提醒）；超过 256 MB 不写周期快照。
+        // 两种边界都持续说明并给出一键保存出口；正常退出仍会写入快照。
         let large_hint = match self.snapshot_protection() {
             SnapshotProtection::LowFrequency => Some(editpad_core::Key::StLargePageLowFrequency),
             SnapshotProtection::Oversized => Some(editpad_core::Key::StLargePageNoHeartbeat),

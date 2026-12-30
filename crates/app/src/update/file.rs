@@ -309,7 +309,9 @@ impl Editpad {
                         // 不清掉它，心跳会把「版本没变」读成「内容没变」而复用
                         // 旧文件（`.LOG` 重载会追加时间戳并重新置脏、版本却不推）
                         // ⇒ 崩后恢复拿回重载前的内容，自动保存再把它写回磁盘。
-                        tab.heartbeat_snap = None;
+                        // 卡 3：影子与增量账目一并作废，并推进文档世代——在途
+                        // 心跳属于旧文档的回报随之作废（不能把旧影子记到新文档上）。
+                        tab.reset_snapshot_for_replaced_document();
                         // P50：载入成功即记外部修改比对戳
                         tab.file_stamp = file_stamp(&job.path);
                         // P445：磁盘只读属性照实接进这一页的只读闸（与 Ctrl+R

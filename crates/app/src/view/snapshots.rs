@@ -17,6 +17,8 @@ pub(crate) enum SnapshotProtection {
     PendingRecovery,
     /// 超过常规心搏上限但仍在低频快照上限内：停止编辑后或连续编辑满时限写入。
     LowFrequency,
+    /// 已建立 base 并进入增量模式的大页：每个有改动的心跳拍写增量段。
+    Incremental,
     /// 超过低频快照的单页上限，只在正常退出时写入。
     Oversized,
     /// 进入下一拍心跳后会写入内容。
@@ -48,6 +50,11 @@ impl Editpad {
             return SnapshotProtection::Oversized;
         }
         if bytes > editpad_core::snapshot::HEARTBEAT_MAX_PAGE_BYTES {
+            // 已有 base 与已提交影子的页进入增量模式：每个拍到点写段，
+            // 不再等空闲 30 s / 强制 180 s（与 heartbeat_plan 同一判据）。
+            if tab.snapshot_shadow.is_some() && tab.heartbeat_snap.is_some() {
+                return SnapshotProtection::Incremental;
+            }
             return SnapshotProtection::LowFrequency;
         }
         SnapshotProtection::Protected
@@ -65,6 +72,9 @@ impl Editpad {
             SnapshotProtection::LowFrequency => {
                 Some(self.t(editpad_core::Key::StatusSnapshotLowFrequencyBadge))
             }
+            SnapshotProtection::Incremental => {
+                Some(self.t(editpad_core::Key::StatusSnapshotIncrementalBadge))
+            }
             SnapshotProtection::Disabled
             | SnapshotProtection::Secondary
             | SnapshotProtection::PendingRecovery
@@ -80,6 +90,7 @@ impl Editpad {
     pub(super) fn session_tab_metadata(
         t: &Tab,
         file: Option<String>,
+        journal: Vec<String>,
     ) -> editpad_core::snapshot::SessionTab {
         let ed = t.editor.borrow();
         editpad_core::snapshot::SessionTab {
@@ -87,7 +98,7 @@ impl Editpad {
             untitled_num: t.untitled_num,
             dirty: t.dirty,
             file,
-            journal: Vec::new(),
+            journal,
             cursor_line: ed.cursor.line,
             cursor_col: ed.cursor.col,
             scroll_top: ed.scroll_top,
@@ -109,32 +120,51 @@ impl Editpad {
         }
     }
 
-    /// 心跳选页：返回需要**重写内容**的 (派发时刻下标, 页 id, 派发时刻版本)
-    /// 列表。判定核心在 core 的 [`editpad_core::snapshot::heartbeat_page_selected`]：
-    /// 置脏 + 未超常规上限（按 rope 真实字节数）+ 版本自上次快照有推进；
-    /// 大页另走空闲/强制低频谓词，每拍至多带一页。
-    pub(super) fn heartbeat_plan(&self, now: std::time::Instant) -> Vec<(usize, u64, u64)> {
-        let mut plan = self
-            .tabs
-            .iter()
-            .enumerate()
-            .filter(|(_, t)| {
-                let last = t.heartbeat_snap.as_ref().map(|(v, _)| *v);
-                editpad_core::snapshot::heartbeat_page_selected(
-                    t.dirty,
-                    t.editor.borrow().doc.text_len_bytes() as u64,
-                    last,
-                    t.version,
-                )
-            })
-            .map(|(i, t)| (i, t.id, t.version))
-            .collect::<Vec<_>>();
-        let mut idle_large: Option<(usize, std::time::Duration, u64, u64)> = None;
+    /// 心跳选页：返回本轮需要写入内容的 (清单下标, 页 id, 版本, 文档世代)。
+    ///
+    /// * 小页（≤16 MB）：判定核心在 core 的 `heartbeat_page_selected`——
+    ///   置脏 + 版本自上次快照有推进，整页重写；
+    /// * 大页（16–256 MB）已有 base 与已提交影子：版本一变就入选，每个
+    ///   拍都写增量段（不受「每拍至多一个大页整页写」限制）；后台按阈值
+    ///   决定写段还是回退整页；
+    /// * 大页尚无 base：沿用空闲 ≥30 s 或首次未快照改动 ≥180 s 的低频
+    ///   选页，每拍至多带一页、写整页 base；成功后进入增量模式。
+    pub(super) fn heartbeat_plan(&self, now: std::time::Instant) -> Vec<HeartbeatPlanEntry> {
+        let mut plan = Vec::new();
+        let mut idle_large: Option<(usize, std::time::Duration, u64, u64, u64)> = None;
         for (i, t) in self.tabs.iter().enumerate() {
+            let bytes = t.editor.borrow().doc.text_len_bytes() as u64;
+            let last = t.heartbeat_snap.as_ref().map(|(v, _)| *v);
+            if bytes <= editpad_core::snapshot::HEARTBEAT_MAX_PAGE_BYTES {
+                if editpad_core::snapshot::heartbeat_page_selected(t.dirty, bytes, last, t.version)
+                {
+                    plan.push(HeartbeatPlanEntry {
+                        man_idx: i,
+                        tab_id: t.id,
+                        version: t.version,
+                        epoch: t.doc_epoch,
+                    });
+                }
+                continue;
+            }
             if !t.dirty {
                 continue;
             }
-            let bytes = t.editor.borrow().doc.text_len_bytes() as u64;
+            // 增量模式：base 与影子都在，版本一推进就每拍入选。超 256 MB
+            // 的页仍在范围外（沿用「只在退出写」的旧口径）。
+            if t.snapshot_shadow.is_some()
+                && last.is_some()
+                && last != Some(t.version)
+                && bytes <= editpad_core::snapshot::IDLE_HEARTBEAT_MAX_PAGE_BYTES
+            {
+                plan.push(HeartbeatPlanEntry {
+                    man_idx: i,
+                    tab_id: t.id,
+                    version: t.version,
+                    epoch: t.doc_epoch,
+                });
+                continue;
+            }
             let idle = t
                 .last_content_change
                 .map_or(std::time::Duration::MAX, |since| {
@@ -143,7 +173,6 @@ impl Editpad {
             let unsnapshotted = t
                 .large_unsnapshotted_since
                 .map(|since| now.saturating_duration_since(since).as_secs());
-            let last = t.heartbeat_snap.as_ref().map(|(v, _)| *v);
             if editpad_core::snapshot::idle_heartbeat_page_selected(
                 t.dirty,
                 bytes,
@@ -153,46 +182,91 @@ impl Editpad {
                 unsnapshotted,
             ) && idle_large
                 .as_ref()
-                .is_none_or(|(_, best_idle, _, _)| idle > *best_idle)
+                .is_none_or(|(_, best_idle, _, _, _)| idle > *best_idle)
             {
-                idle_large = Some((i, idle, t.id, t.version));
+                idle_large = Some((i, idle, t.id, t.version, t.doc_epoch));
             }
         }
-        if let Some((i, _, id, version)) = idle_large {
-            plan.push((i, id, version));
+        if let Some((i, _, id, version, epoch)) = idle_large {
+            plan.push(HeartbeatPlanEntry {
+                man_idx: i,
+                tab_id: id,
+                version,
+                epoch,
+            });
         }
         plan
     }
 
     /// 组装全部页的心跳提交输入（逐页意图见 core `HeartbeatPage`）：
-    /// * 计划内的页 `rewrite=true` → 内容落新文件；
-    /// * 计划外但账目显示版本未变的置脏页：预填旧文件名 → 复用不重写；
-    /// * 计划外的其余置脏页（超限节流）：不预填 → 只记账不落内容；
-    /// * 干净页只记元数据。文档一律 rope 结构共享克隆（O(1)）。
+    /// * 入选的小页 / 尚无 base 的大页 → `Full` 写整页新 base；
+    /// * 入选且已有 base 与影子的大页 → `Delta`，预填 base 与 journal，
+    ///   影子随意图交给后台；
+    /// * 未入选但账目显示版本未变的置脏页：预填 base 与 journal → 复用不重写；
+    /// * 未入选的其余置脏页（超限节流/等待首次 base）：不预填 → 只记账；
+    /// * 干净页只记元数据、不带文件引用。文档一律 rope 结构共享克隆（O(1)）。
     pub(super) fn build_heartbeat_pages(
         &self,
-        plan: &[(usize, u64, u64)],
+        plan: &[HeartbeatPlanEntry],
     ) -> Vec<editpad_core::snapshot::HeartbeatPage> {
         self.tabs
             .iter()
             .enumerate()
             .map(|(idx, t)| {
-                let rewrite = plan.iter().any(|(i, _, _)| *i == idx);
-                let reuse = t
+                let planned = plan.iter().any(|p| p.man_idx == idx);
+                let bytes = t.editor.borrow().doc.text_len_bytes() as u64;
+                let committed_refs = t
                     .heartbeat_snap
                     .as_ref()
-                    .filter(|(v, _)| !rewrite && *v == t.version)
-                    .map(|(_, f)| f.clone());
+                    .map(|(_, base)| (base.clone(), t.snapshot_journal.clone()));
+                let (file, journal, write) = if planned {
+                    let incremental = bytes > editpad_core::snapshot::HEARTBEAT_MAX_PAGE_BYTES
+                        && t.snapshot_shadow.is_some()
+                        && committed_refs.is_some();
+                    match (incremental, committed_refs) {
+                        (true, Some((base, journal))) => (
+                            Some(base),
+                            journal,
+                            editpad_core::snapshot::HeartbeatWrite::Delta {
+                                shadow: t.snapshot_shadow.clone().expect("incremental 判据已查"),
+                            },
+                        ),
+                        _ => (
+                            None,
+                            Vec::new(),
+                            editpad_core::snapshot::HeartbeatWrite::Full,
+                        ),
+                    }
+                } else if t.dirty
+                    && t.heartbeat_snap
+                        .as_ref()
+                        .is_some_and(|(version, _)| *version == t.version)
+                {
+                    match committed_refs {
+                        Some((base, journal)) => (
+                            Some(base),
+                            journal,
+                            editpad_core::snapshot::HeartbeatWrite::Reuse,
+                        ),
+                        None => (
+                            None,
+                            Vec::new(),
+                            editpad_core::snapshot::HeartbeatWrite::Reuse,
+                        ),
+                    }
+                } else {
+                    (
+                        None,
+                        Vec::new(),
+                        editpad_core::snapshot::HeartbeatWrite::Reuse,
+                    )
+                };
                 editpad_core::snapshot::HeartbeatPage {
                     page: editpad_core::snapshot::SessionPage {
-                        tab: Self::session_tab_metadata(t, reuse),
+                        tab: Self::session_tab_metadata(t, file, journal),
                         doc: t.editor.borrow().doc.clone(),
                     },
-                    write: if rewrite {
-                        editpad_core::snapshot::HeartbeatWrite::Full
-                    } else {
-                        editpad_core::snapshot::HeartbeatWrite::Reuse
-                    },
+                    write,
                 }
             })
             .collect()
@@ -238,10 +312,15 @@ impl Editpad {
     }
 
     /// 心跳回报落地（update 与测试同步入口共用的唯一出口）：
-    /// 成功 → 清过期标记，按派发时刻的计划逐页回填账目——
-    /// 版本仍一致且仍置脏才记（期间编辑过/转干净/已关闭的页自然跳过，
-    /// 其下一拍会重新入选或不再需要）；失败 → 全部账目作废（下一拍
-    /// 全量重试），状态栏留痕不无声吞掉（P18 同款取舍）。
+    ///
+    /// 成功 → 清过期标记；对每个入选页按 **页 id + 文档世代** 核对后落账：
+    /// `heartbeat_snap=(派发版本, 新 base)`、`snapshot_journal` 取新清单、
+    /// `snapshot_shadow=派发时刻文档`。派发后在途编辑也不丢——账目记的是
+    /// 派发时刻的已提交状态，下一拍 diff 旧影子到新 live 会把它补进新段。
+    /// 未入选页只有在「置脏且版本与账目一致」时才保留账目（该页确实被新
+    /// 清单复用）；转干净或版本对不上（清单已不再引用它的旧文件）则作废。
+    /// 失败 → `heartbeat_snap` 与 journal 作废、影子保留到下一次成功（下一拍
+    /// 走整页重试并刷新影子），状态栏留痕不无声吞掉。
     pub(crate) fn heartbeat_apply(&mut self, outcome: HeartbeatOutcome) {
         self.heartbeat_inflight = false;
         match outcome.result {
@@ -252,32 +331,50 @@ impl Editpad {
                 if outcome.rev == self.manifest_rev {
                     self.manifest_committed_rev = outcome.rev;
                 }
-                for (man_idx, tab_id, version) in outcome.plan {
+                for entry in &outcome.plan {
                     // 页按 id 定位（在途关页只让下标左移，id 不会错位）；
                     // 清单项仍按派发时刻下标取——那份清单就是那一刻写的
-                    let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) else {
+                    let Some(tab) = self.tabs.iter_mut().find(|t| t.id == entry.tab_id) else {
                         continue; // 期间被关闭：放弃这条账目
                     };
-                    let still_current = tab.dirty && tab.version == version;
-                    if still_current {
-                        if let Some(name) = manifest.tabs.get(man_idx).and_then(|t| t.file.clone())
-                        {
-                            tab.heartbeat_snap = Some((version, name));
+                    // 期间整篇换过文档（重载/编码重开）：旧文档的成果不入账，
+                    // 新文档的账目已由换文档路径清空，下一拍重新整页写。
+                    if tab.doc_epoch != entry.epoch {
+                        tab.clear_snapshot_account();
+                        continue;
+                    }
+                    let committed_doc = outcome
+                        .committed
+                        .iter()
+                        .find(|(man_idx, _)| *man_idx == entry.man_idx)
+                        .map(|(_, doc)| doc.clone());
+                    let base = manifest
+                        .tabs
+                        .get(entry.man_idx)
+                        .and_then(|t| t.file.clone());
+                    match (base, committed_doc) {
+                        (Some(base), Some(doc)) => {
+                            tab.heartbeat_snap = Some((entry.version, base));
+                            tab.snapshot_journal = manifest.tabs[entry.man_idx].journal.clone();
+                            tab.snapshot_shadow = Some(doc);
                             tab.large_unsnapshotted_since = None;
                         }
-                    } else if tab.dirty && tab.large_unsnapshotted_since.is_some() {
-                        // 在途期间又产生了新版本：快照覆盖的是派发时版本，
-                        // 强制窗口从本拍结束重新计，避免连续编辑时每拍都重写。
-                        tab.large_unsnapshotted_since = Some(std::time::Instant::now());
+                        _ => tab.clear_snapshot_account(),
                     }
                 }
                 for tab in &mut self.tabs {
-                    if !tab.dirty
-                        || tab
+                    if outcome.plan.iter().any(|entry| entry.tab_id == tab.id) {
+                        continue;
+                    }
+                    let reusable = tab.dirty
+                        && tab
                             .heartbeat_snap
                             .as_ref()
-                            .is_some_and(|(version, _)| *version == tab.version)
-                    {
+                            .is_some_and(|(version, _)| *version == tab.version);
+                    if !reusable {
+                        tab.clear_snapshot_account();
+                    }
+                    if !tab.dirty || reusable {
                         tab.large_unsnapshotted_since = None;
                     }
                 }
@@ -287,7 +384,11 @@ impl Editpad {
                     phase: "heartbeat",
                 });
                 for tab in &mut self.tabs {
+                    // 失败：`heartbeat_snap`/journal 照旧作废（下一拍不再把旧文件
+                    // 当已提交账目复用）；影子保留到下一次成功或清脏/换文档——
+                    // 没有 base 名不能追加段，下一次入选会走整页重写并刷新影子。
                     tab.heartbeat_snap = None;
+                    tab.snapshot_journal.clear();
                 }
                 self.set_status_error(editpad_core::fmt_suffix(
                     self.lang(),
@@ -314,6 +415,17 @@ impl Editpad {
     ) -> Option<HeartbeatOutcome> {
         let payload = self.prepare_heartbeat_commit_at(dir, now)?;
         self.heartbeat_inflight = true;
+        // 派发时刻的文档沿用为成功后的影子（与异步 drive_heartbeat 同口径）。
+        let committed: Vec<(usize, editpad_core::Document)> = payload
+            .plan
+            .iter()
+            .filter_map(|entry| {
+                payload
+                    .pages
+                    .get(entry.man_idx)
+                    .map(|page| (entry.man_idx, page.page.doc.clone()))
+            })
+            .collect();
         let result = editpad_core::snapshot::write_heartbeat_session(
             &payload.dir,
             &payload.pages,
@@ -325,6 +437,7 @@ impl Editpad {
         let outcome = HeartbeatOutcome {
             plan: payload.plan,
             rev: payload.rev,
+            committed,
             result,
         };
         self.heartbeat_apply(outcome.clone());

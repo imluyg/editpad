@@ -27,13 +27,30 @@ static WRITE_LOCK: Mutex<()> = Mutex::new(());
 #[derive(Debug, Clone)]
 pub(crate) enum Event {
     AppStarted,
-    AppExited { ok: bool },
-    ConfigUnreadable { had_bytes: bool, archived: bool },
-    ConfigSaveFailed { kind: String, os_code: Option<i32> },
+    AppExited {
+        ok: bool,
+    },
+    ConfigUnreadable {
+        had_bytes: bool,
+        archived: bool,
+    },
+    ConfigSaveFailed {
+        kind: String,
+        os_code: Option<i32>,
+    },
     ConfigSaveRecovered,
-    SessionManifestBroken { had_raw: bool, archived: bool },
-    SessionRestorePartial { failed: usize, dropped: usize },
-    SnapshotWriteFailed { phase: &'static str },
+    SessionManifestBroken {
+        had_raw: bool,
+        archived: bool,
+    },
+    SessionRestorePartial {
+        failed: usize,
+        degraded: usize,
+        dropped: usize,
+    },
+    SnapshotWriteFailed {
+        phase: &'static str,
+    },
 }
 
 /// 初始化日志目录并安装全局写入路径。目录不可用时不创建替代位置。
@@ -107,8 +124,14 @@ fn format_event(event: &Event, now: SystemTime) -> String {
         Event::SessionManifestBroken { had_raw, archived } => {
             format!("{head}session_manifest_broken had_raw={had_raw} archived={archived}\n")
         }
-        Event::SessionRestorePartial { failed, dropped } => {
-            format!("{head}session_restore_partial failed={failed} dropped={dropped}\n")
+        Event::SessionRestorePartial {
+            failed,
+            degraded,
+            dropped,
+        } => {
+            format!(
+                "{head}session_restore_partial failed={failed} degraded={degraded} dropped={dropped}\n"
+            )
         }
         Event::SnapshotWriteFailed { phase } => {
             format!("{head}snapshot_write_failed phase={phase}\n")

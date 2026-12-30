@@ -2556,6 +2556,11 @@ fn reloading_a_log_page_invalidates_its_heartbeat_snapshot() {
         .heartbeat_snap
         .clone()
         .expect("夹具自证：心跳已记下内容快照");
+    assert!(
+        app.tabs[0].snapshot_shadow.is_some(),
+        "夹具自证：心跳成功后有已提交影子"
+    );
+    let epoch_before = app.tabs[0].doc_epoch;
 
     let tid = app.tabs[0].id;
     dispatch(&mut app, Message::ConfirmExternalReload(tid));
@@ -2576,6 +2581,15 @@ fn reloading_a_log_page_invalidates_its_heartbeat_snapshot() {
     assert!(
         app.tabs[0].heartbeat_snap.is_none(),
         "换文档必须作废旧内容快照，否则心跳会把它当成最新内容复用"
+    );
+    assert!(
+        app.tabs[0].snapshot_shadow.is_none(),
+        "卡 3：旧影子同样必须作废，否则增量 diff 会从旧文档算起"
+    );
+    assert!(app.tabs[0].snapshot_journal.is_empty());
+    assert!(
+        app.tabs[0].doc_epoch > epoch_before,
+        "整篇换文档必须推进文档世代号（在途回报凭它作废）"
     );
 
     // 后果：下一拍必须重写这一页，而不是把清单指回重载前那份快照文件
@@ -2609,7 +2623,12 @@ fn heartbeat_skips_commit_entirely_when_nothing_changed() {
     );
     assert_eq!(
         first.plan,
-        vec![(0usize, app.tabs[0].id, app.tabs[0].version)],
+        vec![crate::heartbeat::HeartbeatPlanEntry {
+            man_idx: 0,
+            tab_id: app.tabs[0].id,
+            version: app.tabs[0].version,
+            epoch: app.tabs[0].doc_epoch,
+        }],
         "计划只含变化页"
     );
 
@@ -2727,7 +2746,7 @@ fn heartbeat_defers_large_pages_until_content_idle_and_snapshots_one_per_tick() 
     assert!(third_cycle.result.is_ok());
     assert_eq!(third_cycle.plan.len(), 1);
     assert_ne!(
-        second_cycle.plan[0].1, third_cycle.plan[0].1,
+        second_cycle.plan[0].tab_id, third_cycle.plan[0].tab_id,
         "两拍应覆盖不同页"
     );
     let manifest = editpad_core::snapshot::read_manifest(&dir).unwrap();
@@ -2741,32 +2760,471 @@ fn heartbeat_defers_large_pages_until_content_idle_and_snapshots_one_per_tick() 
     // 账目已回到当前版本：同一时刻再巡检是零 IO。
     assert!(app.run_heartbeat_cycle_at(&dir, later).is_none());
 
-    // 持续编辑：空闲时间一直是 0，但首次未快照改动满 3 分钟后必须强制写一拍。
+    // 卡 3：已有 base 的大页进入增量模式。持续编辑时不再等「空闲 30 秒 /
+    // 强制 180 秒」，也不受「每拍至多一个大页整页写」限制：每个有改动的
+    // 心跳拍只落一段增量，base 文件名不变。
+    let base_before = manifest.tabs[0]
+        .file
+        .clone()
+        .expect("夹具：第一页已有 base");
     let edit_at = later + std::time::Duration::from_secs(10);
     {
         let tab = &mut app.tabs[0];
+        tab.editor.borrow_mut().doc.insert(0, "X");
         tab.version += 1;
         tab.last_content_change = Some(edit_at);
         tab.large_unsnapshotted_since = Some(edit_at);
     }
-    app.tabs[0].last_content_change = Some(edit_at + std::time::Duration::from_secs(179));
-    assert!(
-        app.run_heartbeat_cycle_at(&dir, edit_at + std::time::Duration::from_secs(179))
-            .is_none(),
-        "连续编辑未满 3 分钟且无空闲时不得写整页快照"
+    let after_edit = app
+        .run_heartbeat_cycle_at(&dir, edit_at + std::time::Duration::from_secs(1))
+        .expect("有 base 的大页在下一拍就应写增量段，不再等空闲/180 秒");
+    assert!(after_edit.result.is_ok(), "{:?}", after_edit.result);
+    assert_eq!(after_edit.plan.len(), 1);
+    assert_eq!(after_edit.plan[0].tab_id, app.tabs[0].id);
+    let manifest = editpad_core::snapshot::read_manifest(&dir).unwrap();
+    assert_eq!(
+        manifest.tabs[0].file.as_deref(),
+        Some(base_before.as_str()),
+        "增量模式复用 base，不重写整页"
     );
-    let force_at = edit_at + std::time::Duration::from_secs(180);
-    app.tabs[0].last_content_change = Some(force_at);
-    let forced = app
-        .run_heartbeat_cycle_at(&dir, force_at)
-        .expect("连续编辑满 3 分钟应强制写一拍");
-    assert!(forced.result.is_ok());
-    assert_eq!(forced.plan.len(), 1);
-    assert_eq!(forced.plan[0].1, app.tabs[0].id);
-    assert!(app.tabs[0].heartbeat_snap.is_some());
+    assert_eq!(manifest.tabs[0].journal.len(), 1, "一拍落一段");
+    let segment = dir.join(&manifest.tabs[0].journal[0]);
+    assert!(segment.is_file(), "段文件应存在：{}", segment.display());
+    let segment_len = std::fs::metadata(&segment).unwrap().len();
+    assert!(
+        segment_len < 1024 * 1024,
+        "一字符编辑只写 KB 级段，实际 {segment_len} 字节"
+    );
+    assert_eq!(snap_count(&dir), 2, "base 数不变（没有新的整页文件）");
+    assert!(
+        app.tabs[0].snapshot_shadow.is_some(),
+        "成功后影子应推进到派发时刻的文档"
+    );
+    assert_eq!(app.tabs[0].snapshot_journal, manifest.tabs[0].journal);
     assert!(
         app.tabs[0].large_unsnapshotted_since.is_none(),
-        "强制快照成功后应清空未快照计时"
+        "增量拍成功后清未快照计时"
+    );
+    let restored = editpad_core::snapshot::read_page_report(&dir, &manifest.tabs[0]);
+    assert!(!restored.degraded, "完整的 base + 段应无损恢复");
+    let restored_text = restored.document.expect("可恢复").to_text();
+    assert_eq!(restored_text.len(), 17_000_001);
+    assert!(restored_text.starts_with('X'));
+    assert_eq!(restored_text, app.tabs[0].editor.borrow().doc.to_text());
+
+    editpad_core::snapshot::clear_session(&dir);
+}
+
+/// 让一页 >16 MB 的置脏页走无 base 的低频路径写出首份整页 base；返回该拍时刻。
+/// 夹具直接改编辑器文档并手动推进版本/计时（与上面的低频用例同法，
+/// 避免真的往编辑器输入 17 MB）。
+fn seed_large_page_base(
+    app: &mut Editpad,
+    dir: &Path,
+    now: std::time::Instant,
+) -> std::time::Instant {
+    let big_text = "a".repeat(17_000_000);
+    {
+        let tab = &mut app.tabs[0];
+        tab.editor
+            .borrow_mut()
+            .reset_document(editpad_core::Document::from_str(&big_text));
+        tab.dirty = true;
+        tab.version += 1;
+        tab.last_content_change = Some(now);
+        tab.large_unsnapshotted_since = Some(now);
+    }
+    let at = now + std::time::Duration::from_secs(30);
+    let outcome = app
+        .run_heartbeat_cycle_at(dir, at)
+        .expect("空闲满 30 秒应写首份 base");
+    assert!(
+        outcome.result.is_ok(),
+        "首写 base 应成功：{:?}",
+        outcome.result
+    );
+    assert_eq!(outcome.plan.len(), 1);
+    at
+}
+
+#[test]
+fn heartbeat_large_page_inflight_edit_is_appended_by_the_next_delta() {
+    let dir = scratch_dir("hb-inflight-delta");
+    let mut app = heartbeat_app(&dir);
+    let now = std::time::Instant::now();
+    let base_at = seed_large_page_base(&mut app, &dir, now);
+    dispatch(&mut app, Message::Edit(EditOp::InsertText("A".into())));
+    let payload = app
+        .prepare_heartbeat_commit_at(&dir, base_at + std::time::Duration::from_secs(1))
+        .expect("编辑后应有一拍");
+    assert_eq!(payload.plan.len(), 1);
+    let dispatched_version = payload.plan[0].version;
+    let dispatched_doc = payload.pages[0].page.doc.clone();
+    let committed = vec![(0usize, dispatched_doc.clone())];
+    app.heartbeat_inflight = true;
+    // 在途期间再敲一个字：本次提交写出的仍是派发时刻的文档（含 A、不含 B）
+    dispatch(&mut app, Message::Edit(EditOp::InsertText("B".into())));
+    assert_ne!(
+        app.tabs[0].version, dispatched_version,
+        "夹具前提：在途又编辑过"
+    );
+    let result = editpad_core::snapshot::write_heartbeat_session(
+        &payload.dir,
+        &payload.pages,
+        payload.active,
+        payload.next_untitled,
+        &payload.keeping,
+    )
+    .map_err(|e| e.to_string());
+    app.heartbeat_apply(HeartbeatOutcome {
+        plan: payload.plan,
+        rev: payload.rev,
+        committed,
+        result,
+    });
+    assert_eq!(
+        app.tabs[0].snapshot_shadow.as_ref().map(|d| d.to_text()),
+        Some(dispatched_doc.to_text()),
+        "影子必须停在派发时刻（含 A、不含 B），下一拍才会把 B 补进新段"
+    );
+    assert_eq!(
+        app.tabs[0].heartbeat_snap.as_ref().map(|(v, _)| *v),
+        Some(dispatched_version),
+        "账目记派发版本，不是在途编辑后的当前版本"
+    );
+    assert_eq!(app.tabs[0].snapshot_journal.len(), 1, "本次已落第一段");
+    let first_manifest = editpad_core::snapshot::read_manifest(&dir).unwrap();
+    assert_eq!(first_manifest.tabs[0].journal.len(), 1);
+    let first_report = editpad_core::snapshot::read_page_report(&dir, &first_manifest.tabs[0]);
+    assert!(!first_report.degraded);
+    let first_text = first_report.document.expect("base + 首段应可读").to_text();
+    assert_eq!(first_text.len(), 17_000_001);
+    assert!(first_text.starts_with('A') && !first_text.starts_with("AB"));
+
+    // 下一拍：旧影子（含 A）→ 新 live（含 AB）自动把在途编辑补成第二段
+    let second = app
+        .run_heartbeat_cycle_at(&dir, base_at + std::time::Duration::from_secs(2))
+        .expect("在途编辑应让下一拍再次入选");
+    assert!(second.result.is_ok(), "{:?}", second.result);
+    let manifest = editpad_core::snapshot::read_manifest(&dir).unwrap();
+    assert_eq!(manifest.tabs[0].journal.len(), 2, "两拍各一段");
+    let report = editpad_core::snapshot::read_page_report(&dir, &manifest.tabs[0]);
+    assert!(!report.degraded);
+    let text = report.document.expect("base + 两段应可读").to_text();
+    assert_eq!(text.len(), 17_000_002);
+    assert!(text.starts_with("AB"));
+    assert_eq!(text, app.tabs[0].editor.borrow().doc.to_text());
+    assert_eq!(
+        app.tabs[0].snapshot_shadow.as_ref().map(|d| d.to_text()),
+        Some(text),
+        "成功后的影子推进到这一拍派发时刻的文档"
+    );
+
+    editpad_core::snapshot::clear_session(&dir);
+}
+
+#[test]
+fn heartbeat_failure_after_delta_drops_shadow_and_retries_full_base() {
+    let dir = scratch_dir("hb-delta-fail");
+    let mut app = heartbeat_app(&dir);
+    let now = std::time::Instant::now();
+    let base_at = seed_large_page_base(&mut app, &dir, now);
+    dispatch(&mut app, Message::Edit(EditOp::InsertText("A".into())));
+    let good = app
+        .run_heartbeat_cycle_at(&dir, base_at + std::time::Duration::from_secs(1))
+        .expect("增量拍");
+    assert!(good.result.is_ok(), "{:?}", good.result);
+    let before = editpad_core::snapshot::read_manifest(&dir).unwrap();
+    assert_eq!(before.tabs[0].journal.len(), 1);
+    assert_eq!(app.tabs[0].snapshot_journal.len(), 1);
+
+    // 再编辑一次，把快照目录换成普通文件 → 本拍写盘必败
+    dispatch(&mut app, Message::Edit(EditOp::InsertText("B".into())));
+    let blocker = dir.join("not-a-dir");
+    std::fs::write(&blocker, b"x").unwrap();
+    let failed = app
+        .run_heartbeat_cycle_at(&blocker, base_at + std::time::Duration::from_secs(2))
+        .expect("应尝试提交");
+    assert!(failed.result.is_err(), "目录不可用时应失败");
+    assert!(app.tabs[0].heartbeat_snap.is_none(), "失败后旧账目作废");
+    assert!(
+        app.tabs[0].snapshot_shadow.is_some(),
+        "影子保留到下一次成功（设计 §3.2.6：失败不动影子）"
+    );
+    assert!(app.tabs[0].snapshot_journal.is_empty());
+    assert!(app.tabs[0].dirty, "失败必须保持置脏");
+    assert!(app.status.contains("快照心跳失败"));
+
+    // 下一拍重来：账目已清（只剩影子，不能追段）→ 走大页低频整页路径（离上次内容改动已过 ≥30 秒）
+    let retry_at = base_at + std::time::Duration::from_secs(40);
+    let retried = app
+        .run_heartbeat_cycle_at(&dir, retry_at)
+        .expect("空闲后应重试");
+    assert!(retried.result.is_ok(), "{:?}", retried.result);
+    assert_eq!(retried.plan.len(), 1, "重试应重新选中该页");
+    let manifest = editpad_core::snapshot::read_manifest(&dir).unwrap();
+    assert_eq!(manifest.tabs[0].journal.len(), 0, "重试写的是新的整页 base");
+    assert!(manifest.tabs[0].file.is_some());
+    let dlt_count = std::fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".dlt"))
+        .count();
+    assert_eq!(dlt_count, 0, "旧段应随旧 base 被 GC 回收");
+    let report = editpad_core::snapshot::read_page_report(&dir, &manifest.tabs[0]);
+    assert!(!report.degraded);
+    assert_eq!(
+        report.document.expect("新 base 应可读").to_text(),
+        app.tabs[0].editor.borrow().doc.to_text()
+    );
+    assert!(app.tabs[0].snapshot_shadow.is_some());
+    assert!(app.tabs[0].snapshot_journal.is_empty());
+
+    editpad_core::snapshot::clear_session(&dir);
+}
+
+#[test]
+fn snapshot_exit_compacts_delta_journal_into_fresh_base() {
+    let dir = scratch_dir("hb-exit-journal");
+    let mut app = heartbeat_app(&dir);
+    let now = std::time::Instant::now();
+    let base_at = seed_large_page_base(&mut app, &dir, now);
+    dispatch(&mut app, Message::Edit(EditOp::InsertText("A".into())));
+    let delta = app
+        .run_heartbeat_cycle_at(&dir, base_at + std::time::Duration::from_secs(1))
+        .expect("增量拍");
+    assert!(delta.result.is_ok(), "{:?}", delta.result);
+    let mid = editpad_core::snapshot::read_manifest(&dir).unwrap();
+    assert_eq!(mid.tabs[0].journal.len(), 1);
+    let mid_base = mid.tabs[0].file.clone();
+    assert!(dir.join(&mid.tabs[0].journal[0]).is_file());
+
+    let _ = app.handle_close_request(iced::window::Id::unique(), Some(dir.clone()));
+    let manifest = editpad_core::snapshot::read_manifest(&dir).unwrap();
+    assert!(manifest.clean_exit, "退出清单必须带正常收尾标记");
+    assert!(manifest.tabs[0].dirty);
+    assert!(
+        manifest.tabs[0].journal.is_empty(),
+        "正常退出必须把段压实进新 base"
+    );
+    assert_ne!(manifest.tabs[0].file, mid_base, "退出写新代次 base");
+    let dlt_count = std::fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".dlt"))
+        .count();
+    assert_eq!(dlt_count, 0, "旧段应被 GC 回收");
+    let report = editpad_core::snapshot::read_page_report(&dir, &manifest.tabs[0]);
+    assert!(!report.degraded);
+    assert_eq!(
+        report.document.expect("退出 base 应可读").to_text(),
+        app.tabs[0].editor.borrow().doc.to_text()
+    );
+
+    editpad_core::snapshot::clear_session(&dir);
+}
+
+#[test]
+fn degraded_restore_uses_valid_prefix_reports_it_and_rewrites_full_base() {
+    let dir = scratch_dir("hb-degraded-restore");
+    let mut app = heartbeat_app(&dir);
+    let now = std::time::Instant::now();
+    let base_at = seed_large_page_base(&mut app, &dir, now);
+    let base_text = app.tabs[0].editor.borrow().doc.to_text();
+    dispatch(&mut app, Message::Edit(EditOp::InsertText("A".into())));
+    let delta = app
+        .run_heartbeat_cycle_at(&dir, base_at + std::time::Duration::from_secs(1))
+        .expect("增量拍");
+    assert!(delta.result.is_ok(), "{:?}", delta.result);
+    let manifest = editpad_core::snapshot::read_manifest(&dir).unwrap();
+    assert_eq!(manifest.tabs[0].journal.len(), 1);
+    // 破坏增量段（模拟段文件写坏/被截断）
+    std::fs::write(dir.join(&manifest.tabs[0].journal[0]), b"truncated").unwrap();
+
+    let mut recovered = Editpad::default();
+    let _ = recovered.restore_from_dir(&dir);
+    assert!(
+        recovered.recover_prompt.is_some(),
+        "clean_exit=false 的中间清单应弹恢复提示"
+    );
+    let _ = recovered.accept_session_recover(Some(dir.clone()));
+    assert_eq!(recovered.tabs.len(), 1);
+    let report = editpad_core::snapshot::read_page_report(&dir, &manifest.tabs[0]);
+    assert!(report.degraded, "夹具前提：段损坏 → 降级");
+    let expected_prefix = report.document.expect("base 仍可读").to_text();
+    assert_eq!(expected_prefix, base_text, "首段损坏 → 只剩 base 内容");
+    assert_eq!(
+        recovered.tabs[0].editor.borrow().doc.to_text(),
+        expected_prefix,
+        "降级恢复必须给回 base + 有效前缀，而不是整页丢弃"
+    );
+    assert!(recovered.tabs[0].dirty);
+    assert!(
+        recovered.tabs[0].heartbeat_snap.is_none(),
+        "降级页不得复用坏 journal 的账目"
+    );
+    assert!(recovered.tabs[0].snapshot_shadow.is_none());
+    assert!(recovered.tabs[0].snapshot_journal.is_empty());
+    let degraded_note =
+        editpad_core::Key::StSessionRestoreDegradedSuffix.text(editpad_core::Lang::ZhCn);
+    assert!(
+        recovered.status.contains(degraded_note.trim()),
+        "状态栏必须明示降级：{:?}",
+        recovered.status
+    );
+
+    // 下一拍（恢复页没有内容改动时刻 → 大页空闲路径立即可拍）重写整页 base
+    let retried = recovered
+        .run_heartbeat_cycle_at(&dir, std::time::Instant::now())
+        .expect("降级页应被下一拍整页重写");
+    assert!(retried.result.is_ok(), "{:?}", retried.result);
+    let manifest = editpad_core::snapshot::read_manifest(&dir).unwrap();
+    assert_eq!(manifest.tabs[0].journal.len(), 0, "新 base 不带坏段");
+    let dlt_count = std::fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".dlt"))
+        .count();
+    assert_eq!(dlt_count, 0, "坏段被新 base 取代后应被 GC");
+    let report = editpad_core::snapshot::read_page_report(&dir, &manifest.tabs[0]);
+    assert!(!report.degraded);
+    assert_eq!(
+        report.document.expect("新 base 应可读").to_text(),
+        expected_prefix
+    );
+
+    editpad_core::snapshot::clear_session(&dir);
+}
+
+#[test]
+fn restored_large_page_resumes_delta_without_waiting_for_idle() {
+    let dir = scratch_dir("hb-restored-delta");
+    let mut app = heartbeat_app(&dir);
+    let now = std::time::Instant::now();
+    let _base_at = seed_large_page_base(&mut app, &dir, now);
+    let before = editpad_core::snapshot::read_manifest(&dir).unwrap();
+    assert_eq!(before.tabs[0].journal.len(), 0);
+    let base_before = before.tabs[0].file.clone().expect("已有 base");
+
+    // 模拟崩溃后重启恢复：清单是 clean_exit=false 的中间态
+    let mut recovered = Editpad::default();
+    let _ = recovered.restore_from_dir(&dir);
+    let _ = recovered.accept_session_recover(Some(dir.clone()));
+    assert_eq!(recovered.tabs.len(), 1);
+    assert_eq!(
+        recovered.tabs[0]
+            .heartbeat_snap
+            .as_ref()
+            .map(|(_, f)| f.as_str()),
+        Some(base_before.as_str()),
+        "完整恢复后账目应指回清单里的 base"
+    );
+    assert!(
+        recovered.tabs[0].snapshot_shadow.is_some(),
+        "完整恢复后应有已提交影子，下一次编辑可直接走增量"
+    );
+
+    // 编辑后不等空闲 30 秒 / 强制 180 秒：下一拍就应落增量段
+    dispatch(
+        &mut recovered,
+        Message::Edit(EditOp::InsertText("Z".into())),
+    );
+    let outcome = recovered
+        .run_heartbeat_cycle(&dir)
+        .expect("恢复页有编辑后应有一拍");
+    assert!(outcome.result.is_ok(), "{:?}", outcome.result);
+    assert_eq!(outcome.plan.len(), 1);
+    let manifest = editpad_core::snapshot::read_manifest(&dir).unwrap();
+    assert_eq!(
+        manifest.tabs[0].file.as_deref(),
+        Some(base_before.as_str()),
+        "恢复后首次心跳应复用清单里的 base"
+    );
+    assert_eq!(manifest.tabs[0].journal.len(), 1, "一拍一段");
+    let report = editpad_core::snapshot::read_page_report(&dir, &manifest.tabs[0]);
+    assert!(!report.degraded);
+    let text = report.document.expect("base + 段应可读").to_text();
+    assert!(text.starts_with('Z'));
+    assert_eq!(text, recovered.tabs[0].editor.borrow().doc.to_text());
+
+    editpad_core::snapshot::clear_session(&dir);
+}
+#[test]
+fn heartbeat_inflight_reload_discards_old_documents_shadow() {
+    let dir = scratch_dir("hb-epoch-reload");
+    let mut app = heartbeat_app(&dir);
+    dispatch(&mut app, Message::Edit(EditOp::InsertText("x".into())));
+    let first = app.run_heartbeat_cycle(&dir).expect("首轮应有提交");
+    assert!(first.result.is_ok(), "{:?}", first.result);
+    assert!(app.tabs[0].snapshot_shadow.is_some());
+    dispatch(&mut app, Message::Edit(EditOp::InsertText("y".into())));
+    let payload = app.prepare_heartbeat_commit(&dir).expect("第二轮应入选");
+    let committed: Vec<(usize, editpad_core::Document)> = payload
+        .plan
+        .iter()
+        .filter_map(|entry| {
+            payload
+                .pages
+                .get(entry.man_idx)
+                .map(|page| (entry.man_idx, page.page.doc.clone()))
+        })
+        .collect();
+    app.heartbeat_inflight = true;
+    let old_epoch = app.tabs[0].doc_epoch;
+    // 在途整篇重载（.LOG 会重新置脏且不推版本）
+    let tid = app.tabs[0].id;
+    dispatch(&mut app, Message::ConfirmExternalReload(tid));
+    let job = app.active_load.clone().expect("应有一次在途重载");
+    dispatch(
+        &mut app,
+        Message::Loaded(
+            job.id,
+            Ok((
+                editpad_core::Document::from_str(".LOG\n"),
+                String::new(),
+                "UTF-8".to_owned(),
+            )),
+        ),
+    );
+    assert!(
+        app.tabs[0].doc_epoch > old_epoch,
+        "整篇换文档必须推进世代号"
+    );
+    assert!(
+        app.tabs[0].heartbeat_snap.is_none() && app.tabs[0].snapshot_shadow.is_none(),
+        "换文档即清旧影子与账目"
+    );
+    let result = editpad_core::snapshot::write_heartbeat_session(
+        &payload.dir,
+        &payload.pages,
+        payload.active,
+        payload.next_untitled,
+        &payload.keeping,
+    )
+    .map_err(|e| e.to_string());
+    app.heartbeat_apply(HeartbeatOutcome {
+        plan: payload.plan,
+        rev: payload.rev,
+        committed,
+        result,
+    });
+    assert!(
+        app.tabs[0].heartbeat_snap.is_none() && app.tabs[0].snapshot_shadow.is_none(),
+        "旧文档的成果不得记到新文档上"
+    );
+    assert!(!app.heartbeat_inflight);
+
+    // 新文档下一拍必须重新整页写，不能把旧影子的 base/段记到它头上
+    let next = app.run_heartbeat_cycle(&dir).expect("新文档应重写");
+    assert!(next.result.is_ok(), "{:?}", next.result);
+    let manifest = editpad_core::snapshot::read_manifest(&dir).unwrap();
+    assert_eq!(manifest.tabs[0].journal.len(), 0);
+    assert_eq!(
+        editpad_core::snapshot::read_page_report(&dir, &manifest.tabs[0])
+            .document
+            .expect("新 base 应可读")
+            .to_text(),
+        app.tabs[0].editor.borrow().doc.to_text()
     );
 
     editpad_core::snapshot::clear_session(&dir);
@@ -2809,18 +3267,30 @@ fn heartbeat_failure_clears_accounts_traces_status_and_keeps_dirty() {
 }
 
 #[test]
-fn heartbeat_result_with_stale_version_does_not_record_account() {
-    // 回报落地时的版本守卫：派发后页面又编辑过 → 迟到的快照不得入账
-    // （否则账目声称「版本 v 已快照」，实际盘上是更旧的内容）
+fn heartbeat_result_with_inflight_edit_keeps_dispatched_shadow() {
+    // 卡 3：派发后页面又编辑过时，回报不能声称「当前版本已快照」，但要把
+    // 「派发时刻的文档」记为已提交影子、版本记为派发版本——下一拍 diff 旧
+    // 影子到新 live 就能把在途编辑补成新段（旧契约是整条账目作废）。
     let dir = scratch_dir("hb-stale-version");
     let mut app = heartbeat_app(&dir);
     dispatch(&mut app, Message::Edit(EditOp::InsertText("x".into())));
     let planned_version = app.tabs[0].version;
+    let planned_doc = app.tabs[0].editor.borrow().doc.clone();
     dispatch(&mut app, Message::Edit(EditOp::InsertText("y".into())));
+    assert_ne!(
+        app.tabs[0].version, planned_version,
+        "夹具前提：派发后有在途编辑"
+    );
 
     let outcome = HeartbeatOutcome {
-        plan: vec![(0, app.tabs[0].id, planned_version)],
+        plan: vec![HeartbeatPlanEntry {
+            man_idx: 0,
+            tab_id: app.tabs[0].id,
+            version: planned_version,
+            epoch: app.tabs[0].doc_epoch,
+        }],
         rev: app.manifest_rev,
+        committed: vec![(0, planned_doc.clone())],
         result: Ok(editpad_core::snapshot::SessionManifest {
             generation: 1,
             tabs: vec![editpad_core::snapshot::SessionTab {
@@ -2846,10 +3316,22 @@ fn heartbeat_result_with_stale_version_does_not_record_account() {
     };
     app.heartbeat_apply(outcome);
 
-    assert!(
-        app.tabs[0].heartbeat_snap.is_none(),
-        "版本不符的迟到成果不得记账"
+    assert_eq!(
+        app.tabs[0].heartbeat_snap,
+        Some((planned_version, "s1-t0.snap".to_owned())),
+        "账目记派发版本，而不是在途编辑后的当前版本"
     );
+    assert_eq!(
+        app.tabs[0].snapshot_shadow.as_ref().map(|d| d.to_text()),
+        Some(planned_doc.to_text()),
+        "影子必须是派发时刻的文档（不能是在途编辑后的 live）"
+    );
+    assert_eq!(
+        app.tabs[0].snapshot_journal,
+        Vec::<String>::new(),
+        "新清单没有段 → 账目里的 journal 为空"
+    );
+    assert!(app.tabs[0].dirty && app.tabs[0].version > planned_version);
     assert!(!app.manifest_stale(), "成功路径仍应清过期标记");
     assert!(!app.heartbeat_inflight);
 
@@ -3191,6 +3673,16 @@ fn heartbeat_ok_does_not_clear_stale_when_tabs_closed_in_flight() {
     // 在途期间关掉置脏页（放弃更改路径）——结构变化推进过期代次
     dispatch(&mut app, Message::ConfirmCloseTabDiscard(0));
     assert!(app.manifest_stale(), "关页应置位过期标记");
+    let committed = payload
+        .plan
+        .iter()
+        .filter_map(|entry| {
+            payload
+                .pages
+                .get(entry.man_idx)
+                .map(|page| (entry.man_idx, page.page.doc.clone()))
+        })
+        .collect::<Vec<_>>();
     let result = editpad_core::snapshot::write_heartbeat_session(
         &payload.dir,
         &payload.pages,
@@ -3202,6 +3694,7 @@ fn heartbeat_ok_does_not_clear_stale_when_tabs_closed_in_flight() {
     app.heartbeat_apply(HeartbeatOutcome {
         plan: payload.plan,
         rev: payload.rev,
+        committed,
         result,
     });
     assert!(
@@ -3240,6 +3733,16 @@ fn heartbeat_backfill_follows_the_page_not_the_slot() {
     let survivor = app.tabs[0].id;
     assert_ne!(app.tabs.len(), 2, "关页后下标已漂移");
 
+    let committed = payload
+        .plan
+        .iter()
+        .filter_map(|entry| {
+            payload
+                .pages
+                .get(entry.man_idx)
+                .map(|page| (entry.man_idx, page.page.doc.clone()))
+        })
+        .collect::<Vec<_>>();
     let result = editpad_core::snapshot::write_heartbeat_session(
         &payload.dir,
         &payload.pages,
@@ -3252,6 +3755,7 @@ fn heartbeat_backfill_follows_the_page_not_the_slot() {
     app.heartbeat_apply(HeartbeatOutcome {
         plan: payload.plan,
         rev: payload.rev,
+        committed,
         result,
     });
 
@@ -3836,6 +4340,7 @@ fn snapshot_close_waits_for_inflight_heartbeat_before_final_manifest() {
         Message::HeartbeatDone(HeartbeatOutcome {
             plan: Vec::new(),
             rev,
+            committed: Vec::new(),
             result: Ok(editpad_core::snapshot::SessionManifest {
                 generation: 1,
                 tabs: Vec::new(),

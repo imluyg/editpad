@@ -899,15 +899,37 @@ where
 /// 桥接，等待端不再占住执行器 worker）。线程意外终止也必须回报失败——账目
 /// 作废后下一拍全量重试，「内容不丢失」不允许静默断链。
 async fn drive_heartbeat(payload: HeartbeatPayload) -> Message {
+    // 派发时刻的文档在写盘成功后成为各页的新影子；在途编辑期间旧影子不
+    // 变，下一拍 diff 旧影子到新 live 会把在途改动补进新段。
+    let committed: Vec<(usize, editpad_core::Document)> = payload
+        .plan
+        .iter()
+        .filter_map(|entry| {
+            payload
+                .pages
+                .get(entry.man_idx)
+                .map(|page| (entry.man_idx, page.page.doc.clone()))
+        })
+        .collect();
+    let HeartbeatPayload {
+        dir,
+        pages,
+        active,
+        next_untitled,
+        keeping,
+        lang,
+        plan,
+        rev,
+    } = payload;
     let result = await_on_thread(move || {
         editpad_core::snapshot::write_heartbeat_session(
-            &payload.dir,
-            &payload.pages,
-            payload.active,
-            payload.next_untitled,
-            &payload.keeping,
+            &dir,
+            &pages,
+            active,
+            next_untitled,
+            &keeping,
         )
-        .map_err(|e| e.message(payload.lang))
+        .map_err(|e| e.message(lang))
     })
     .await
     .unwrap_or_else(|e| {
@@ -919,8 +941,9 @@ async fn drive_heartbeat(payload: HeartbeatPayload) -> Message {
         ))
     });
     Message::HeartbeatDone(HeartbeatOutcome {
-        plan: payload.plan,
-        rev: payload.rev,
+        plan,
+        rev,
+        committed,
         result,
     })
 }

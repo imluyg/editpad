@@ -98,7 +98,7 @@ impl Editpad {
             .iter()
             .map(|t| editpad_core::snapshot::SessionPage {
                 // 退出流全量重写：file 恒 None，置脏页一律落新文件
-                tab: Self::session_tab_metadata(t, None),
+                tab: Self::session_tab_metadata(t, None, Vec::new()),
                 doc: t.editor.borrow().doc.clone(),
             })
             .collect();

@@ -76,11 +76,23 @@ pub(crate) struct Tab {
     pub(crate) untitled_num: Option<u64>,
     /// P130：文件监视（tail 跟随日志场景）——仅会话内有效，不入快照。
     pub(crate) monitor: bool,
-    /// P31 心跳账目：本页最后一次被心跳快照收录时的 (内容版本, 页文件名)。
+    /// P31 心跳账目：本页最后一次被心跳快照收录时的 (内容版本, base 页文件名)。
     /// None = 从未参与。版本与文件名成对维护，保证「版本没变 → 旧文件
     /// 仍有效 → 沿用不重写」的复用判定不会错位；账目随页走（增删页/
     /// 调序后仍与正确的内容文件配对）。
     pub(crate) heartbeat_snap: Option<(u64, String)>,
+    /// 大文件增量快照（卡 3）：上次**已提交**状态的影子文档——base 加
+    /// `snapshot_journal` 全部重放后的内容；心跳用它与派发时刻的当前文档
+    /// 做单 hunk diff。通常与 `heartbeat_snap` 同生同灭，唯一例外是心跳
+    /// 失败时账目作废而影子保留到下一次成功（见 `heartbeat_apply`）。
+    /// rope 结构共享克隆，O(1)。
+    pub(crate) snapshot_shadow: Option<editpad_core::Document>,
+    /// 与 `heartbeat_snap` 配套的已提交增量段名（顺序即重放顺序，来自
+    /// 上次成功清单）。整页写入（新 base/退出）后为空。
+    pub(crate) snapshot_journal: Vec<String>,
+    /// 文档世代号：整篇文档被换掉（打开/重载/编码重开）时 +1。
+    /// 在途心跳回报凭它丢弃属于旧文档的影子与新账目。
+    pub(crate) doc_epoch: u64,
     /// 固定标记（P28）：固定页豁免单页与批量关闭（菜单项灰掉），
     /// 标签条以 📌 标识。v1 取舍：不自动前置排序（保持用户手动排列的
     /// 稳定顺序）；不入会话快照清单（会话内临时状态）。
@@ -141,6 +153,9 @@ impl Tab {
             untitled_num: None,
             monitor: false,
             heartbeat_snap: None,
+            snapshot_shadow: None,
+            snapshot_journal: Vec::new(),
+            doc_epoch: 0,
             pinned: false,
             // P134：每页显示覆盖默认跟随全局（None）
             wrap_override: None,
@@ -212,5 +227,23 @@ impl Tab {
     pub(crate) fn invalidate_autosave(&mut self) {
         use std::sync::atomic::Ordering;
         self.autosave_gen.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// 只清本页的快照账目与影子（不推进文档世代号）。用于：心跳成功时
+    /// 发现某页已不再被清单引用（转干净/超限节流等），以及整篇换文档时
+    /// 由 [`Self::reset_snapshot_for_replaced_document`] 调用。（心跳失败的
+    /// 那条分支只清账目、把影子留到下一次成功——见 `heartbeat_apply`。）
+    pub(crate) fn clear_snapshot_account(&mut self) {
+        self.heartbeat_snap = None;
+        self.snapshot_shadow = None;
+        self.snapshot_journal.clear();
+    }
+
+    /// 文档被整篇替换（打开/重载/编码重开）：旧影子与增量账目对不上这一页了，
+    /// 连同世代号一起作废。旧 base/段成为未被引用的资产，由下一次成功提交的
+    /// GC 回收；在途心跳凭 `doc_epoch` 对不上而丢弃属于旧文档的回报。
+    pub(crate) fn reset_snapshot_for_replaced_document(&mut self) {
+        self.doc_epoch = self.doc_epoch.wrapping_add(1);
+        self.clear_snapshot_account();
     }
 }

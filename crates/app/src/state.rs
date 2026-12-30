@@ -467,6 +467,8 @@ pub(crate) struct Editpad {
     pub(crate) recover_append_only: bool,
     /// 本轮恢复中未能还原原内容的页数（快照缺失/加载失败；汇总提示口径）
     pub(crate) restore_failed: usize,
+    /// 本轮恢复中只还原到较早状态的页数（增量段缺失/损坏，base + 有效前缀）
+    pub(crate) restore_degraded: usize,
     /// 因内存护栏被放弃恢复的页数（§3 P30 第 5 条的截断提示口径）
     pub(crate) restore_dropped: usize,
 
@@ -712,6 +714,7 @@ impl Default for Editpad {
             recover_overwrite_ok: false,
             recover_append_only: false,
             restore_failed: 0,
+            restore_degraded: 0,
             restore_dropped: 0,
             // P31：周期快照心跳状态
             heartbeat_inflight: false,

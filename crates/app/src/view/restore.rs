@@ -4,6 +4,22 @@
 
 use super::*;
 
+/// 从快照恢复成功（未降级）后，把恢复出的文档登记为该页的已提交影子与账目：
+/// 下次编辑即可走增量段；没有 base 的（旧清单/节流页）没有可复用的提交态。
+/// 恢复页的 `version` 从 0 起算，账目版本随它对齐，一拍内不会误入选。
+fn adopt_restored_snapshot(
+    tab: &mut Tab,
+    meta: &editpad_core::snapshot::SessionTab,
+    shadow: &editpad_core::Document,
+) {
+    let Some(base) = meta.file.clone() else {
+        return;
+    };
+    tab.heartbeat_snap = Some((tab.version, base));
+    tab.snapshot_journal = meta.journal.clone();
+    tab.snapshot_shadow = Some(shadow.clone());
+}
+
 impl Editpad {
     /// 启动时会话恢复入口：开关任一关闭 = 空白启动（存量会话清场，
     /// 「只关开关不清数据等于没关」沿用 P20 先例）；清单缺失/损坏/空页
@@ -168,6 +184,7 @@ impl Editpad {
         } else {
             self.restore_dropped = dropped;
             self.restore_failed = 0;
+            self.restore_degraded = 0;
         }
 
         let mut tabs: Vec<Tab> = Vec::with_capacity(kept.len());
@@ -229,8 +246,10 @@ impl Editpad {
                         next_untitled = next_untitled.max(n.saturating_add(1));
                     }
                     if meta.dirty {
-                        match editpad_core::snapshot::read_page(dir, meta) {
+                        let report = editpad_core::snapshot::read_page_report(dir, meta);
+                        match report.document {
                             Some(doc) => {
+                                let shadow = doc.clone();
                                 {
                                     let mut ed = tab.editor.borrow_mut();
                                     ed.reset_document(doc);
@@ -254,6 +273,13 @@ impl Editpad {
                                     );
                                 }
                                 tab.dirty = true;
+                                // 卡 3：段缺失/损坏时仍恢复有效前缀，但只算降级；
+                                // 降级页的旧 base/journal 不再可信，账目留空等下一拍整页重写。
+                                if report.degraded {
+                                    self.restore_degraded += 1;
+                                } else {
+                                    adopt_restored_snapshot(&mut tab, meta, &shadow);
+                                }
                             }
                             None => {
                                 // 快照缺失/损坏：内容已不可得——留空页继续，
@@ -265,8 +291,10 @@ impl Editpad {
                 }
                 // ---- 置脏命名页：信快照（所见即所得） ----
                 (Some(path), Some(_)) => {
-                    match editpad_core::snapshot::read_page(dir, meta) {
+                    let report = editpad_core::snapshot::read_page_report(dir, meta);
+                    match report.document {
                         Some(doc) => {
+                            let shadow = doc.clone();
                             {
                                 let mut ed = tab.editor.borrow_mut();
                                 ed.reset_document(doc);
@@ -330,6 +358,11 @@ impl Editpad {
                                 .and_then(editpad_core::snapshot::disk_stamp_from_record)
                                 .or_else(|| crate::file_stamp(Path::new(path)));
                             tab.dirty = true;
+                            if report.degraded {
+                                self.restore_degraded += 1;
+                            } else {
+                                adopt_restored_snapshot(&mut tab, meta, &shadow);
+                            }
                         }
                         None => {
                             // 快照读不出（半截写盘等）：退化为按干净命名页
@@ -504,6 +537,15 @@ impl Editpad {
                 false,
             ));
         }
+        if self.restore_degraded > 0 {
+            // 降级 ≠ 失败：正文已回到 base + 有效前缀，但可能丢掉最后几个
+            // 拍；必须明确告知，不能与「完全恢复」混作一团。
+            notes.push(format!(
+                "{}{}",
+                self.restore_degraded,
+                self.t(editpad_core::Key::StSessionRestoreDegradedSuffix)
+            ));
+        }
         if self.restore_dropped > 0 {
             notes.push(editpad_core::fmt_restore_note(
                 self.lang(),
@@ -511,9 +553,10 @@ impl Editpad {
                 true,
             ));
         }
-        if self.restore_failed > 0 || self.restore_dropped > 0 {
+        if self.restore_failed > 0 || self.restore_degraded > 0 || self.restore_dropped > 0 {
             crate::diagnostics::log(crate::diagnostics::Event::SessionRestorePartial {
                 failed: self.restore_failed,
+                degraded: self.restore_degraded,
                 dropped: self.restore_dropped,
             });
         }
@@ -525,6 +568,7 @@ impl Editpad {
             ));
         }
         self.restore_failed = 0;
+        self.restore_degraded = 0;
         self.restore_dropped = 0;
     }
 

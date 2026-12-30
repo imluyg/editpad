@@ -344,10 +344,29 @@ fn snapshot_protection_badge_tracks_coverage_boundaries() {
         Some(Key::StatusSnapshotLowFrequencyBadge.text(Lang::En))
     );
 
+    // 卡 3：已有 base 与已提交影子的大页进入增量模式 → 徽标改「增量快照」。
+    let live = app.tabs[0].editor.borrow().doc.clone();
+    app.tabs[0].heartbeat_snap = Some((app.tabs[0].version, "s1-t0.snap".to_owned()));
+    app.tabs[0].snapshot_shadow = Some(live);
+    assert_eq!(app.snapshot_protection(), SnapshotProtection::Incremental);
+    assert_eq!(
+        app.snapshot_protection_badge(),
+        Some(Key::StatusSnapshotIncrementalBadge.text(Lang::En))
+    );
+    app.settings.language = Lang::ZhCn;
+    assert_eq!(
+        app.snapshot_protection_badge(),
+        Some(Key::StatusSnapshotIncrementalBadge.text(Lang::ZhCn))
+    );
+    app.tabs[0].heartbeat_snap = None;
+    app.tabs[0].snapshot_shadow = None;
+    assert_eq!(app.snapshot_protection(), SnapshotProtection::LowFrequency);
+
     for key in [
         Key::StatusSnapshotProtectedBadge,
         Key::StatusSnapshotUnprotectedBadge,
         Key::StatusSnapshotLowFrequencyBadge,
+        Key::StatusSnapshotIncrementalBadge,
     ] {
         let zh = key.text(Lang::ZhCn);
         let en = key.text(Lang::En);
