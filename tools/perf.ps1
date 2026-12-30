@@ -220,7 +220,7 @@ try {
         $obj = [pscustomobject]@{
             scenario = 'undo'
             profile = 'release'
-            version = (($rows | Select-Object -First 1) | ForEach-Object { '0.2.0' })
+            version = (($rows | Select-Object -First 1) | ForEach-Object { '0.2.1' })
             fixture = 'row-%05d + 26 letters + 10 digits, 50000 lines, insert_str("x\n") per step'
             undo_cap = ($rows | Select-Object -First 1).cap
             rss_floor_kb = $RssFloorKb

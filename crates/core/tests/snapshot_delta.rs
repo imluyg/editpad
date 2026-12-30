@@ -282,6 +282,65 @@ fn random_text(rng: &mut Rng) -> String {
     out
 }
 
+fn replay_random_edit_sequence(seed: u64, steps: usize) {
+    let mut rng = Rng::new(seed);
+    let mut model = String::from("起始 内容\r\n🚀\n");
+    let base_doc = doc(&model);
+    let mut prev_doc = doc(&model);
+    let mut chain_doc = doc(&model);
+    for step in 0..steps {
+        let bounds = boundaries(&model);
+        match rng.below(10) {
+            0..=4 => {
+                let pos = bounds[rng.below(bounds.len())];
+                let text = random_text(&mut rng);
+                model.insert_str(pos, &text);
+            }
+            5..=8 if !model.is_empty() => {
+                let a = bounds[rng.below(bounds.len())];
+                let b = bounds[rng.below(bounds.len())];
+                let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+                model.replace_range(lo..hi, "");
+            }
+            _ => {
+                model = random_text(&mut rng);
+            }
+        }
+        if model.len() > 6000 {
+            let mut cut = 1024usize;
+            while cut > 0 && !model.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            model.truncate(cut);
+        }
+        let current = doc(&model);
+
+        // 1) 从最初 base 一次性 diff：覆盖“累计多点修改被合成单 hunk”的路径
+        let from_base = diff_documents(&base_doc, &current);
+        let mut replay = base_doc.clone();
+        apply_delta(&mut replay, &from_base)
+            .unwrap_or_else(|e| panic!("seed={seed} step={step} 应用失败：{e} op={from_base:?}"));
+        assert_eq!(
+            replay.to_text(),
+            model,
+            "seed={seed} step={step} op={from_base:?}"
+        );
+
+        // 2) 从上一状态 diff → 编码 → 解码 → 链式重放（增量段累积路径）
+        let delta = diff_documents(&prev_doc, &current);
+        let seg = encode_segment(std::slice::from_ref(&delta)).expect("编码增量段");
+        let back = decode_segment(&seg).expect("解码增量段");
+        assert_eq!(back, vec![delta]);
+        apply_deltas(&mut chain_doc, &back).expect("链式应用增量段");
+        assert_eq!(
+            chain_doc.to_text(),
+            model,
+            "seed={seed} step={step} 链式重放"
+        );
+        prev_doc = current;
+    }
+}
+
 #[test]
 fn random_edit_sequences_replay_byte_exact_through_segments() {
     for seed in [
@@ -289,62 +348,12 @@ fn random_edit_sequences_replay_byte_exact_through_segments() {
         0xD1B5_4A32_D192_ED03,
         0x1234_5678_9ABC_DEF1,
     ] {
-        let mut rng = Rng::new(seed);
-        let mut model = String::from("起始 内容\r\n🚀\n");
-        let base_doc = doc(&model);
-        let mut prev_doc = doc(&model);
-        let mut chain_doc = doc(&model);
-        for step in 0..900 {
-            let bounds = boundaries(&model);
-            match rng.below(10) {
-                0..=4 => {
-                    let pos = bounds[rng.below(bounds.len())];
-                    let text = random_text(&mut rng);
-                    model.insert_str(pos, &text);
-                }
-                5..=8 if !model.is_empty() => {
-                    let a = bounds[rng.below(bounds.len())];
-                    let b = bounds[rng.below(bounds.len())];
-                    let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
-                    model.replace_range(lo..hi, "");
-                }
-                _ => {
-                    model = random_text(&mut rng);
-                }
-            }
-            if model.len() > 6000 {
-                let mut cut = 1024usize;
-                while cut > 0 && !model.is_char_boundary(cut) {
-                    cut -= 1;
-                }
-                model.truncate(cut);
-            }
-            let current = doc(&model);
-
-            // 1) 从最初 base 一次性 diff：覆盖“累计多点修改被合成单 hunk”的路径
-            let from_base = diff_documents(&base_doc, &current);
-            let mut replay = base_doc.clone();
-            apply_delta(&mut replay, &from_base).unwrap_or_else(|e| {
-                panic!("seed={seed} step={step} 应用失败：{e} op={from_base:?}")
-            });
-            assert_eq!(
-                replay.to_text(),
-                model,
-                "seed={seed} step={step} op={from_base:?}"
-            );
-
-            // 2) 从上一状态 diff → 编码 → 解码 → 链式重放（增量段累积路径）
-            let delta = diff_documents(&prev_doc, &current);
-            let seg = encode_segment(std::slice::from_ref(&delta)).expect("编码增量段");
-            let back = decode_segment(&seg).expect("解码增量段");
-            assert_eq!(back, vec![delta]);
-            apply_deltas(&mut chain_doc, &back).expect("链式应用增量段");
-            assert_eq!(
-                chain_doc.to_text(),
-                model,
-                "seed={seed} step={step} 链式重放"
-            );
-            prev_doc = current;
-        }
+        replay_random_edit_sequence(seed, 900);
     }
+}
+
+/// 设计稿验收：单种子 10 000 步（与上面的 3×900 步互补，覆盖长链累积）。
+#[test]
+fn ten_thousand_random_edits_replay_byte_exact_through_segments() {
+    replay_random_edit_sequence(0xA5A5_5A5A_F00D_BEEF, 10_000);
 }
