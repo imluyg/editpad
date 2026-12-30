@@ -270,6 +270,41 @@ impl Document {
         self.rope.remove(start_char..end_char);
     }
 
+    /// UTF-8 字节偏移是否落在字符边界上（含 0 与文末）。
+    ///
+    /// ropey 的 `byte_to_char` 对字符内部的偏移会向下取整到该字符起点，
+    /// 因此「转回字节仍是原值」当且仅当偏移本来就在字符边界上。
+    /// 快照增量重放（`snapshot_delta::apply_delta`）用它挡坏偏移，
+    /// 避免把字节下标直接喂给按字符计数的编辑原语。
+    pub fn is_char_boundary(&self, byte_idx: usize) -> bool {
+        if byte_idx > self.rope.len_bytes() {
+            return false;
+        }
+        self.rope.char_to_byte(self.rope.byte_to_char(byte_idx)) == byte_idx
+    }
+
+    /// 用 UTF-8 字节区间 `[start, end)` 的 `insert` 替换正文（快照增量重放用）。
+    ///
+    /// 越界、倒序或任一端不在字符边界时返回 `false` 且不改文档；
+    /// 行尾元数据（`eol`）不动——增量只承载正文，与快照正文恒为 UTF-8 同口径。
+    pub fn replace_byte_range(&mut self, start: usize, end: usize, insert: &str) -> bool {
+        if start > end || end > self.rope.len_bytes() {
+            return false;
+        }
+        if !self.is_char_boundary(start) || !self.is_char_boundary(end) {
+            return false;
+        }
+        let cs = self.rope.byte_to_char(start);
+        let ce = self.rope.byte_to_char(end);
+        if ce > cs {
+            self.rope.remove(cs..ce);
+        }
+        if !insert.is_empty() {
+            self.rope.insert(cs, insert);
+        }
+        true
+    }
+
     pub fn to_text(&self) -> String {
         // L-17：按 `len_bytes` 预留一次，再逐块 `push_str`。改前走
         // `Rope::to_string()`（`Display` 那条 `to_string` 不预留容量），50MB

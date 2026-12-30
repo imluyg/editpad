@@ -27,6 +27,7 @@ pub mod saver;
 pub mod search;
 pub mod settings;
 pub mod snapshot;
+pub mod snapshot_delta;
 pub mod stats;
 pub(crate) mod syntaxes;
 #[cfg(test)]
