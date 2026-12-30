@@ -20,13 +20,18 @@ use serde::{Deserialize, Serialize};
 use crate::document::Document;
 use crate::error::CoreError;
 use crate::saver::save_document_atomic;
+use crate::snapshot_delta::{
+    apply_deltas, decode_segment, diff_documents, encode_segment, DeltaError, DELTA_MAX_BYTES,
+};
 
 /// 快照目录名（位于配置目录下）：`%APPDATA%\editpad\snapshot\`。
 pub const SNAPSHOT_DIR_NAME: &str = "snapshot";
 /// 会话清单文件名：快照区的提交点。
 pub const MANIFEST_NAME: &str = "session.toml";
-/// 页快照文件名模板前缀/后缀：`s{generation}-t{index}.snap`。
+/// base 整页快照文件名后缀：`s{generation}-t{index}.snap`。
 const PAGE_SUFFIX: &str = ".snap";
+/// 增量段文件名后缀：`s{generation}-t{index}.dlt`（与 base 同代、不同后缀）。
+const SEGMENT_SUFFIX: &str = ".dlt";
 
 /// 快照总量配额（字节）：超过即按最旧优先淘汰页文件（§3 P29 第 5 条）。
 /// 与 app 多开内存护栏的 256 MiB 对齐：当前会话内容受内存护栏约束，
@@ -44,6 +49,11 @@ pub const IDLE_HEARTBEAT_MIN_IDLE_SECS: u64 = 30;
 /// 大页在持续编辑、始终达不到空闲阈值时，距离首次未快照改动的最长等待秒数。
 /// 到点后即使仍在编辑也会强制写一拍整页快照，保证异常退出丢失窗口有界。
 pub const IDLE_HEARTBEAT_FORCE_SECS: u64 = 180;
+/// 大页增量段累计字节的压实下限；实际阈值是 `max(该值, base 字节数 / 8)`。
+/// 达到后下一次心跳写整页新 base 并清空 `journal`。
+pub const JOURNAL_COMPACT_MIN_BYTES: u64 = 8 * 1024 * 1024;
+/// 单页增量段数量上限；达到上限后下一次心跳写整页新 base。
+pub const JOURNAL_MAX_SEGMENTS: usize = 64;
 
 /// P31：单页是否参与本轮心跳重写（代次去重 + 大小节流的合并判定，
 /// 纯函数便于测试）。
@@ -108,9 +118,14 @@ pub struct SessionTab {
     /// 该页退出时有未保存改动（= 内容快照存在且有效）。
     #[serde(default)]
     pub dirty: bool,
-    /// 内容快照文件名（相对快照目录）；干净页为 None。
+    /// base 整页快照文件名（相对快照目录）；干净页为 None。
     #[serde(default)]
     pub file: Option<String>,
+    /// 增量段文件名列表（相对快照目录），按重放顺序排列；`file` 是 base。
+    /// 缺省/空 = 没有增量（0.2.0 及更早清单的语义）。序列化时为空不写出，
+    /// 使小页/普通清单保持旧文本形态。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub journal: Vec<String>,
     /// 光标行（0 基）。
     #[serde(default)]
     pub cursor_line: usize,
@@ -241,22 +256,43 @@ fn fresh_generation() -> u64 {
         .unwrap_or(1) // 时钟倒退的极端情形给个非零值，避免与解析逻辑纠缠
 }
 
-/// 页快照文件名：`s{代次}-t{页序}.snap`。
+/// base 整页快照文件名：`s{代次}-t{页序}.snap`。
 fn page_file_name(generation: u64, index: usize) -> String {
     format!("s{generation}-t{index}{PAGE_SUFFIX}")
 }
 
-/// 从页快照文件名解出代次号；非本项目的页快照命名返回 None。
-fn parse_page_generation(file_name: &str) -> Option<u64> {
+/// 增量段文件名：`s{代次}-t{页序}.dlt`（与 base 同代，不同后缀）。
+fn segment_file_name(generation: u64, index: usize) -> String {
+    format!("s{generation}-t{index}{SEGMENT_SUFFIX}")
+}
+
+/// 按指定后缀解出代次号；非法命名/别的后缀返回 None。
+fn parse_generation_with_suffix(file_name: &str, suffix: &str) -> Option<u64> {
     let rest = file_name.strip_prefix('s')?;
-    let dash = rest.find("-t")?;
-    let (gen_str, tail) = rest.split_at(dash);
-    let index_str = tail.strip_suffix(PAGE_SUFFIX)?.strip_prefix("-t")?;
+    let body = rest.strip_suffix(suffix)?;
+    let dash = body.find("-t")?;
+    let (gen_str, tail) = body.split_at(dash);
+    let index_str = tail.strip_prefix("-t")?;
     let all_digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     if !all_digits(gen_str) || !all_digits(index_str) {
         return None;
     }
     gen_str.parse().ok()
+}
+
+/// base 整页文件判据（`.snap`）；`tab.file` 与 `discard_session` 用它。
+fn parse_page_generation(file_name: &str) -> Option<u64> {
+    parse_generation_with_suffix(file_name, PAGE_SUFFIX)
+}
+
+/// 增量段判据（`.dlt`）；`tab.journal` 的每一项都必须过它。
+fn parse_segment_generation(file_name: &str) -> Option<u64> {
+    parse_generation_with_suffix(file_name, SEGMENT_SUFFIX)
+}
+
+/// 快照资产判据（GC/配额）：base 与增量段都算。
+fn parse_snapshot_asset(file_name: &str) -> Option<u64> {
+    parse_page_generation(file_name).or_else(|| parse_segment_generation(file_name))
 }
 
 /// 把一代会话写进快照目录（write-ahead，见模块注释）。返回写入的清单
@@ -270,10 +306,17 @@ pub fn write_session(
     active: usize,
     next_untitled: u64,
 ) -> Result<SessionManifest, CoreError> {
+    let entries: Vec<HeartbeatPage> = pages
+        .iter()
+        .map(|page| HeartbeatPage {
+            page: page.clone(),
+            write: HeartbeatWrite::Full,
+        })
+        .collect();
     write_session_at(
         dir,
         fresh_generation(),
-        pages,
+        &entries,
         active,
         next_untitled,
         // 退出流结构上没有保护名单：这一步换掉的是清单本身，崩溃前那份会话
@@ -283,18 +326,36 @@ pub fn write_session(
     )
 }
 
-/// P31 心跳增量提交的单页输入。
+/// 心跳提交里单页的写入意图。
 ///
-/// 三种形态（心跳模式下按序判定）：
-/// * `rewrite = true`：内容有变化 → 落新文件 `s{代次}-t{页序}.snap`；
-/// * `rewrite = false` 且 `tab.file` 已填：内容未变 → 沿用旧文件名不重写；
-/// * `rewrite = false` 且 `tab.file` 为 None：**超限节流页**——清单里保持
-///   置脏记录但不落内容快照。读侧把「置脏而无文件」解释为「无可用快照」
-///   （启动恢复按单页失败跳过并汇总提示），不得当作损坏或 panic。
+/// 旧接口是一个 `rewrite: bool`；扩成枚举是为了让大页能请求“追加一段增量”。
+/// `Reuse` 同时覆盖两种旧语义：
+/// * 版本未变 → 调用方已把旧 `file`/`journal` 预填进 `SessionTab`，本轮不重写；
+/// * 超限节流页 → 调用方没有预填 `file`，只记账、不落内容（读侧按
+///   「置脏而无文件」解释为无可用快照，恢复时跳过并汇总提示）。
+#[derive(Debug, Clone)]
+pub enum HeartbeatWrite {
+    /// 本轮不写内容（沿用页上已填的 `file`/`journal`，或只记账）。
+    Reuse,
+    /// 写整页新 base `s{代次}-t{页序}.snap`，并清空 `journal`。
+    Full,
+    /// 尝试追加一段增量：与 `shadow`（上次已提交状态）做单 hunk diff；
+    /// 写入 `s{代次}-t{页序}.dlt` 并追加到 `journal`。
+    /// 没有合法 base/journal、hunk 超过 [`DELTA_MAX_BYTES`]、累计段超过上限、
+    /// 段数到顶或文档相对 base 缩水过半时，自动回退为 [`HeartbeatWrite::Full`]。
+    Delta {
+        /// 上次已提交状态的文档（base + 现有 `journal` 重放后的内容）。
+        shadow: Document,
+    },
+}
+
+/// P31 心跳增量提交的单页输入。`page.tab` 里的 `file`/`journal` 是
+/// **本轮不重写内容时**要沿用的旧引用（由调用方按页上的心跳账目预填）；
+/// `Full`/`Delta` 会覆盖它们（`Delta` 是追加）。
 pub struct HeartbeatPage {
     pub page: SessionPage,
-    /// 本轮是否需要重写该页的内容文件。
-    pub rewrite: bool,
+    /// 本轮对该页的写入意图。
+    pub write: HeartbeatWrite,
 }
 
 /// P31 心跳增量提交：与 [`write_session`] 相同的 write-ahead 写序与失败
@@ -302,14 +363,14 @@ pub struct HeartbeatPage {
 ///
 /// * 清单以 `clean_exit = false` 落盘：运行中的中间态，正是 P30 孤儿检测
 ///   的判据（崩溃/杀进程后启动弹「未保存的工作区」恢复条）；
-/// * **逐页意图**由 [`HeartbeatPage::rewrite`] 表达：变化页重写、未变页
-///   复用旧文件、超限页只记账不落内容。复用的旧代名由 GC 与配额护栏
-///   按「清单引用」保护，不会被当作残留回收。
+/// * **逐页意图**由 [`HeartbeatPage::write`] 表达：整页新 base、追加增量段、
+///   复用旧引用、只记账。复用的旧代名与段文件由 GC 与配额护栏按「清单引用」
+///   保护，不会被当作残留回收。
 ///
-/// `keeping` ＝**新清单不引用、但此刻仍然有用**的页文件名（生产里只有一种
-/// 来源：崩溃恢复提示还挂着时，内存里那份旧清单引用的页）。心跳每拍都在写
-/// 新代次，而那份旧清单的持有者在应用状态里、不在磁盘上——不传这个名单，
-/// 回收就会把用户点〔恢复〕时要读的内容删掉（第 248 轮）。
+/// `keeping` ＝**新清单不引用、但此刻仍然有用**的快照资产名（页文件与增量段；
+/// 生产里只有一种来源：崩溃恢复提示还挂着时，内存里那份旧清单引用的文件）。
+/// 心跳每拍都在写新代次，而那份旧清单的持有者在应用状态里、不在磁盘上——
+/// 不传这个名单，回收就会把用户点〔恢复〕时要读的内容删掉（第 248 轮）。
 pub fn write_heartbeat_session(
     dir: &Path,
     pages: &[HeartbeatPage],
@@ -317,35 +378,27 @@ pub fn write_heartbeat_session(
     next_untitled: u64,
     keeping: &[String],
 ) -> Result<SessionManifest, CoreError> {
-    let flags: Vec<bool> = pages.iter().map(|p| p.rewrite).collect();
-    let plain: Vec<SessionPage> = pages.iter().map(|p| p.page.clone()).collect();
     write_session_at(
         dir,
         fresh_generation(),
-        &plain,
+        pages,
         active,
         next_untitled,
-        WriteMode::Heartbeat {
-            flags: &flags,
-            keeping,
-        },
+        WriteMode::Heartbeat { keeping },
     )
 }
 
 /// 提交模式：普通全量（退出流） vs 心跳增量（运行中周期巡检）。
 ///
-/// `keeping`（只有心跳带）＝**新清单不引用、但此刻仍有持有者**的页文件名，
-/// 回收与配额两把刀都要绕开它。收在模式里而不是函数的第 6 个参数上：
-/// 退出流结构上就没有这份名单（它换掉的是清单本身），让它也传 `&[]`
-/// 只会把"谁该带名单"这件事变成每个调用点的口头上册。
+/// 逐页写入意图在 [`HeartbeatPage::write`]；这里只区分“整份退出清单”与
+/// “心跳清单”，并携带心跳之外的 `keeping` 保护名单。
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum WriteMode<'a> {
-    /// 置脏页一律重写新文件；清单 clean_exit=true。
+    /// 置脏页一律写整页新 base 并清空 `journal`；清单 `clean_exit = true`。
     Full,
-    /// 心跳增量：携带每页的 rewrite 标记（见 [`HeartbeatPage`]）与保护名单；
-    /// 清单 clean_exit=false。
+    /// 心跳：按 [`HeartbeatPage::write`] 逐页执行；清单 `clean_exit = false`。
     Heartbeat {
-        flags: &'a [bool],
+        /// 新清单之外仍需保护的快照资产名（页文件 + 增量段）。
         keeping: &'a [String],
     },
 }
@@ -355,7 +408,7 @@ pub(crate) enum WriteMode<'a> {
 pub(crate) fn write_session_at(
     dir: &Path,
     generation: u64,
-    pages: &[SessionPage],
+    pages: &[HeartbeatPage],
     active: usize,
     next_untitled: u64,
     mode: WriteMode<'_>,
@@ -367,7 +420,8 @@ pub(crate) fn write_session_at(
 
     // 写序前半：全部置脏页先各自原子落盘。任何一页失败即整体放弃。
     let mut tabs = Vec::with_capacity(pages.len());
-    for (index, page) in pages.iter().enumerate() {
+    for (index, entry) in pages.iter().enumerate() {
+        let page = &entry.page;
         let mut tab = page.tab.clone();
         // 防御性消毒：滚动值理论上恒有限（clamp 层已保证）。这里求的是
         // **两条分支产出一致**——坏值不该因为走哪条分支而时有时无。
@@ -380,26 +434,29 @@ pub(crate) fn write_session_at(
         if !tab.scroll_left.is_finite() {
             tab.scroll_left = 0.0;
         }
+        let forced_full = HeartbeatWrite::Full;
+        let write = match mode {
+            WriteMode::Full => &forced_full,
+            WriteMode::Heartbeat { .. } => &entry.write,
+        };
         if tab.dirty {
-            // 心跳模式按逐页意图分流；普通模式一律写新文件
-            let skip_rewrite = match mode {
-                WriteMode::Full => false,
-                WriteMode::Heartbeat { flags, .. } => !flags.get(index).copied().unwrap_or(false),
-            };
-            if skip_rewrite {
-                // file 已填 = 内容未变，沿用旧文件；file 为 None = 超限
-                // 节流页，保持「置脏而无内容文件」的记账形态交给读侧容忍
-                if tab.file.is_some() {
-                    tabs.push(tab);
-                    continue;
+            match write {
+                // file/journal 由调用方按旧心跳账目预填（或留空 = 超限节流只记账）
+                HeartbeatWrite::Reuse => {}
+                HeartbeatWrite::Full => {
+                    write_full_page(dir, generation, index, &page.doc, &mut tab)?;
                 }
-            } else {
-                let name = page_file_name(generation, index);
-                save_document_atomic(&dir.join(&name), &page.doc)?;
-                tab.file = Some(name);
+                HeartbeatWrite::Delta { shadow } => {
+                    let appended =
+                        try_append_segment(dir, generation, index, &mut tab, shadow, &page.doc)?;
+                    if !appended {
+                        write_full_page(dir, generation, index, &page.doc, &mut tab)?;
+                    }
+                }
             }
         } else {
             tab.file = None;
+            tab.journal.clear();
         }
         tabs.push(tab);
     }
@@ -424,21 +481,23 @@ pub(crate) fn write_session_at(
     )?;
 
     // 提交成功后回收残留页文件（上一代 / 中途失败孤儿）；
-    // 本清单引用的文件（含心跳复用的旧代名）受保护不回收。
+    // 本清单引用的文件（含心跳复用的旧代名与增量段）受保护不回收。
     //
-    // `keeping` 是**清单之外**还得活着的页：崩溃恢复提示挂着时，内存里那份
-    // 旧清单（`SessionManifest`）就是那些页的唯一持有者——新清单不引用它们，
+    // `keeping` 是**清单之外**还得活着的资产：崩溃恢复提示挂着时，内存里那份
+    // 旧清单（`SessionManifest`）就是那些文件的唯一持有者——新清单不引用它们，
     // 而用户随时可能点〔恢复〕按名读回。回收只看"新清单引用了谁"就会把
     // 待恢复的内容删掉（第 248 轮定案 R-13 的第 1 条）。
     let keeping: &[String] = match mode {
         WriteMode::Full => &[],
-        WriteMode::Heartbeat { keeping, .. } => keeping,
+        WriteMode::Heartbeat { keeping } => keeping,
     };
-    let mut referenced: std::collections::HashSet<String> = manifest
-        .tabs
-        .iter()
-        .filter_map(|t| t.file.clone())
-        .collect();
+    let mut referenced: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for tab in &manifest.tabs {
+        if let Some(file) = &tab.file {
+            referenced.insert(file.clone());
+        }
+        referenced.extend(tab.journal.iter().cloned());
+    }
     referenced.extend(keeping.iter().cloned());
     gc_stale_pages(dir, generation, &referenced);
     // 配额护栏：超限时按最旧优先淘汰。**名单直接把上面那份 `referenced` 递进去**
@@ -447,6 +506,99 @@ pub(crate) fn write_session_at(
     // ⇒ 删掉活会话正在用的页（池 ⑨＝P373）。淘汰与回收是两把刀，两把都喂同一份名单。
     enforce_quota_keeping(dir, SNAPSHOT_QUOTA_BYTES, &referenced);
     Ok(manifest)
+}
+
+/// 把一页整页写成本轮的新 base，并清空 `journal`（清空只改内存里的清单项；
+/// 旧 base 与旧段由提交成功后的 GC 回收）。
+fn write_full_page(
+    dir: &Path,
+    generation: u64,
+    index: usize,
+    doc: &Document,
+    tab: &mut SessionTab,
+) -> Result<(), CoreError> {
+    let name = page_file_name(generation, index);
+    save_document_atomic(&dir.join(&name), doc)?;
+    tab.file = Some(name);
+    tab.journal.clear();
+    Ok(())
+}
+
+/// 尝试为已有 base 的置脏页追加一段增量。
+///
+/// 返回 `Ok(true)` = 已处理（写入了新段，或 shadow 与 current 完全相同时什么也不写）；
+/// `Ok(false)` = 应回退为整页新 base（无合法 base/journal、hunk 过大、累计段超限、
+/// 段数到顶、文档相对 base 缩水过半，或段编码超字节上限）。
+fn try_append_segment(
+    dir: &Path,
+    generation: u64,
+    index: usize,
+    tab: &mut SessionTab,
+    shadow: &Document,
+    current: &Document,
+) -> Result<bool, CoreError> {
+    // 元数据来自调用方/上次清单：只按写侧同一判据收下，避免把带路径分隔符的
+    // 名字写进清单（读侧另有同源校验，但写侧也不制造坏清单）。
+    let Some(base) = tab.file.as_deref() else {
+        return Ok(false);
+    };
+    if parse_page_generation(base).is_none() {
+        return Ok(false);
+    }
+    if tab
+        .journal
+        .iter()
+        .any(|name| parse_segment_generation(name).is_none())
+    {
+        return Ok(false);
+    }
+
+    let op = diff_documents(shadow, current);
+    if op.changed_bytes() > DELTA_MAX_BYTES {
+        return Ok(false);
+    }
+    // shadow == current：内容没变，不产生空段（清单沿用旧引用即可）。
+    if op.remove == 0 && op.insert.is_empty() {
+        return Ok(true);
+    }
+    let segment = match encode_segment(std::slice::from_ref(&op)) {
+        Ok(bytes) => bytes,
+        Err(DeltaError::TooLarge { .. }) => return Ok(false),
+        Err(error) => {
+            return Err(CoreError::Write {
+                path: dir.join(segment_file_name(generation, index)),
+                source: std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string()),
+            })
+        }
+    };
+
+    let base_bytes = fs::metadata(dir.join(base))
+        .map(|meta| meta.len())
+        .unwrap_or_else(|_| shadow.text_len_bytes() as u64);
+    let existing_bytes: u64 = tab
+        .journal
+        .iter()
+        .map(|name| fs::metadata(dir.join(name)).map(|m| m.len()).unwrap_or(0))
+        .sum();
+    if existing_bytes.saturating_add(segment.len() as u64)
+        > JOURNAL_COMPACT_MIN_BYTES.max(base_bytes / 8)
+    {
+        return Ok(false);
+    }
+    if tab.journal.len() >= JOURNAL_MAX_SEGMENTS {
+        return Ok(false);
+    }
+    if (current.text_len_bytes() as u64) < base_bytes / 2 {
+        return Ok(false);
+    }
+
+    let name = segment_file_name(generation, index);
+    crate::saver::write_atomic(&dir.join(&name), &segment).map_err(|source| CoreError::Write {
+        path: dir.join(&name),
+        source,
+    })?;
+    tab.journal.push(name);
+    Ok(true)
 }
 
 /// 删除目录中不属于指定代次、也不被当前清单引用的页快照残留，
@@ -468,7 +620,7 @@ fn gc_stale_pages(
         let Some(name) = path.file_name().and_then(std::ffi::OsStr::to_str) else {
             continue;
         };
-        match parse_page_generation(name) {
+        match parse_snapshot_asset(name) {
             Some(gen) if gen == keep_generation || protected.contains(name) => {}
             // 守卫内完成删除（clippy collapsible_match 合并形态）：语义与
             // 「臂体内 if」完全一致——仅删除成功才计数。
@@ -570,19 +722,96 @@ pub fn preserve_broken_bytes(dir: &Path, stem: &str, bytes: &[u8]) -> Option<Pat
     }
 }
 
-/// 读一页的内容快照；缺失/损坏/非 UTF-8 返回 None——
-/// 单页失败不得阻断整体恢复（§3 P30 第 6 条的读侧前提）。
+/// 一页快照的读取结果：`document` 为可用正文（base + 有效前缀段）；
+/// `degraded` 表示有增量段缺失/损坏而只恢复到了较早状态；`detail` 记原因
+/// （无内容可读时也可能有，供诊断/提示）。
+#[derive(Debug, Clone)]
+pub struct PageRestore {
+    /// 读出的文档；None = base 不可用（单页失败，沿用既有跳过口径）。
+    pub document: Option<Document>,
+    /// 是否只恢复到了「base + 有效前缀段」（有段失败）。
+    pub degraded: bool,
+    /// 降级/失败原因。
+    pub detail: Option<String>,
+}
+
+/// 读一页的完整内容快照（base + 增量段），并报告是否降级。
 ///
-/// 清单是明文可编辑文件，故文件名必须先过生成侧的同一判据：`file =
-/// "../x.txt"` 或绝对路径会让 `dir.join(name)` 跳出快照目录，把别处的
-/// UTF-8 文件当成「上次未保存的页（置脏）」呈现，用户一按保存（落点由同一
-/// 条目的 `path` 决定）就把那份文件覆写了。判据不过按「内容缺失」处理，
-/// 交给既有的读侧容忍路径。
+/// 文件名先过生成侧的同一判据：`file` 必须是 `.snap` 页文件名、`journal`
+/// 每项必须是 `.dlt` 段文件名——清单是明文可编辑文件，`"../x.txt"` 或绝对
+/// 路径会让 `dir.join(name)` 跳出快照目录，把别处的 UTF-8 文件当成「上次
+/// 未保存的页（置脏）」呈现，用户一按保存（落点由同一 `path` 决定）就把
+/// 那份文件覆写了。base 不可读按「内容缺失」处理（document=None）；段不可读
+/// 则保留 base + 此前有效前缀并标 `degraded=true`（不整页丢弃）。
+pub fn read_page_report(dir: &Path, tab: &SessionTab) -> PageRestore {
+    let fail = |detail: String| PageRestore {
+        document: None,
+        degraded: false,
+        detail: Some(detail),
+    };
+    let Some(name) = tab.file.as_deref() else {
+        return PageRestore {
+            document: None,
+            degraded: false,
+            detail: None,
+        };
+    };
+    if parse_page_generation(name).is_none() {
+        return fail(format!("页快照文件名不合法：{name}"));
+    }
+    let text = match fs::read_to_string(dir.join(name)) {
+        Ok(text) => text,
+        Err(error) => return fail(format!("页快照读取失败：{error}")),
+    };
+    let mut doc = Document::from_str(&text);
+    for segment in &tab.journal {
+        if parse_segment_generation(segment).is_none() {
+            return PageRestore {
+                document: Some(doc),
+                degraded: true,
+                detail: Some(format!("增量段文件名不合法：{segment}")),
+            };
+        }
+        let bytes = match fs::read(dir.join(segment)) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                return PageRestore {
+                    document: Some(doc),
+                    degraded: true,
+                    detail: Some(format!("增量段 {segment} 读取失败：{error}")),
+                }
+            }
+        };
+        let ops = match decode_segment(&bytes) {
+            Ok(ops) => ops,
+            Err(error) => {
+                return PageRestore {
+                    document: Some(doc),
+                    degraded: true,
+                    detail: Some(format!("增量段 {segment} 损坏：{error}")),
+                }
+            }
+        };
+        if let Err(error) = apply_deltas(&mut doc, &ops) {
+            return PageRestore {
+                document: Some(doc),
+                degraded: true,
+                detail: Some(format!("增量段 {segment} 应用失败：{error}")),
+            };
+        }
+    }
+    PageRestore {
+        document: Some(doc),
+        degraded: false,
+        detail: None,
+    }
+}
+
+/// 读一页的内容快照（base + 增量段，有坏段时取有效前缀）；缺失/损坏/非 UTF-8
+/// 返回 None——单页失败不得阻断整体恢复（§3 P30 第 6 条的读侧前提）。
+/// 需要知道是否降级时用 [`read_page_report`]。
 pub fn read_page(dir: &Path, tab: &SessionTab) -> Option<Document> {
-    let name = tab.file.as_deref()?;
-    parse_page_generation(name)?;
-    let text = fs::read_to_string(dir.join(name)).ok()?;
-    Some(Document::from_str(&text))
+    read_page_report(dir, tab).document
 }
 
 /// 清空整个快照区（「放弃更改并退出」= 连快照一起丢，§3 P29 第 4 条；
@@ -619,19 +848,23 @@ pub struct DiscardOutcome {
 pub fn discard_session(dir: &Path, discarded: &SessionManifest) -> DiscardOutcome {
     let mut removed = 0usize;
     let mut left = 0usize;
+    let mut remove_asset = |name: &str| match fs::remove_file(dir.join(name)) {
+        Ok(()) => removed += 1,
+        // 「本来就不在」＝目的已达成，不算失败（清单可能指向已被 GC 淘汰的文件）
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(..) => left += 1,
+    };
     for tab in &discarded.tabs {
-        let Some(name) = tab.file.as_deref() else {
-            continue;
-        };
-        // 只认页文件名形态（与 GC/配额同一判据）：不给坏清单指到目录外留通道
-        if parse_page_generation(name).is_none() {
-            continue;
+        // 只认页/段文件名形态（与 GC/配额同一判据）：不给坏清单指到目录外留通道
+        if let Some(name) = tab.file.as_deref() {
+            if parse_page_generation(name).is_some() {
+                remove_asset(name);
+            }
         }
-        match fs::remove_file(dir.join(name)) {
-            Ok(()) => removed += 1,
-            // 「本来就不在」＝目的已达成，不算失败（清单可能指向已被 GC 淘汰的页）
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(..) => left += 1,
+        for name in &tab.journal {
+            if parse_segment_generation(name).is_some() {
+                remove_asset(name);
+            }
         }
     }
     let disk_is_the_discarded_one = matches!(
@@ -665,6 +898,9 @@ pub fn enforce_quota_keeping(
     match read_manifest_checked(dir) {
         ManifestRead::Good(m) => {
             protected.extend(m.tabs.iter().filter_map(|t| t.file.clone()));
+            for tab in &m.tabs {
+                protected.extend(tab.journal.iter().cloned());
+            }
         }
         // 清单不存在＝磁盘上没有任何东西引用这些页，孤儿页该被淘汰（照旧执行）
         ManifestRead::Absent => {}
@@ -692,7 +928,7 @@ pub fn enforce_quota_keeping(
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
             continue;
         };
-        if parse_page_generation(&name).is_none() {
+        if parse_snapshot_asset(&name).is_none() {
             continue; // 清单与其他文件不参与淘汰
         }
         if protected.contains(&name) {
@@ -743,6 +979,14 @@ mod tests {
         }
     }
 
+    /// 整页写入意图的 HeartbeatPage（write_session_at 的 Full 路径测试用）。
+    fn full_entry(page: SessionPage) -> HeartbeatPage {
+        HeartbeatPage {
+            page,
+            write: HeartbeatWrite::Full,
+        }
+    }
+
     /// 「内容未变 → 复用旧文件」这条分支曾 `continue` 掉了循环尾的滚动值
     /// 消毒，于是同一份清单里两条分支产出的字段不对称（复用页原样带着坏值）。
     #[test]
@@ -759,11 +1003,11 @@ mod tests {
             &[
                 HeartbeatPage {
                     page: page(reuse, "a"),
-                    rewrite: false,
+                    write: HeartbeatWrite::Reuse,
                 },
                 HeartbeatPage {
                     page: page(fresh, "b"),
-                    rewrite: true,
+                    write: HeartbeatWrite::Full,
                 },
             ],
             0,
@@ -822,6 +1066,7 @@ mod tests {
             untitled_num: None,
             dirty,
             file: None,
+            journal: Vec::new(),
             cursor_line: 0,
             cursor_col: 0,
             scroll_top: 0.0,
@@ -840,6 +1085,7 @@ mod tests {
             untitled_num: Some(num),
             dirty: false,
             file: None,
+            journal: Vec::new(),
             cursor_line: 0,
             cursor_col: 0,
             scroll_top: 0.0,
@@ -1214,14 +1460,14 @@ mod tests {
         let baseline = write_session_at(
             &dir,
             GEN,
-            &[page(
+            &[full_entry(page(
                 {
                     let mut t = named_tab("C:/keep.txt", true);
                     t.dirty = true;
                     t
                 },
                 "keep",
-            )],
+            ))],
             0,
             1,
             WriteMode::Full,
@@ -1239,8 +1485,8 @@ mod tests {
             &dir,
             GEN + 1,
             &[
-                page(named_tab("C:/ok.txt", true), "written first"),
-                page(named_tab("C:/doomed.txt", true), "must not land"),
+                full_entry(page(named_tab("C:/ok.txt", true), "written first")),
+                full_entry(page(named_tab("C:/doomed.txt", true), "must not land")),
             ],
             0,
             1,
@@ -1262,7 +1508,7 @@ mod tests {
         let recovered = write_session_at(
             &dir,
             GEN + 2,
-            &[page(named_tab("C:/fresh.txt", true), "fresh")],
+            &[full_entry(page(named_tab("C:/fresh.txt", true), "fresh"))],
             0,
             1,
             WriteMode::Full,
@@ -1299,7 +1545,7 @@ mod tests {
             &dir,
             &[HeartbeatPage {
                 page: page(live, "心跳写出的新内容"),
-                rewrite: true,
+                write: HeartbeatWrite::Full,
             }],
             0,
             2,
@@ -1325,7 +1571,7 @@ mod tests {
             &dir,
             &[HeartbeatPage {
                 page: page(live2, "第三拍"),
-                rewrite: true,
+                write: HeartbeatWrite::Full,
             }],
             0,
             3,
@@ -1361,7 +1607,7 @@ mod tests {
             &dir,
             &[HeartbeatPage {
                 page: page(live, &big),
-                rewrite: true,
+                write: HeartbeatWrite::Full,
             }],
             0,
             2,
@@ -1615,15 +1861,15 @@ mod tests {
             &[
                 HeartbeatPage {
                     page: page(a_reuse, "stable"),
-                    rewrite: false,
+                    write: HeartbeatWrite::Reuse,
                 },
                 HeartbeatPage {
                     page: page(named_tab("C:/churn.txt", true), "v2"),
-                    rewrite: true,
+                    write: HeartbeatWrite::Full,
                 },
                 HeartbeatPage {
                     page: page(c_throttled.clone(), "HUGE"),
-                    rewrite: false,
+                    write: HeartbeatWrite::Reuse,
                 },
             ],
             0,
@@ -1723,5 +1969,14 @@ mod tests {
             let name = page_file_name(gen, 3);
             assert_eq!(parse_page_generation(&name), Some(gen), "{name}");
         }
+        // 增量段命名：.dlt 后缀；页判据与段判据互不串用，资产判据两者都收
+        assert_eq!(parse_segment_generation(&segment_file_name(7, 0)), Some(7));
+        assert_eq!(parse_segment_generation("s7-t0.dlt"), Some(7));
+        assert_eq!(parse_page_generation("s7-t0.dlt"), None);
+        assert_eq!(parse_segment_generation("s7-t0.snap"), None);
+        assert_eq!(parse_segment_generation("s7-t0.dl"), None);
+        assert_eq!(parse_snapshot_asset("s7-t0.snap"), Some(7));
+        assert_eq!(parse_snapshot_asset("s7-t0.dlt"), Some(7));
+        assert_eq!(parse_snapshot_asset("session.toml"), None);
     }
 }

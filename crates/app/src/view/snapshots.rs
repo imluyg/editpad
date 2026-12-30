@@ -87,6 +87,7 @@ impl Editpad {
             untitled_num: t.untitled_num,
             dirty: t.dirty,
             file,
+            journal: Vec::new(),
             cursor_line: ed.cursor.line,
             cursor_col: ed.cursor.col,
             scroll_top: ed.scroll_top,
@@ -187,7 +188,11 @@ impl Editpad {
                         tab: Self::session_tab_metadata(t, reuse),
                         doc: t.editor.borrow().doc.clone(),
                     },
-                    rewrite,
+                    write: if rewrite {
+                        editpad_core::snapshot::HeartbeatWrite::Full
+                    } else {
+                        editpad_core::snapshot::HeartbeatWrite::Reuse
+                    },
                 }
             })
             .collect()

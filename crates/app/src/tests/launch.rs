@@ -134,6 +134,7 @@ fn secondary_boot_restore_ignores_the_saved_session() {
         untitled_num: None,
         dirty: false,
         file: None,
+        journal: Vec::new(),
         cursor_line: 0,
         cursor_col: 0,
         scroll_top: 0.0,

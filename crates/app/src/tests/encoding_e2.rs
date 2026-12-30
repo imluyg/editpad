@@ -314,6 +314,7 @@ fn e2_restored_dirty_named_page_saves_in_its_source_encoding() {
             untitled_num: None,
             dirty: true,
             file: None,
+            journal: Vec::new(),
             cursor_line: 0,
             cursor_col: 0,
             scroll_top: 0.0,

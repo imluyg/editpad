@@ -100,8 +100,10 @@ pub use settings::{
 };
 pub use snapshot::{
     clear_session, enforce_quota, heartbeat_page_selected, idle_heartbeat_page_selected,
-    read_manifest, read_page, snapshot_dir, write_heartbeat_session, write_session, HeartbeatPage,
-    SessionManifest, SessionPage, SessionTab, HEARTBEAT_MAX_PAGE_BYTES, IDLE_HEARTBEAT_FORCE_SECS,
-    IDLE_HEARTBEAT_MAX_PAGE_BYTES, IDLE_HEARTBEAT_MIN_IDLE_SECS, SNAPSHOT_QUOTA_BYTES,
+    read_manifest, read_page, read_page_report, snapshot_dir, write_heartbeat_session,
+    write_session, HeartbeatPage, HeartbeatWrite, PageRestore, SessionManifest, SessionPage,
+    SessionTab, HEARTBEAT_MAX_PAGE_BYTES, IDLE_HEARTBEAT_FORCE_SECS, IDLE_HEARTBEAT_MAX_PAGE_BYTES,
+    IDLE_HEARTBEAT_MIN_IDLE_SECS, JOURNAL_COMPACT_MIN_BYTES, JOURNAL_MAX_SEGMENTS,
+    SNAPSHOT_QUOTA_BYTES,
 };
 pub use stats::{is_han, TextStats};
