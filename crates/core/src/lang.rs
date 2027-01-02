@@ -148,6 +148,10 @@ pub const ROW_FONT_SIZE: &str = "font_size";
 pub const ROW_AUTOSAVE: &str = "autosave";
 pub const ROW_AUTOSAVE_DELAY: &str = "autosave_delay";
 pub const ROW_BACKUP_MODE: &str = "backup_mode";
+/// 本地文件历史：显式覆盖保存前保留旧版。
+pub const ROW_FILE_HISTORY: &str = "save_file_history";
+/// 文件历史：清空全部历史（独立按钮行；关闭开关不删除存量）。
+pub const ROW_FILE_HISTORY_CLEAR: &str = "clear_saved_history";
 pub const ROW_REMEMBER_RECENT: &str = "remember_recent_files";
 pub const ROW_SNAPSHOTS: &str = "snapshots";
 pub const ROW_REMEMBER_SESSION: &str = "remember_session";
@@ -494,6 +498,15 @@ key_table! {
     { StSessionRestoreFailedPrefix => "", "" },
     { StSessionRestoreFailedSuffix => " 页未能恢复原内容", " page(s) could not be restored" },
     { StSessionRestoreDegradedSuffix => " 页只恢复到了较早的快照（部分增量段损坏或缺失）", " page(s) restored to an earlier snapshot (some delta segments were missing or damaged)" },
+    { StSessionRestoreDeferredSuffix => " 页超出内存护栏，已保留为待载入（未保存）", " page(s) exceeded the memory guard and were kept as pending unsaved tabs" },
+    { ButtonDeferredLoad => "载入此页", "Load page" },
+    { ButtonDeferredRetry => "重试载入", "Retry load" },
+    { ButtonDeferredLoadAnyway => "仍然载入", "Load anyway" },
+    { ButtonDeferredDiscard => "丢弃此页…", "Discard page…" },
+    { ButtonDeferredConfirmDiscard => "确认丢弃", "Confirm discard" },
+    { ButtonDismissPrompt => "关闭提示", "Dismiss" },
+    { StDeferredCantSave => "此页尚未载入，无法保存；请先载入或选择放弃更改", "This page is not loaded yet and cannot be saved; load it first or discard it" },
+    { StDeferredCloseBlocked => "还有待载入的未保存页，无法直接保存并关闭；请先载入或丢弃这些页", "Some unsaved pages are still not loaded; load or discard them before saving and closing" },
     { StCopied => "已复制 ", "Copied " },
     { StInvalidRegex => "正则无效：", "Invalid regular expression: " },
     { StMatchCounter => " 处匹配", " matches" },
@@ -661,6 +674,44 @@ key_table! {
     { StBackupSkipLarge => "文件超过 64MB，按策略跳过备份", "File exceeds 64MB; backup skipped by policy" },
     { StBackupDone => "已备份旧版 → ", "Previous version backed up to " },
     { StBackupFailed => "备份失败（继续保存）：", "Backup failed (saving continues): " },
+    { StHistoryFailed => "文件历史未保留（保存继续）：", "File history was not kept (save continues): " },
+    { HkFileHistory => "文件历史…", "File History…" },
+    { HkFileRestorePrevious => "恢复上一版本…", "Restore Previous Version…" },
+    { RowFileHistory => "保留保存前的历史版本", "Keep previous versions on save" },
+    { RowFileHistoryDesc => "显式保存覆盖已有文件前，把旧版留在本机实例数据目录，供软件内恢复。每文件最多 20 个、全部 256 MiB；关闭后停止新增，已有历史用「清空全部历史」删除。独立窗口不记录。", "Before an explicit save overwrites a file, keep the previous version in the local instance data folder for in-app recovery. Up to 20 versions per file and 256 MiB total. Turning this off stops new captures; existing history is removed only by Clear All History. Isolated windows keep none." },
+    { RowFileHistoryClearDesc => "删除实例数据目录中保存的全部历史版本，不会改动任何当前文件。关闭上方开关不会删除已有历史。", "Delete every saved history version in the instance data folder. Current files are not changed. Turning the switch above off does not delete existing history." },
+    { ButtonClearHistory => "清空全部历史", "Clear All History" },
+    { HistoryPanelEmpty => "还没有历史版本", "No previous versions yet" },
+    { HistoryRestoreEntry => "恢复历史版本：", "Restore version: " },
+    { HistoryPreviewEntry => "只读查看副本：", "View read-only copy: " },
+    { HistoryPreviewTabPrefix => "历史版本：", "History: " },
+    { HistoryPreviewLocked => "历史副本保持只读；可用「另存为」带走，或关闭此标签。", "History copies stay read-only; use Save As to save a file, or close this tab." },
+    { HistoryPreviewOpened => "已打开只读历史副本（不会进入会话快照，也不会自动保存）。", "Opened a read-only history copy (not saved in the session and never auto-saved)." },
+    { HistoryClearFileEntry => "清空此文件的历史…", "Clear history for this file…" },
+    { HistoryConfirmTitle => "恢复历史版本", "Restore previous version" },
+    { HistoryConfirmTimePrefix => "将恢复到 ", "Restore the version from " },
+    { HistoryConfirmTimeSuffix => " 的版本。", "." },
+    { HistoryConfirmUndo => "不会立即写盘；可用 Ctrl+Z 撤回，当前内容会保留在撤销记录中。", "Nothing is written to disk. Press Ctrl+Z to undo; your current content stays in undo history." },
+    { HistoryRestoreNoPath => "当前页没有磁盘路径，无法使用文件历史。", "This tab has no disk path, so it has no file history." },
+    { HistoryRestoreReadOnly => "只读页不能恢复历史版本，请先关闭只读锁定。", "A read-only tab cannot restore a previous version; turn off the read-only lock first." },
+    { HistoryUnavailable => "当前窗口不提供文件历史。", "File history is not available in this window." },
+    { HistoryNoVersions => "还没有可用的历史版本。", "There are no previous versions to restore." },
+    { HistoryBusy => "当前正忙，请稍后再试。", "The editor is busy; try again in a moment." },
+    { HistoryRestoreWorking => "正在读取历史版本…", "Reading the previous version…" },
+    { HistoryRestoreSuccess => "已恢复历史版本（尚未写盘）；Ctrl+Z 可撤回。", "Previous version restored (not yet written to disk); press Ctrl+Z to undo." },
+    { HistoryRestoreSame => "当前内容与该历史版本相同，无需恢复。", "The current content already matches that version." },
+    { HistoryRestoreStale => "页面已切换或内容已变化，恢复已取消。", "The tab changed while restoring; nothing was replaced." },
+    { HistoryRestoreFailedPrefix => "恢复历史版本失败：", "Could not restore the previous version: " },
+    { HistoryRestoreCancelled => "已取消恢复历史版本。", "Restoring the previous version was cancelled." },
+    { HistoryRestoreNotText => "该历史版本无法按文本解码。", "That version cannot be decoded as text." },
+    { HistoryClearTitle => "清空文件历史", "Clear file history" },
+    { HistoryClearThisPrompt => "清空当前文件保留的全部历史版本？此操作不可撤销，但不会改动磁盘上的当前文件。", "Clear every saved version kept for this file? This cannot be undone and does not change the file on disk." },
+    { HistoryClearAllPrompt => "清空所有文件的全部历史版本？此操作不可撤销，但不会改动任何当前文件。", "Clear every saved version for all files? This cannot be undone and does not change any file on disk." },
+    { HistoryClearWorking => "正在清空历史版本…", "Clearing file history…" },
+    { HistoryClearDonePrefix => "已清空 ", "Cleared " },
+    { HistoryClearDoneSuffix => " 个历史版本。", " history version(s)." },
+    { HistoryClearFailedPrefix => "清空历史版本失败：", "Could not clear file history: " },
+    { HistoryClearNothing => "没有历史版本可清空。", "There was no file history to clear." },
     { StSettingsSaveFailed => "设置保存失败（本次改动不会记住）：", "Failed to save settings (this change will not be remembered): " },
     { StSessionManifestBroken => "上次会话的清单读不出来，原文已留档：", "The last session's manifest could not be read; the original was kept aside: " },
     // P383：〔丢弃〕部分失败时的后缀（数字在前，语言无关）
@@ -1282,6 +1333,98 @@ pub fn fmt_restore_note(lang: Lang, count: usize, dropped: bool) -> String {
     }
 }
 
+/// 会话恢复摘要的待载入页一项（`N 页超出内存护栏，已保留为待载入（未保存）`）。
+pub fn fmt_restore_deferred_note(lang: Lang, count: usize) -> String {
+    format!("{count}{}", Key::StSessionRestoreDeferredSuffix.text(lang))
+}
+
+/// 字节数格式化为 MiB 读数（一位小数；只用于阈值说明，不参与判定）。
+pub fn fmt_size_mib(bytes: u64) -> String {
+    format!("{:.1}", bytes as f64 / (1024.0 * 1024.0))
+}
+
+/// 待载入页预算不足的提示：约需多少、其它页已占多少、上限多少。
+pub fn fmt_deferred_over_budget(
+    lang: Lang,
+    estimate_bytes: u64,
+    used_bytes: u64,
+    cap_bytes: u64,
+) -> String {
+    let need = fmt_size_mib(estimate_bytes);
+    let used = fmt_size_mib(used_bytes);
+    let cap = fmt_size_mib(cap_bytes);
+    match lang {
+        Lang::ZhCn => format!(
+            "此页尚未载入：约需 {need} MB，其它页已占用 {used} MB，超过 {cap} MB 的内存保护上限。请先关闭部分文档页，再重试载入。"
+        ),
+        Lang::En => format!(
+            "This page is not loaded yet: it needs about {need} MB while other tabs already use {used} MB, above the {cap} MB memory guard. Close some document tabs, then retry loading."
+        ),
+    }
+}
+
+/// 单页本身就超过内存保护上限的提示（唯一需要用户明确确认的例外）。
+pub fn fmt_deferred_single_over(lang: Lang, estimate_bytes: u64, cap_bytes: u64) -> String {
+    let need = fmt_size_mib(estimate_bytes);
+    let cap = fmt_size_mib(cap_bytes);
+    match lang {
+        Lang::ZhCn => format!(
+            "此页约 {need} MB，单页就超过 {cap} MB 的内存保护上限。继续载入会暂时超出保护；只有你明确选择“仍然载入”才会载入。"
+        ),
+        Lang::En => format!(
+            "This page is about {need} MB, exceeding the {cap} MB memory guard on its own. Loading it will temporarily exceed the guard; choose Load anyway only if you accept that."
+        ),
+    }
+}
+
+/// 待载入页快照读取失败/缺失。
+pub fn fmt_deferred_read_failed(lang: Lang) -> String {
+    match lang {
+        Lang::ZhCn => "此页的快照读取失败或文件缺失，仍未载入。可以重试；若确定不再需要，可确认丢弃此页。".to_owned(),
+        Lang::En => "This page could not be loaded because its snapshot is unreadable or missing. Retry, or discard the page if you no longer need it.".to_owned(),
+    }
+}
+
+/// 丢弃待载入页的二次确认文案。
+pub fn fmt_deferred_discard_confirm(lang: Lang) -> String {
+    match lang {
+        Lang::ZhCn => "将丢弃此页尚未保存且尚未载入的内容，丢弃后不可恢复。确认丢弃？".to_owned(),
+        Lang::En => "This will discard the unsaved content of this page, which has not been loaded, and it cannot be recovered. Discard it?".to_owned(),
+    }
+}
+
+/// 关窗确认里对待载入页的补充警告（保存并关闭无法保存它们）。
+pub fn fmt_deferred_close_warn(lang: Lang, count: usize) -> String {
+    match lang {
+        Lang::ZhCn => format!(
+            "另有 {count} 页尚未载入的未保存内容；关闭窗口前需先载入或明确丢弃这些页。"
+        ),
+        Lang::En => format!(
+            "{count} more unsaved page(s) are not loaded yet; load or explicitly discard them before closing the window."
+        ),
+    }
+}
+
+/// 关闭单个待载入页的确认文案（无法保存，只能丢弃或取消）。
+pub fn fmt_deferred_tab_close_warn(lang: Lang, index_one_based: usize) -> String {
+    match lang {
+        Lang::ZhCn => format!(
+            "第 {index_one_based} 页尚未载入；关闭将丢弃它的未保存内容，且无法先保存。确认放弃并关闭？"
+        ),
+        Lang::En => format!(
+            "Tab {index_one_based} is not loaded; closing it discards its unsaved content, which cannot be saved first. Discard and close?"
+        ),
+    }
+}
+/// 全部保存时对待载入页的补充说明（不把跳过报成保存成功）。
+pub fn fmt_deferred_save_all_note(lang: Lang, count: usize) -> String {
+    match lang {
+        Lang::ZhCn => format!("另有 {count} 页尚未载入的未保存内容未能保存；请先载入这些页"),
+        Lang::En => format!(
+            "{count} unsaved page(s) are not loaded yet and were not saved; load them first"
+        ),
+    }
+}
 /// 「N 字符」选区计数（`选 N 字符` / `Sel N chars`）。
 pub fn fmt_selection(lang: Lang, chars: usize) -> String {
     match lang {
@@ -1535,6 +1678,8 @@ mod tests {
             ROW_AUTOSAVE,
             ROW_AUTOSAVE_DELAY,
             ROW_BACKUP_MODE,
+            ROW_FILE_HISTORY,
+            ROW_FILE_HISTORY_CLEAR,
             ROW_REMEMBER_RECENT,
             ROW_SNAPSHOTS,
             ROW_REMEMBER_SESSION,

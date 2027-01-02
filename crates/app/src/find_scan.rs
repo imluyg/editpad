@@ -442,6 +442,8 @@ pub(crate) struct FifReplaceApplied {
     pub(crate) failed: usize,
     /// 失败文件清单（封顶 [`FIF_MAX_REPORTED_FAILURES`] 条，`failed` 才是总数）
     pub(crate) failed_paths: Vec<std::path::PathBuf>,
+    /// 批量覆盖时文件历史写入的第一条错误；历史失败从不阻止源文件保存。
+    pub(crate) history_error: Option<String>,
 }
 
 /// 记一次文件级失败：计数照实、清单封顶。
@@ -473,7 +475,24 @@ fn fif_target_unchanged(path: &std::path::Path, target: &FifReplaceTarget) -> Op
 ///
 /// 不做跨文件撤销；任一文件失败只影响该文件（原子写保证目标要么全旧要么
 /// 全新），摘要如实列出。
+#[cfg(test)]
 pub(crate) fn fif_replace_all(payload: &FifReplaceAllPayload) -> FifReplaceApplied {
+    fif_replace_all_inner(payload, None)
+}
+
+/// 带文件历史存储的批量替换入口。捕获发生在每个文件原子覆盖之前；保存失败
+/// 时回滚该文件的捕获，历史失败只记一条诊断、不改变替换结果。
+pub(crate) fn fif_replace_all_with_history(
+    payload: &FifReplaceAllPayload,
+    history: Option<&editpad_core::file_history::FileHistoryStore>,
+) -> FifReplaceApplied {
+    fif_replace_all_inner(payload, history)
+}
+
+fn fif_replace_all_inner(
+    payload: &FifReplaceAllPayload,
+    history: Option<&editpad_core::file_history::FileHistoryStore>,
+) -> FifReplaceApplied {
     let Some(matcher) =
         editpad_core::FifMatcher::build(&payload.query, payload.case_sensitive, payload.regex)
     else {
@@ -556,6 +575,15 @@ pub(crate) fn fif_replace_all(payload: &FifReplaceAllPayload) -> FifReplaceAppli
             note_failed(&mut out, &target.path);
             continue;
         }
+        let (captured, history_err) = match history {
+            Some(store) => crate::file_history::capture_before_write(store, &target.path),
+            None => (None, None),
+        };
+        if let Some(err) = history_err {
+            if out.history_error.is_none() {
+                out.history_error = Some(err);
+            }
+        }
         let doc = editpad_core::Document::from_str(&new_text);
         // 预览时的比对戳（大小 + mtime）在真正提交前再复核一次：预览之后的
         // 外部改动已被上面的预检拦住，写盘途中的改动由这个预期戳在 rename
@@ -573,25 +601,41 @@ pub(crate) fn fif_replace_all(payload: &FifReplaceAllPayload) -> FifReplaceAppli
             expected,
         ) {
             Ok(_) => {
+                drop(captured);
                 out.files += 1;
                 out.replacements += count;
             }
             // 写盘途中文件被外部改动：与预检拦下的情形同口径，计入跳过。
-            Err(editpad_core::CoreError::ChangedOnDisk { .. }) => out.skipped += 1,
+            Err(editpad_core::CoreError::ChangedOnDisk { .. }) => {
+                if let Some(captured) = captured {
+                    captured.rollback();
+                }
+                out.skipped += 1;
+            }
             // 原子写：临时文件在 rename 前失败 ⇒ 目标文件仍是旧内容
-            Err(_) => note_failed(&mut out, &target.path),
+            Err(_) => {
+                if let Some(captured) = captured {
+                    captured.rollback();
+                }
+                note_failed(&mut out, &target.path);
+            }
         }
     }
     out
 }
 
-/// 与 drive_fif_replace_preview 同骨架：后台线程 + catch_unwind，必回一条
-/// FifReplaceAllDone；stale 结果由 update 按代次丢弃。
-pub(crate) async fn drive_fif_replace_all(payload: FifReplaceAllPayload) -> Message {
+/// 带文件历史的批量替换驱动（生产入口）：
+/// 历史异常已在 [`fif_replace_all_with_history`] 中降级为结果里的一条说明。
+pub(crate) async fn drive_fif_replace_all_with_history(
+    payload: FifReplaceAllPayload,
+    history: Option<editpad_core::file_history::FileHistoryStore>,
+) -> Message {
     let seq = payload.seq;
     let applied = await_on_thread(move || {
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fif_replace_all(&payload)))
-            .unwrap_or_default()
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            fif_replace_all_with_history(&payload, history.as_ref())
+        }))
+        .unwrap_or_default()
     })
     .await
     .unwrap_or_default();

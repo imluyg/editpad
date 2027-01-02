@@ -285,6 +285,12 @@ fn parse_page_generation(file_name: &str) -> Option<u64> {
     parse_generation_with_suffix(file_name, PAGE_SUFFIX)
 }
 
+/// 页快照 base 文件名的生成侧判据（只认 `s<digits>-t<digits>.snap`）。
+/// app 用它判断「置脏页是否真有一份可保留的快照引用」。
+pub fn is_page_snapshot_name(file_name: &str) -> bool {
+    parse_page_generation(file_name).is_some()
+}
+
 /// 增量段判据（`.dlt`）；`tab.journal` 的每一项都必须过它。
 fn parse_segment_generation(file_name: &str) -> Option<u64> {
     parse_generation_with_suffix(file_name, SEGMENT_SUFFIX)
@@ -337,6 +343,10 @@ pub fn write_session(
 pub enum HeartbeatWrite {
     /// 本轮不写内容（沿用页上已填的 `file`/`journal`，或只记账）。
     Reuse,
+    /// 保留页上已填的 `file`/`journal` 引用，既不重写内容也不清空：
+    /// 供内容不在内存里的待载入页在心跳与退出流中持续受 GC 保护。
+    /// `file` 缺失或不是合法的页快照名时退回整页写（绝不放弃写盘）。
+    Pin,
     /// 写整页新 base `s{代次}-t{页序}.snap`，并清空 `journal`。
     Full,
     /// 尝试追加一段增量：与 `shadow`（上次已提交状态）做单 hunk diff；
@@ -388,6 +398,26 @@ pub fn write_heartbeat_session(
     )
 }
 
+/// 退出流（`clean_exit = true`）的逐页意图版本：与 [`write_session`] 相同的
+/// 全量语义，但尊重 [`HeartbeatWrite::Pin`]——待载入页只把既有快照文件引用
+/// 写进清单、不重写内容（内容不在内存里，写空页会把它抹掉）。其余意图一律
+/// 按 [`HeartbeatWrite::Full`] 处理，与 `write_session` 一致。
+pub fn write_session_with_pins(
+    dir: &Path,
+    pages: &[HeartbeatPage],
+    active: usize,
+    next_untitled: u64,
+) -> Result<SessionManifest, CoreError> {
+    write_session_at(
+        dir,
+        fresh_generation(),
+        pages,
+        active,
+        next_untitled,
+        WriteMode::Full,
+    )
+}
+
 /// 提交模式：普通全量（退出流） vs 心跳增量（运行中周期巡检）。
 ///
 /// 逐页写入意图在 [`HeartbeatPage::write`]；这里只区分“整份退出清单”与
@@ -436,13 +466,29 @@ pub(crate) fn write_session_at(
         }
         let forced_full = HeartbeatWrite::Full;
         let write = match mode {
-            WriteMode::Full => &forced_full,
+            // 退出流（Full）仍默认重写每页整页；唯一例外是调用方明确标成
+            // Pin 的页（待载入页只挂既有快照引用，内容不在内存里）。
+            WriteMode::Full => match &entry.write {
+                HeartbeatWrite::Pin => &entry.write,
+                _ => &forced_full,
+            },
             WriteMode::Heartbeat { .. } => &entry.write,
         };
         if tab.dirty {
             match write {
                 // file/journal 由调用方按旧心跳账目预填（或留空 = 超限节流只记账）
                 HeartbeatWrite::Reuse => {}
+                // Pin：不写内容、不改引用；前提是 file 是合法的页快照名。
+                // 没有合法引用时退回整页写（写当前文档），绝不放弃写盘。
+                HeartbeatWrite::Pin => {
+                    let has_valid_base = tab
+                        .file
+                        .as_deref()
+                        .is_some_and(|n| parse_page_generation(n).is_some());
+                    if !has_valid_base {
+                        write_full_page(dir, generation, index, &page.doc, &mut tab)?;
+                    }
+                }
                 HeartbeatWrite::Full => {
                     write_full_page(dir, generation, index, &page.doc, &mut tab)?;
                 }
@@ -1944,6 +1990,106 @@ mod tests {
             "超限页的内容由退出流全量提交兜底"
         );
         assert!(read_manifest(&dir).unwrap().clean_exit);
+
+        clear_session(&dir);
+    }
+
+    /// Pin：待载入页在心跳与退出流中都只保留原引用，不重写、不清空；
+    /// 原 base 在后续新代 GC 后仍活着。没有合法引用的 Pin 回退整页写。
+    #[test]
+    fn pin_keeps_existing_snapshot_refs_across_heartbeat_and_exit() {
+        let dir = scratch_dir("pin-keeps-refs");
+        let mut a = named_tab("C:/keep.txt", true);
+        a.cursor_col = 4;
+        let first = write_session(&dir, &[page(a.clone(), "unsaved body")], 0, 1).unwrap();
+        let base = first.tabs[0].file.clone().expect("置脏页有快照");
+
+        // 心跳：Pin 页不写内容、file 原样，元数据照常保留。
+        let mut pinned = a.clone();
+        pinned.file = Some(base.clone());
+        let hb = write_heartbeat_session(
+            &dir,
+            &[HeartbeatPage {
+                page: page(pinned.clone(), ""),
+                write: HeartbeatWrite::Pin,
+            }],
+            0,
+            1,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(hb.tabs[0].file.as_deref(), Some(base.as_str()));
+        assert!(hb.tabs[0].dirty);
+        assert_eq!(hb.tabs[0].cursor_col, 4, "Pin 也要保留元数据");
+        assert_eq!(
+            read_page(&dir, &hb.tabs[0]).unwrap().to_text(),
+            "unsaved body"
+        );
+
+        // 退出流：同样保留引用，clean_exit=true，内容不丢。
+        let exit = write_session_with_pins(
+            &dir,
+            &[HeartbeatPage {
+                page: page(pinned.clone(), ""),
+                write: HeartbeatWrite::Pin,
+            }],
+            0,
+            1,
+        )
+        .unwrap();
+        assert!(exit.clean_exit);
+        assert_eq!(exit.tabs[0].file.as_deref(), Some(base.as_str()));
+        assert_eq!(
+            read_page(&dir, &exit.tabs[0]).unwrap().to_text(),
+            "unsaved body"
+        );
+
+        // 再写一个新代（另一页整页写）：旧代 base 因被 Pin 页引用而不得回收。
+        let mut b = named_tab("C:/other.txt", true);
+        b.file = None;
+        let next = write_heartbeat_session(
+            &dir,
+            &[
+                HeartbeatPage {
+                    page: page(pinned.clone(), ""),
+                    write: HeartbeatWrite::Pin,
+                },
+                HeartbeatPage {
+                    page: page(b, "other"),
+                    write: HeartbeatWrite::Full,
+                },
+            ],
+            0,
+            2,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(next.tabs[0].file.as_deref(), Some(base.as_str()));
+        assert!(dir.join(&base).is_file(), "Pin 引用的 base 不得被 GC 回收");
+        assert_eq!(
+            read_page(&dir, &next.tabs[0]).unwrap().to_text(),
+            "unsaved body"
+        );
+
+        // Pin 但没有合法引用 → 回退整页写（写当前文档，不丢内容）。
+        let mut no_base = named_tab("C:/fresh.txt", true);
+        no_base.file = None;
+        let fallback = write_heartbeat_session(
+            &dir,
+            &[HeartbeatPage {
+                page: page(no_base, "real content"),
+                write: HeartbeatWrite::Pin,
+            }],
+            0,
+            1,
+            &[],
+        )
+        .unwrap();
+        assert!(fallback.tabs[0].file.is_some());
+        assert_eq!(
+            read_page(&dir, &fallback.tabs[0]).unwrap().to_text(),
+            "real content"
+        );
 
         clear_session(&dir);
     }

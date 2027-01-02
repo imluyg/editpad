@@ -10,6 +10,7 @@ pub mod cjk;
 pub mod document;
 pub mod encoding;
 pub mod error;
+pub mod file_history;
 pub mod find_in_files;
 pub mod highlight;
 pub mod indent;
@@ -57,12 +58,14 @@ pub use indent::{
 };
 pub use json::{format_json, validate_json, JsonError};
 pub use lang::{
-    fmt_bookmark_total, fmt_core_error, fmt_fif_failed, fmt_fif_panel_title,
+    fmt_bookmark_total, fmt_core_error, fmt_deferred_close_warn, fmt_deferred_discard_confirm,
+    fmt_deferred_over_budget, fmt_deferred_read_failed, fmt_deferred_save_all_note,
+    fmt_deferred_single_over, fmt_deferred_tab_close_warn, fmt_fif_failed, fmt_fif_panel_title,
     fmt_fif_replace_applied, fmt_fif_replace_failed, fmt_fif_replace_preview, fmt_fif_summary,
     fmt_file_hits, fmt_find_counter, fmt_font_picker_more, fmt_hits_capped, fmt_match_counter,
-    fmt_match_total, fmt_page_count, fmt_replaced, fmt_replaced_in_tabs, fmt_restore_note,
-    fmt_save_all, fmt_save_all_progress, fmt_selection, fmt_suffix, fmt_wrapped, untitled_prefix,
-    Key, Lang, LangOption, LANG_NAME_EN, LANG_NAME_ZH_CN,
+    fmt_match_total, fmt_page_count, fmt_replaced, fmt_replaced_in_tabs, fmt_restore_deferred_note,
+    fmt_restore_note, fmt_save_all, fmt_save_all_progress, fmt_selection, fmt_size_mib, fmt_suffix,
+    fmt_wrapped, untitled_prefix, Key, Lang, LangOption, LANG_NAME_EN, LANG_NAME_ZH_CN,
 };
 pub use line_diff::{
     changed_lines, changed_lines_in, classify_changed_lines, classify_marks, line_key, DiffBudget,

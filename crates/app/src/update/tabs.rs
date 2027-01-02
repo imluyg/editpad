@@ -50,6 +50,10 @@ impl Editpad {
     /// 形状同 [`Self::clear_index_addressed_tab_ui`]／`shift_restore_queue_after_removal`：
     /// 「页集合变了 ⇒ 按页记账的那份名单要跟着对账」这件事只写在三条移除漏斗里。
     pub(crate) fn reap_dead_pages_from_id_keyed_prompts(&mut self) {
+        // 文件历史面板绑当前页（可能刚被移除）⇒ 页集合变化即收起并清缓存。
+        if self.palette_mode == crate::state::PaletteMode::FileHistory {
+            crate::state::Backdrop::Palette.close(self);
+        }
         let alive: Vec<u64> = self.tabs.iter().map(|t| t.id).collect();
         if let Some(queue) = self.external_change.as_mut() {
             queue.retain(|id| alive.contains(id));
@@ -62,6 +66,13 @@ impl Editpad {
             if ids.is_empty() {
                 self.batch_close_confirm = None;
             }
+        }
+        // 待载入页提示条也按页 id 记账：目标页没了就收起。
+        if self
+            .deferred_prompt
+            .is_some_and(|p| !alive.contains(&p.tab_id))
+        {
+            self.deferred_prompt = None;
         }
         // ③ 列编辑器对话框：草稿绑在它被打开那一页上，那一页被移除就没有落点
         if self
@@ -126,10 +137,15 @@ impl Editpad {
         if idx >= self.tabs.len() {
             return false;
         }
-        // P32：移除前把该页光标/滚动回写最近文件记忆
-        self.remember_tab_views(&[idx]);
-        // 第 64 轮：命名页进「上次关闭」栈（恢复入口见 ReopenLastClosedFile）
-        self.remember_closed_tab(idx);
+        // 待载入页没有可回写的光标/滚动，也不应进「上次关闭」栈（重新打开
+        // 只会读到磁盘旧版，让用户误以为未保存内容被找回）。
+        let was_deferred = self.tabs[idx].is_deferred();
+        if !was_deferred {
+            // P32：移除前把该页光标/滚动回写最近文件记忆
+            self.remember_tab_views(&[idx]);
+            // 第 64 轮：命名页进「上次关闭」栈（恢复入口见 ReopenLastClosedFile）
+            self.remember_closed_tab(idx);
+        }
         // 正在装载的那一页被关掉：先止读、清账（删页由本函数继续）。
         // 不能调 `cancel_active_load`——它会为「本次打开新建的占位页」再删一次，
         // 与这里正在做的事递归。
@@ -197,7 +213,9 @@ impl Editpad {
         // 第 64 轮：命名页进「上次关闭」记忆栈（单页/批量共用 remember_
         // closed_tab；逆序遍历与下方移除同序，先关的更「近」）
         for &idx in idxs.iter().rev() {
-            self.remember_closed_tab(idx);
+            if self.tabs.get(idx).is_some_and(|t| !t.is_deferred()) {
+                self.remember_closed_tab(idx);
+            }
         }
         let mut removed = 0usize;
         for &idx in idxs.iter().rev() {
@@ -274,7 +292,10 @@ impl Editpad {
             return self.active_tab;
         }
         let t = self.tab();
-        let fresh = t.path.is_none() && !t.dirty && t.editor.borrow().doc.is_empty();
+        let fresh = t.history_preview.is_none()
+            && t.path.is_none()
+            && !t.dirty
+            && t.editor.borrow().doc.is_empty();
         if fresh {
             self.active_tab
         } else {
@@ -516,6 +537,11 @@ impl Editpad {
                     self.set_status(self.t(editpad_core::Key::StPinnedMustUnpin).to_owned());
                     return Task::none();
                 }
+                // 待载入页没有正文可保存：拒绝“保存并关闭”，用户可先载入或放弃。
+                if self.tabs[idx].is_deferred() {
+                    self.set_status_error(self.t(editpad_core::Key::StDeferredCantSave).to_owned());
+                    return Task::none();
+                }
                 if self.tabs[idx].path.is_none() {
                     // 未命名页没有可写的归属路径：先走另存为对话框；选好目标后
                     // 由 `SaveTargetChosen` 起写盘，`Saved` 成功且版本守卫通过
@@ -556,6 +582,17 @@ impl Editpad {
                 // 不为后台页另铺一条带 idx 的回报管线。未命名置脏页自动
                 // 落另存为对话框（与 Ctrl+S 同语义）。
                 if !self.busy && i < self.tabs.len() && self.tabs[i].dirty {
+                    if self.tabs[i].is_deferred() {
+                        // 先尝试按当前预算载入；载不进来就只留提示条，不碰当前页。
+                        let id = self.tabs[i].id;
+                        self.try_load_deferred(id, false);
+                        if self.tabs.get(i).is_none_or(|t| t.is_deferred()) {
+                            self.set_status_error(
+                                self.t(editpad_core::Key::StDeferredCantSave).to_owned(),
+                            );
+                            return Task::none();
+                        }
+                    }
                     self.set_active_tab(i);
                     return match self.tab().path.clone() {
                         Some(_) => self.save(),
@@ -567,6 +604,14 @@ impl Editpad {
             Message::RenameOrSaveAsTab(i) => {
                 self.tab_context_menu = None;
                 if !self.busy && i < self.tabs.len() {
+                    if self.tabs[i].is_deferred() {
+                        // 待载入页要先载入才能改名/另存；载不进来就只留提示条。
+                        let id = self.tabs[i].id;
+                        self.try_load_deferred(id, false);
+                        if self.tabs.get(i).is_none_or(|t| t.is_deferred()) {
+                            return Task::none();
+                        }
+                    }
                     self.set_active_tab(i);
                     // P55：命名页 → 就地重命名输入框（预填当前文件名）；
                     // 未命名页保留「另存为」对话框兜底（§3 P28 第 2 条）
@@ -653,6 +698,27 @@ impl Editpad {
             }
             Message::CancelBatchCloseTabs => {
                 self.batch_close_confirm = None;
+                Task::none()
+            }
+            // ---------- 待载入页（恢复时超内存预算的未保存页） ----------
+            Message::DeferredLoadRequested(tab_id) => {
+                self.try_load_deferred(tab_id, false);
+                Task::none()
+            }
+            Message::DeferredLoadAnyway(tab_id) => {
+                self.try_load_deferred(tab_id, true);
+                Task::none()
+            }
+            Message::DeferredDiscardRequested(tab_id) => {
+                self.request_deferred_discard(tab_id);
+                Task::none()
+            }
+            Message::DeferredDiscardConfirmed(tab_id) => {
+                self.confirm_deferred_discard(tab_id);
+                Task::none()
+            }
+            Message::DeferredPromptDismissed => {
+                self.dismiss_deferred_prompt();
                 Task::none()
             }
             _ => Task::none(),

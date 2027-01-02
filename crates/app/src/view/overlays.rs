@@ -349,6 +349,31 @@ impl Editpad {
                         (interactive && self.tabs.iter().any(|t| t.dirty))
                             .then_some(Message::SaveAllRequested),
                     ))
+                    // 本地文件历史：仅当前页有路径且本窗口提供存储时可点。
+                    .push(item(
+                        self.action_item_label(
+                            editpad_core::Key::HkFileHistory,
+                            false,
+                            "file_history",
+                        ),
+                        (interactive
+                            && self.tab().path.is_some()
+                            && self.file_history_store().is_some())
+                        .then_some(Message::PaletteToggled(
+                            crate::state::PaletteMode::FileHistory,
+                        )),
+                    ))
+                    .push(item(
+                        self.action_item_label(
+                            editpad_core::Key::HkFileRestorePrevious,
+                            false,
+                            "file_restore_previous",
+                        ),
+                        (interactive
+                            && self.tab().path.is_some()
+                            && self.file_history_store().is_some())
+                        .then_some(Message::FileRestorePrevious),
+                    ))
                     .push(item(
                         self.action_item_label(
                             editpad_core::Key::MenuReopenWithEncoding,
@@ -716,6 +741,7 @@ impl Editpad {
                     clears_syntax: false,
                     heading: None,
                     code_language: None,
+                    history_action: None,
                     title: c.title.to_owned(),
                     detail: self.palette_combo_detail(c.id),
                 })
@@ -733,6 +759,7 @@ impl Editpad {
                     clears_syntax: false,
                     heading: None,
                     code_language: None,
+                    history_action: None,
                     title: t.display_name_in(self.lang()),
                     detail: t
                         .path
@@ -756,6 +783,7 @@ impl Editpad {
                     clears_syntax: false,
                     heading: None,
                     code_language: None,
+                    history_action: None,
                     title: self.clip_preview(t),
                     detail: self.clip_meta(t),
                 })
@@ -773,6 +801,7 @@ impl Editpad {
                     clears_syntax: true,
                     heading: None,
                     code_language: None,
+                    history_action: None,
                     detail: self.syntax_override_key_note(),
                     title: self.t(editpad_core::Key::PaletteAutoSyntax).to_owned(),
                 }];
@@ -789,6 +818,7 @@ impl Editpad {
                             clears_syntax: false,
                             heading: None,
                             code_language: None,
+                            history_action: None,
                             detail: self.current_syntax_note(&name),
                             title: name,
                         }),
@@ -811,6 +841,7 @@ impl Editpad {
                         clears_syntax: false,
                         heading: None,
                         code_language: None,
+                        history_action: None,
                         title: enc.label().to_owned(),
                         detail: if enc == current {
                             self.t(editpad_core::Key::PaletteCurrentSyntax).to_owned()
@@ -841,6 +872,7 @@ impl Editpad {
                             clears_syntax: false,
                             heading: Some((h.block, h.slug)),
                             code_language: None,
+                            history_action: None,
                             title: format!("{indent}{shown}"),
                             detail: "#".repeat(h.level),
                         }
@@ -858,6 +890,7 @@ impl Editpad {
                     clears_syntax: false,
                     heading: None,
                     code_language: Some(String::new()),
+                    history_action: None,
                     title: self.t(editpad_core::Key::MdCodePlainText).to_owned(),
                     detail: "text".to_owned(),
                 }];
@@ -871,10 +904,73 @@ impl Editpad {
                         clears_syntax: false,
                         heading: None,
                         code_language: Some((*token).to_owned()),
+                        history_action: None,
                         title: (*label).to_owned(),
                         detail: (*token).to_owned(),
                     },
                 ));
+                entries
+            }
+            // 文件历史：打开时现读的一份版本列表（不在渲染时读盘）。
+            // 最新在前；第一条是清空此文件历史，每个版本各给「恢复」与
+            // 「只读查看副本」一行。
+            crate::state::PaletteMode::FileHistory => {
+                let mut entries = Vec::new();
+                if !self.history_versions.is_empty() {
+                    entries.push(PaletteEntry {
+                        command_id: None,
+                        tab_index: None,
+                        clip_index: None,
+                        syntax_index: None,
+                        encoding_index: None,
+                        clears_syntax: false,
+                        heading: None,
+                        code_language: None,
+                        history_action: Some(crate::state::HistoryPaletteAction::ClearFile),
+                        title: self.t(editpad_core::Key::HistoryClearFileEntry).to_owned(),
+                        detail: String::new(),
+                    });
+                    for v in &self.history_versions {
+                        let time = crate::file_history::format_history_time(v.captured_unix_ms);
+                        let detail = format!("{} B", v.bytes);
+                        entries.push(PaletteEntry {
+                            command_id: None,
+                            tab_index: None,
+                            clip_index: None,
+                            syntax_index: None,
+                            encoding_index: None,
+                            clears_syntax: false,
+                            heading: None,
+                            code_language: None,
+                            history_action: Some(crate::state::HistoryPaletteAction::Restore(
+                                v.version_id.clone(),
+                            )),
+                            title: format!(
+                                "{}{time}",
+                                self.t(editpad_core::Key::HistoryRestoreEntry)
+                            ),
+                            detail: detail.clone(),
+                        });
+                        entries.push(PaletteEntry {
+                            command_id: None,
+                            tab_index: None,
+                            clip_index: None,
+                            syntax_index: None,
+                            encoding_index: None,
+                            clears_syntax: false,
+                            heading: None,
+                            code_language: None,
+                            history_action: Some(crate::state::HistoryPaletteAction::Preview(
+                                v.version_id.clone(),
+                            )),
+                            title: format!(
+                                "{}{time}",
+                                self.t(editpad_core::Key::HistoryPreviewEntry)
+                            ),
+                            detail,
+                        });
+                    }
+                }
                 entries
             }
         }
@@ -961,6 +1057,7 @@ impl Editpad {
         match self.palette_mode {
             crate::state::PaletteMode::Clipboard => self.t(editpad_core::Key::ClipHistoryEmpty),
             crate::state::PaletteMode::Headings => self.t(editpad_core::Key::StMdNoHeadings),
+            crate::state::PaletteMode::FileHistory => self.t(editpad_core::Key::HistoryPanelEmpty),
             _ => self.t(editpad_core::Key::PaletteNoMatch),
         }
     }
@@ -1029,7 +1126,19 @@ impl Editpad {
         }
         let idx = self.palette_idx.min(entries.len() - 1);
         let entry = &entries[idx];
-        let msg = if entry.clears_syntax {
+        let msg = if let Some(action) = entry.history_action.clone() {
+            Some(match action {
+                crate::state::HistoryPaletteAction::Restore(version_id) => {
+                    Message::HistoryRestoreRequested(version_id)
+                }
+                crate::state::HistoryPaletteAction::Preview(version_id) => {
+                    Message::HistoryPreviewRequested(version_id)
+                }
+                crate::state::HistoryPaletteAction::ClearFile => {
+                    Message::FileHistoryClearRequested(crate::state::HistoryClearScope::ThisFile)
+                }
+            })
+        } else if entry.clears_syntax {
             Some(Message::SyntaxAutoDetect)
         } else if let Some((block, slug)) = entry.heading.clone() {
             Some(Message::MdJumpToHeading { block, slug })
@@ -1057,6 +1166,10 @@ impl Editpad {
             }
         };
         self.palette_visible = false;
+        // 历史面板的版本列表只属于打开时那一页，收起即作废缓存。
+        if self.palette_mode == crate::state::PaletteMode::FileHistory {
+            self.history_versions.clear();
+        }
         // P151：面板关闭即把输入焦点还给正文（否则中文输入法在正文里失效）
         self.focus_editor();
         match msg {

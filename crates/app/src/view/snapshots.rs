@@ -3,6 +3,7 @@
 //! （P158 自 view.rs 拆出，纯移动零行为变更。）
 
 use super::*;
+use editpad_core::snapshot::{HeartbeatPage, HeartbeatWrite, SessionPage};
 
 /// 当前活动页的崩溃快照保护状态（仅对置脏页有意义）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,6 +27,40 @@ pub(crate) enum SnapshotProtection {
 }
 
 impl Editpad {
+    /// 进入会话清单的页下标（当前页序）：只读历史副本是临时查看态，
+    /// 不进入会话快照、心跳或崩溃恢复。
+    pub(crate) fn session_tab_indices(&self) -> Vec<usize> {
+        (0..self.tabs.len())
+            .filter(|&i| self.tabs[i].history_preview.is_none())
+            .collect()
+    }
+
+    /// 标签页下标 → 会话清单下标；历史副本不在清单中返回 None。
+    pub(crate) fn session_manifest_index(&self, tab_idx: usize) -> Option<usize> {
+        if self.tabs.get(tab_idx)?.history_preview.is_some() {
+            return None;
+        }
+        Some(
+            self.tabs[..tab_idx]
+                .iter()
+                .filter(|t| t.history_preview.is_none())
+                .count(),
+        )
+    }
+
+    /// 会话清单里的活动页下标；活动页恰好是历史副本时指向它前面的
+    /// 普通页（没有则 0），下次启动从普通页继续。
+    pub(crate) fn session_active_index(&self) -> usize {
+        if let Some(i) = self.session_manifest_index(self.active_tab) {
+            return i;
+        }
+        self.tabs[..self.active_tab.min(self.tabs.len())]
+            .iter()
+            .filter(|t| t.history_preview.is_none())
+            .count()
+            .saturating_sub(1)
+    }
+
     /// 当前页的快照保护分类。判定顺序即提示优先级：干净页没有风险；
     /// 设置/启动模式整体关闭；待恢复会话会冻结心跳；最后才看单页大小。
     pub(crate) fn snapshot_protection(&self) -> SnapshotProtection {
@@ -44,6 +79,10 @@ impl Editpad {
         }
         if self.recover_prompt.is_some() {
             return SnapshotProtection::PendingRecovery;
+        }
+        // 过渡 Pin 页（刚载入、新快照还没写）：下一拍就会整页写，保护成立。
+        if tab.pinned_snapshot.is_some() {
+            return SnapshotProtection::Protected;
         }
         let bytes = tab.editor.borrow().doc.text_len_bytes() as u64;
         if bytes > editpad_core::snapshot::IDLE_HEARTBEAT_MAX_PAGE_BYTES {
@@ -132,7 +171,24 @@ impl Editpad {
     pub(super) fn heartbeat_plan(&self, now: std::time::Instant) -> Vec<HeartbeatPlanEntry> {
         let mut plan = Vec::new();
         let mut idle_large: Option<(usize, std::time::Duration, u64, u64, u64)> = None;
-        for (i, t) in self.tabs.iter().enumerate() {
+        for (i, &tab_idx) in self.session_tab_indices().iter().enumerate() {
+            let t = &self.tabs[tab_idx];
+            // 待载入页没有在内存里的正文：它只作为 Pin 页挂引用
+            // （见 build_heartbeat_pages），不参与选页与空闲判定。
+            if t.deferred.is_some() {
+                continue;
+            }
+            // 过渡 Pin 页：旧引用还挂着，但需要尽快写出新整页快照。
+            // 下一拍直接整页写（忽略大小与空闲阈值），成功后释放旧引用。
+            if t.dirty && t.pinned_snapshot.is_some() && t.heartbeat_snap.is_none() {
+                plan.push(HeartbeatPlanEntry {
+                    man_idx: i,
+                    tab_id: t.id,
+                    version: t.version,
+                    epoch: t.doc_epoch,
+                });
+                continue;
+            }
             let bytes = t.editor.borrow().doc.text_len_bytes() as u64;
             let last = t.heartbeat_snap.as_ref().map(|(v, _)| *v);
             if bytes <= editpad_core::snapshot::HEARTBEAT_MAX_PAGE_BYTES {
@@ -209,11 +265,34 @@ impl Editpad {
         &self,
         plan: &[HeartbeatPlanEntry],
     ) -> Vec<editpad_core::snapshot::HeartbeatPage> {
-        self.tabs
-            .iter()
+        self.session_tab_indices()
+            .into_iter()
             .enumerate()
-            .map(|(idx, t)| {
+            .map(|(idx, tab_idx)| {
+                let t = &self.tabs[tab_idx];
+                // 待载入页：只把原快照引用挂进新清单（Pin），不写内容、不读空编辑器。
+                if let Some(deferred) = &t.deferred {
+                    return HeartbeatPage {
+                        page: SessionPage {
+                            tab: deferred.meta.clone(),
+                            doc: t.editor.borrow().doc.clone(),
+                        },
+                        write: HeartbeatWrite::Pin,
+                    };
+                }
                 let planned = plan.iter().any(|p| p.man_idx == idx);
+                // 过渡 Pin 页本轮未入选（例如仅因清单过期而补写清单）：
+                // 继续把旧快照引用写进清单，等真正重写成功后再释放。
+                if !planned && t.dirty && t.heartbeat_snap.is_none() && t.pinned_snapshot.is_some()
+                {
+                    return HeartbeatPage {
+                        page: SessionPage {
+                            tab: t.pinned_snapshot.clone().expect("上面已判 Some"),
+                            doc: t.editor.borrow().doc.clone(),
+                        },
+                        write: HeartbeatWrite::Pin,
+                    };
+                }
                 let bytes = t.editor.borrow().doc.text_len_bytes() as u64;
                 let committed_refs = t
                     .heartbeat_snap
@@ -299,7 +378,7 @@ impl Editpad {
         Some(HeartbeatPayload {
             dir: dir.to_path_buf(),
             pages: self.build_heartbeat_pages(&plan),
-            active: self.active_tab,
+            active: self.session_active_index(),
             next_untitled: self.untitled_next,
             lang: self.lang(),
             // 恢复提示挂着时上方已直接返回 None，不会走到这里。仍传空名单
@@ -358,6 +437,9 @@ impl Editpad {
                             tab.snapshot_journal = manifest.tabs[entry.man_idx].journal.clone();
                             tab.snapshot_shadow = Some(doc);
                             tab.large_unsnapshotted_since = None;
+                            // 新快照已成功提交：过渡保护引用可以释放（旧文件
+                            // 若不再被引用，由下一次提交的 GC 回收）。
+                            tab.pinned_snapshot = None;
                         }
                         _ => tab.clear_snapshot_account(),
                     }
@@ -373,6 +455,10 @@ impl Editpad {
                             .is_some_and(|(version, _)| *version == tab.version);
                     if !reusable {
                         tab.clear_snapshot_account();
+                    }
+                    if !tab.dirty {
+                        // 已干净的页不再需要旧的过渡保护引用。
+                        tab.pinned_snapshot = None;
                     }
                     if !tab.dirty || reusable {
                         tab.large_unsnapshotted_since = None;

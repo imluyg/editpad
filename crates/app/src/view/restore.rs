@@ -20,6 +20,96 @@ fn adopt_restored_snapshot(
     tab.snapshot_shadow = Some(shadow.clone());
 }
 
+/// 一页已入清单的直接快照装进标签页的结果。
+enum SnapshotApply {
+    /// 已装入内容（可能为降级前缀）。
+    Applied { degraded: bool },
+    /// 快照缺失/读取失败，内存里没有可用内容。
+    Missing,
+}
+
+impl Editpad {
+    /// 把清单一页的直接快照（base + 增量段）装进 `tab`：启动恢复与待载入页的
+    /// 按需载入共用这唯一一条路径，避免两处各写一份解码、视图、编码回填。
+    ///
+    /// 降级页（坏段）的内容是有效前缀：账目留空，但把旧快照元数据挂到
+    /// `pinned_snapshot`——新整页写成功前继续受保护，避免旧文件被 GC 收走；
+    /// 非降级页立即接管 base+journal 账目。
+    fn apply_snapshot_page(
+        &self,
+        tab: &mut Tab,
+        meta: &editpad_core::snapshot::SessionTab,
+        dir: &Path,
+    ) -> SnapshotApply {
+        Self::apply_snapshot_page_with(tab, meta, dir, &self.settings.syntax_overrides)
+    }
+
+    /// 同上，但只依赖设置里的语法覆盖表，便于在借用 `self.tabs` 的同时调用。
+    fn apply_snapshot_page_with(
+        tab: &mut Tab,
+        meta: &editpad_core::snapshot::SessionTab,
+        dir: &Path,
+        syntax_overrides: &std::collections::HashMap<String, String>,
+    ) -> SnapshotApply {
+        let report = editpad_core::snapshot::read_page_report(dir, meta);
+        let Some(doc) = report.document else {
+            return SnapshotApply::Missing;
+        };
+        let shadow = doc.clone();
+        {
+            let mut ed = tab.editor.borrow_mut();
+            ed.reset_document(doc);
+            // P38：快照内容不是磁盘内容，不得当落盘基线——否则撤销回快照态
+            // 会错误清脏，未存改动在零询问退出后静默丢失。
+            ed.clear_saved_baseline();
+            ed.restore_view(
+                meta.cursor_line,
+                meta.cursor_col,
+                meta.scroll_top,
+                meta.scroll_left,
+            );
+            let sample = head_sample(&ed.doc);
+            let language = match meta.path.as_deref() {
+                Some(path) => editpad_core::resolve_language_with(
+                    syntax_overrides,
+                    Some(Path::new(path)),
+                    &sample,
+                ),
+                // 未命名页没有路径键：走不带手动表的 resolve_language（档3b 表按路径取键）。
+                None => editpad_core::resolve_language(None, &sample),
+            };
+            ed.set_language_by_name(language.as_deref());
+        }
+        if let Some(path) = meta.path.as_deref() {
+            tab.path = Some(PathBuf::from(path));
+            // P260：编码标签按清单回填（旧清单没有则兜回 UTF-8）。
+            tab.encoding_label = meta
+                .encoding_label
+                .clone()
+                .unwrap_or_else(|| "UTF-8".to_owned());
+            tab.source_encoding = editpad_core::TextEncoding::from_label(&tab.encoding_label);
+            tab.save_encoding = meta
+                .save_encoding
+                .as_deref()
+                .and_then(editpad_core::SaveEncoding::from_label);
+            // P444：磁盘比对戳带回恢复链。
+            tab.file_stamp = meta
+                .disk_stamp
+                .and_then(editpad_core::snapshot::disk_stamp_from_record)
+                .or_else(|| crate::file_stamp(Path::new(path)));
+        }
+        tab.dirty = true;
+        if report.degraded {
+            tab.pinned_snapshot = Some(meta.clone());
+        } else {
+            adopt_restored_snapshot(tab, meta, &shadow);
+            tab.pinned_snapshot = None;
+        }
+        SnapshotApply::Applied {
+            degraded: report.degraded,
+        }
+    }
+}
 impl Editpad {
     /// 启动时会话恢复入口：开关任一关闭 = 空白启动（存量会话清场，
     /// 「只关开关不清数据等于没关」沿用 P20 先例）；清单缺失/损坏/空页
@@ -178,16 +268,24 @@ impl Editpad {
         manifest: &editpad_core::snapshot::SessionManifest,
         append: bool,
     ) -> Task<Message> {
-        let (kept, dropped) = plan_restore_order(manifest, dir, MULTI_TAB_MEM_CAP_BYTES);
+        let plan = plan_restore_order(manifest, dir, MULTI_TAB_MEM_CAP_BYTES);
+        let kept = plan.kept;
+        let deferred = plan.deferred;
         if append {
-            self.restore_dropped += dropped;
+            self.restore_dropped += plan.dropped;
+            self.restore_deferred += deferred.len();
         } else {
-            self.restore_dropped = dropped;
+            self.restore_dropped = plan.dropped;
+            self.restore_deferred = deferred.len();
             self.restore_failed = 0;
             self.restore_degraded = 0;
+            self.deferred_prompt = None;
         }
 
-        let mut tabs: Vec<Tab> = Vec::with_capacity(kept.len());
+        let mut tabs: Vec<Tab> = Vec::with_capacity(kept.len() + deferred.len());
+        // (清单下标, 落地后的标签下标)：活动页映射按这个表解析，不再假设
+        // kept 的落地位置就是清单顺序（待载入占位页会穿插其中）。
+        let mut kept_tab_pos: Vec<(usize, usize)> = Vec::new();
         let mut queue: Vec<RestoreLoad> = Vec::new();
         let base_offset = if append { self.tabs.len() } else { 0 };
         let mut next_untitled = if append {
@@ -206,11 +304,16 @@ impl Editpad {
             std::collections::HashSet::new()
         };
 
-        for &i in &kept {
+        for i in 0..manifest.tabs.len() {
+            let is_deferred = deferred.contains(&i);
+            if !is_deferred && !kept.contains(&i) {
+                continue;
+            }
             let meta = &manifest.tabs[i];
             // 旧会话里干净的已命名页若已经在当前窗口打开，重复追加只会
             // 制造同名标签；脏页（哪怕同名）必须保留，否则会丢未存内容。
             if append
+                && !is_deferred
                 && meta.file.is_none()
                 && !meta.dirty
                 && meta.path.as_deref().is_some_and(|p| {
@@ -238,163 +341,86 @@ impl Editpad {
                     tab.font_size_override.unwrap_or(self.settings.font_size),
                 ));
             }
-            match (&meta.path, meta.file.as_deref()) {
-                // ---- 未命名页：内容只可能来自快照 ----
-                (None, _) => {
-                    tab.untitled_num = meta.untitled_num;
-                    if let Some(n) = meta.untitled_num {
-                        next_untitled = next_untitled.max(n.saturating_add(1));
-                    }
-                    if meta.dirty {
-                        let report = editpad_core::snapshot::read_page_report(dir, meta);
-                        match report.document {
-                            Some(doc) => {
-                                let shadow = doc.clone();
-                                {
-                                    let mut ed = tab.editor.borrow_mut();
-                                    ed.reset_document(doc);
-                                    // P38：快照内容不是磁盘内容，不得当落盘
-                                    // 基线——否则撤销回快照态会错误清脏，
-                                    // 未存改动在零询问退出后静默丢失
-                                    ed.clear_saved_baseline();
-                                    ed.restore_view(
-                                        meta.cursor_line,
-                                        meta.cursor_col,
-                                        meta.scroll_top,
-                                        meta.scroll_left,
-                                    );
-                                    // 内容嗅探让未命名草稿同样享受配色。
-                                    // 这里刻意用不带手动表的 `resolve_language`（不是漏改）：
-                                    // 档3b 的表按路径取键，未命名页没有键可查，
-                                    // 换成 `resolve_language_with` 结果恒等。
-                                    let sample = head_sample(&ed.doc);
-                                    ed.set_language_by_name(
-                                        editpad_core::resolve_language(None, &sample).as_deref(),
-                                    );
+            if is_deferred {
+                // 待载入占位：正文留在快照文件里，只记元数据与快照引用。
+                // 不读快照、不进加载队列，等用户腾出内存后按需载入。
+                tab.path = meta.path.as_ref().map(PathBuf::from);
+                tab.untitled_num = meta.untitled_num;
+                tab.dirty = true;
+                let estimate = meta
+                    .file
+                    .as_deref()
+                    .and_then(|f| fs::metadata(dir.join(f)).ok())
+                    .map(|m| m.len())
+                    .unwrap_or(0);
+                tab.deferred = Some(DeferredPage {
+                    meta: meta.clone(),
+                    estimate_bytes: estimate,
+                    dir: dir.to_path_buf(),
+                });
+            } else {
+                match (&meta.path, meta.file.as_deref()) {
+                    // ---- 未命名页：内容只可能来自快照 ----
+                    (None, _) => {
+                        tab.untitled_num = meta.untitled_num;
+                        if let Some(n) = meta.untitled_num {
+                            next_untitled = next_untitled.max(n.saturating_add(1));
+                        }
+                        if meta.dirty {
+                            match self.apply_snapshot_page(&mut tab, meta, dir) {
+                                SnapshotApply::Applied { degraded } => {
+                                    if degraded {
+                                        self.restore_degraded += 1;
+                                    }
                                 }
-                                tab.dirty = true;
-                                // 卡 3：段缺失/损坏时仍恢复有效前缀，但只算降级；
-                                // 降级页的旧 base/journal 不再可信，账目留空等下一拍整页重写。
-                                if report.degraded {
+                                SnapshotApply::Missing => {
+                                    // 快照缺失/损坏：内容已不可得——留空页继续，
+                                    // 计入失败汇总（单页失败不阻断，§3 P30 第 6 条）
+                                    self.restore_failed += 1;
+                                }
+                            }
+                        }
+                    }
+                    // ---- 置脏命名页：信快照（所见即所得） ----
+                    (Some(path), Some(_)) => {
+                        match self.apply_snapshot_page(&mut tab, meta, dir) {
+                            SnapshotApply::Applied { degraded } => {
+                                if degraded {
                                     self.restore_degraded += 1;
-                                } else {
-                                    adopt_restored_snapshot(&mut tab, meta, &shadow);
                                 }
                             }
-                            None => {
-                                // 快照缺失/损坏：内容已不可得——留空页继续，
-                                // 计入失败汇总（单页失败不阻断，§3 P30 第 6 条）
+                            SnapshotApply::Missing => {
+                                // 快照读不出（半截写盘等）：退化为按干净命名页
+                                // 从磁盘加载——内容退回上次保存态的现实兜底，
+                                // 但未存改动确实丢了，计入失败汇总如实告知
                                 self.restore_failed += 1;
+                                queue.push(RestoreLoad {
+                                    path: PathBuf::from(path),
+                                    tab: base_offset + tabs.len(),
+                                    cursor_line: meta.cursor_line,
+                                    cursor_col: meta.cursor_col,
+                                    scroll_top: meta.scroll_top,
+                                    scroll_left: meta.scroll_left,
+                                });
                             }
                         }
                     }
-                }
-                // ---- 置脏命名页：信快照（所见即所得） ----
-                (Some(path), Some(_)) => {
-                    let report = editpad_core::snapshot::read_page_report(dir, meta);
-                    match report.document {
-                        Some(doc) => {
-                            let shadow = doc.clone();
-                            {
-                                let mut ed = tab.editor.borrow_mut();
-                                ed.reset_document(doc);
-                                // P38：同未命名页——快照 ≠ 磁盘，基线保守置空，
-                                // 撤销回快照态不得清脏（磁盘还是旧内容）
-                                ed.clear_saved_baseline();
-                                ed.restore_view(
-                                    meta.cursor_line,
-                                    meta.cursor_col,
-                                    meta.scroll_top,
-                                    meta.scroll_left,
-                                );
-                                let sample = head_sample(&ed.doc);
-                                ed.set_language_by_name(
-                                    editpad_core::resolve_language_with(
-                                        &self.settings.syntax_overrides,
-                                        Some(Path::new(path)),
-                                        &sample,
-                                    )
-                                    .as_deref(),
-                                );
-                            }
-                            tab.path = Some(PathBuf::from(path));
-                            // P260：编码标签按清单回填。改前这里写死
-                            // `tab.encoding_label = "UTF-8"`——那个字符串说的是"快照在
-                            // 内存里怎么表示"，而 app 的转码知情判据要的是"磁盘上那份
-                            // 文件是什么编码"（`main.rs::transcode_notice`：原编码为空
-                            // **或**与目标相同 ⇒ 不提示）。于是 GBK 文件崩一次再保存时
-                            // "原编码 == 目标编码"恒成立 ⇒ 那句「知情权随下次保存归一」
-                            // 结构性放不出来，文件被无声转码且没有回退路径。
-                            // 旧清单没有这个字段 ⇒ 兜回改前的 `"UTF-8"`，不给恢复链引入
-                            // 新的可见变化（状态栏编码位不会突然变空）。
-                            tab.encoding_label = meta
-                                .encoding_label
-                                .clone()
-                                .unwrap_or_else(|| "UTF-8".to_owned());
-                            // M1/E2：从清单里的编码标签重建源编码 + BOM 事实
-                            // （自动可打开的全部编码——含 UTF-8(BOM) 与带 BOM 的
-                            // UTF-16——都能由标签完整反查；无 BOM UTF-16 是 E3
-                            // 强制重开才引入的来源，届时再单独入清单字段）。
-                            tab.source_encoding =
-                                editpad_core::TextEncoding::from_label(&tab.encoding_label);
-                            // 用户显式选过的保存目标编码一并存活：恢复后直接按原编码
-                            // 存回去，连"提示他要转码"都不需要（什么都没转）。
-                            tab.save_encoding = meta
-                                .save_encoding
-                                .as_deref()
-                                .and_then(editpad_core::SaveEncoding::from_label);
-                            // P444：磁盘比对戳带回恢复链。清单里有就照清单里那份记
-                            // ——那正是「我们这份未保存改动落在哪一版磁盘内容之上」，
-                            // 于是崩期间文件被第三方改过时，本会话第一次写盘（显式保存
-                            // 或自动保存）都会被既有守卫拦下、送进 P52 提示条交裁决；
-                            // 清单没有（旧清单、纪元前的 mtime）则退化成按恢复时刻的
-                            // 现盘戳记，此后直到文件再次被改动都不提示，但仍比改前的
-                            // 「不记＝永不拦」前进一格。
-                            // ⚠️ 只能写在快照命中的这一支：排队走加载管线的那两支由
-                            // Loaded 归页时重记戳（update/file.rs），而
-                            // `restore_placeholder_ready` 的占位判据不含本戳。
-                            tab.file_stamp = meta
-                                .disk_stamp
-                                .and_then(editpad_core::snapshot::disk_stamp_from_record)
-                                .or_else(|| crate::file_stamp(Path::new(path)));
-                            tab.dirty = true;
-                            if report.degraded {
-                                self.restore_degraded += 1;
-                            } else {
-                                adopt_restored_snapshot(&mut tab, meta, &shadow);
-                            }
-                        }
-                        None => {
-                            // 快照读不出（半截写盘等）：退化为按干净命名页
-                            // 从磁盘加载——内容退回上次保存态的现实兜底，
-                            // 但未存改动确实丢了，计入失败汇总如实告知
+                    // ---- 干净命名页：占位 + 排队走既有加载管线 ----
+                    (Some(path), None) => {
+                        if meta.dirty {
+                            // P31 超限节流页（置脏但心跳从未落其内容）：
+                            // 退回磁盘上次保存态，未存改动不可得——如实入汇总
                             self.restore_failed += 1;
-                            queue.push(RestoreLoad {
-                                path: PathBuf::from(path),
-                                tab: base_offset + tabs.len(),
-                                cursor_line: meta.cursor_line,
-                                cursor_col: meta.cursor_col,
-                                scroll_top: meta.scroll_top,
-                                scroll_left: meta.scroll_left,
-                            });
                         }
+                        queue.push(RestoreLoad {
+                            path: PathBuf::from(path),
+                            tab: base_offset + tabs.len(),
+                            cursor_line: meta.cursor_line,
+                            cursor_col: meta.cursor_col,
+                            scroll_top: meta.scroll_top,
+                            scroll_left: meta.scroll_left,
+                        });
                     }
-                }
-                // ---- 干净命名页：占位 + 排队走既有加载管线 ----
-                (Some(path), None) => {
-                    if meta.dirty {
-                        // P31 超限节流页（置脏但心跳从未落其内容）：
-                        // 退回磁盘上次保存态，未存改动不可得——如实入汇总
-                        self.restore_failed += 1;
-                    }
-                    queue.push(RestoreLoad {
-                        path: PathBuf::from(path),
-                        tab: base_offset + tabs.len(),
-                        cursor_line: meta.cursor_line,
-                        cursor_col: meta.cursor_col,
-                        scroll_top: meta.scroll_top,
-                        scroll_left: meta.scroll_left,
-                    });
                 }
             }
             if append && tab.path.is_none() {
@@ -415,6 +441,12 @@ impl Editpad {
                 used_untitled.insert(number);
                 next_untitled = next_untitled.max(number.saturating_add(1));
             }
+            if let Some(n) = tab.untitled_num {
+                next_untitled = next_untitled.max(n.saturating_add(1));
+            }
+            if !is_deferred {
+                kept_tab_pos.push((i, base_offset + tabs.len()));
+            }
             tabs.push(tab);
         }
 
@@ -430,24 +462,23 @@ impl Editpad {
             self.active_tab = old_active.min(self.tabs.len() - 1);
         } else {
             self.tabs = tabs;
-            // P147：全部页超内存护栏被规划放弃时 `kept` 为空——必须补一个
-            // 空页保持「tabs 恒非空」不变式，否则下方 tabs[active_tab] 直接
-            // 越界（启动即崩，需手删快照目录才能恢复；触发场景：退出快照无
-            // 单页上限，文档编辑超 256MB 后正常退出，或干净页被外部增大）
-            if self.tabs.is_empty() {
-                let tab = self.fresh_tab();
-                self.tabs.push(tab);
+            // 激活页最后还原，按落地后的新位置解析：`manifest.active` 若落在
+            // 待载入页（超预算）或被丢弃页上，回退到第一个已载入页；一个已载入
+            // 页都没有时补一个空页并激活它（保持「tabs 恒非空」且活动页
+            // 永远是已载入页）。
+            let active_loaded = kept_tab_pos
+                .iter()
+                .find(|(manifest_idx, _)| *manifest_idx == manifest.active)
+                .map(|&(_, pos)| pos);
+            let first_loaded = kept_tab_pos.first().map(|&(_, pos)| pos);
+            match active_loaded.or(first_loaded) {
+                Some(pos) => self.active_tab = pos,
+                None => {
+                    let tab = self.fresh_tab();
+                    self.tabs.push(tab);
+                    self.active_tab = self.tabs.len() - 1;
+                }
             }
-            // 激活页最后还原，而且**按保留集里的新位置**解析。内存护栏可以把激活页
-            // **之前**的页整页弃掉（`plan_restore_order`＝先装激活页、其余按下标升序，
-            // 最后再把 `kept` 排序 ⇒ 落地顺序是清单下标的**子集**，不是同一串下标）。
-            // 改前这一句拿清单原始下标直接 `.min(len-1)`：第 0 页被弃而激活页本是第 1 页时，
-            // `active_tab` 指到清单第 2 页那份文档——选中的标签、标题栏与 `cur_handle`
-            // 一起错位，用户第一下键入落进他没选过的那一页（第 366 轮那条「判据只写在
-            // 汇点、没写在源头」的同族：`tabs` 已经换了一套坐标，当前页却还在问旧坐标）。
-            // 清单的 `active` 越界、或激活页**自己**超护栏被弃 ⇒ `position` 给不出落点，
-            // 一律落回第一页（改前那种情形指到**最后一页**＝随机指向某页）。
-            self.active_tab = kept.iter().position(|&i| i == manifest.active).unwrap_or(0);
         }
         self.cur_handle = self.tabs[self.active_tab].editor.clone();
         // 编号计数取「清单值」与「实际用号+1」的较大者
@@ -553,11 +584,22 @@ impl Editpad {
                 true,
             ));
         }
-        if self.restore_failed > 0 || self.restore_degraded > 0 || self.restore_dropped > 0 {
+        if self.restore_deferred > 0 {
+            notes.push(editpad_core::fmt_restore_deferred_note(
+                self.lang(),
+                self.restore_deferred,
+            ));
+        }
+        if self.restore_failed > 0
+            || self.restore_degraded > 0
+            || self.restore_dropped > 0
+            || self.restore_deferred > 0
+        {
             crate::diagnostics::log(crate::diagnostics::Event::SessionRestorePartial {
                 failed: self.restore_failed,
                 degraded: self.restore_degraded,
                 dropped: self.restore_dropped,
+                deferred: self.restore_deferred,
             });
         }
         if !notes.is_empty() {
@@ -570,8 +612,132 @@ impl Editpad {
         self.restore_failed = 0;
         self.restore_degraded = 0;
         self.restore_dropped = 0;
+        self.restore_deferred = 0;
     }
 
+    /// 尝试载入一个待载入页（用户重试、点击标签或明确确认时调用）。
+    ///
+    /// * 预算不够时只更新提示条，不改动该页状态；
+    /// * `allow_over_budget` 仅由“仍然载入”按钮传入（单页超限的唯一例外）；
+    /// * 快照读取失败保持待载入状态，仍可重试或确认丢弃；
+    /// * 载入成功后走普通切页入口成为活动页（该页已不再是 deferred）。
+    pub(crate) fn try_load_deferred(&mut self, tab_id: u64, allow_over_budget: bool) {
+        let Some(idx) = self.tabs.iter().position(|t| t.id == tab_id) else {
+            self.deferred_prompt = None;
+            return;
+        };
+        let Some(deferred) = self.tabs[idx].deferred.clone() else {
+            if self.deferred_prompt.is_some_and(|p| p.tab_id == tab_id) {
+                self.deferred_prompt = None;
+            }
+            if self.tabs.get(idx).is_some_and(|t| !t.is_deferred()) {
+                // 已经载入过：当作普通切页（不递归进入待载入分支）。
+                self.set_active_tab(idx);
+            }
+            return;
+        };
+        let used = self.tab_content_bytes();
+        let used_bytes = used as u64;
+        let estimate = deferred.estimate_bytes;
+        let cap = MULTI_TAB_MEM_CAP_BYTES;
+        let single_over = estimate > cap;
+        let fits = crate::session::mem_guard_allows(used, estimate, cap);
+        if !allow_over_budget && (single_over || !fits) {
+            self.deferred_prompt = Some(DeferredPrompt {
+                tab_id,
+                kind: if single_over {
+                    DeferredPromptKind::SingleOverBudget
+                } else {
+                    DeferredPromptKind::OverBudget
+                },
+                estimate_bytes: estimate,
+                used_bytes,
+            });
+            return;
+        }
+        let outcome = Self::apply_snapshot_page_with(
+            &mut self.tabs[idx],
+            &deferred.meta,
+            &deferred.dir,
+            &self.settings.syntax_overrides,
+        );
+        match outcome {
+            SnapshotApply::Applied { degraded } => {
+                self.tabs[idx].deferred = None;
+                self.deferred_prompt = None;
+                self.set_active_tab(idx);
+                if degraded {
+                    // 按需载入不经过恢复收尾汇总：这一页只恢复了较早快照的
+                    // 事实必须当场告知，不能因为「点开时才载入」就沉默。
+                    self.set_status(format!(
+                        "1{}",
+                        self.t(editpad_core::Key::StSessionRestoreDegradedSuffix)
+                    ));
+                }
+            }
+            SnapshotApply::Missing => {
+                self.deferred_prompt = Some(DeferredPrompt {
+                    tab_id,
+                    kind: DeferredPromptKind::ReadFailed,
+                    estimate_bytes: estimate,
+                    used_bytes: self.tab_content_bytes() as u64,
+                });
+            }
+        }
+    }
+
+    /// 请求丢弃一个待载入页：只切到二次确认提示条，不立即删。
+    pub(crate) fn request_deferred_discard(&mut self, tab_id: u64) {
+        let Some(estimate) = self
+            .tabs
+            .iter()
+            .find(|t| t.id == tab_id)
+            .and_then(|t| t.deferred.as_ref())
+            .map(|d| d.estimate_bytes)
+        else {
+            self.deferred_prompt = None;
+            return;
+        };
+        let used = self.tab_content_bytes() as u64;
+        self.deferred_prompt = Some(DeferredPrompt {
+            tab_id,
+            kind: DeferredPromptKind::DiscardConfirm,
+            estimate_bytes: estimate,
+            used_bytes: used,
+        });
+    }
+
+    /// 二次确认后的丢弃：移除待载入页；其快照文件不再进下一份清单，
+    /// 由下一次心跳/退出的 GC 回收。
+    pub(crate) fn confirm_deferred_discard(&mut self, tab_id: u64) {
+        let Some(idx) = self
+            .tabs
+            .iter()
+            .position(|t| t.id == tab_id && t.is_deferred())
+        else {
+            self.deferred_prompt = None;
+            return;
+        };
+        self.tabs.remove(idx);
+        if let Some(last) = self.ensure_nonempty_tabs() {
+            self.assign_untitled_num(last);
+        }
+        if self.deferred_prompt.is_some_and(|p| p.tab_id == tab_id) {
+            self.deferred_prompt = None;
+        }
+        self.reap_dead_pages_from_id_keyed_prompts();
+        self.clear_index_addressed_tab_ui();
+        // 恢复队列里存的是裸下标：与关页同一纪律，整体左移。
+        self.shift_restore_queue_after_removal(&[idx]);
+        self.realign_active_after_removal(&[idx]);
+        self.touch_manifest_stale();
+        self.cancel_find_scan();
+    }
+
+    /// 收起待载入页提示条（只撤提示，不改该页状态）。
+    pub(crate) fn dismiss_deferred_prompt(&mut self) {
+        self.deferred_prompt = None;
+    }
     /// 移除第 idx 个恢复占位页，并把队列中大于 idx 的目标下标整体前移
     /// （页面移除后，后续排队页的下标随之左移）。仅当该页仍是空净无名
     /// 占位页才动手——防误删恢复期间用户产生的内容。

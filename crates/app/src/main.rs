@@ -17,6 +17,7 @@ mod cli;
 mod cli_io;
 mod diagnostics;
 mod editor;
+mod file_history;
 #[cfg(test)]
 mod test_scratch;
 
@@ -293,6 +294,31 @@ enum Message {
     PaletteExecute,
     /// P129：鼠标点击面板某行 = 选中并立即执行
     PalettePick(usize),
+    /// 打开或切换命令面板（文件历史模式由 PaletteToggled 统一处理）
+    FileRestorePrevious,
+    /// 历史面板选中「恢复此版本」后的请求（版本 ID）
+    HistoryRestoreRequested(String),
+    /// 历史面板选中「只读查看副本」后的请求（版本 ID）
+    HistoryPreviewRequested(String),
+    /// 只读副本读取结束（成功得到内容与来源，或失败）。
+    HistoryPreviewFinished {
+        version_id: String,
+        outcome: crate::state::HistoryPreviewOutcome,
+    },
+    /// 恢复任务结束（含原生确认框取消、读盘/解码失败、成功得到的文档）。
+    HistoryRestoreFinished {
+        tab_id: u64,
+        expected_version: u64,
+        version_id: String,
+        outcome: crate::state::HistoryRestoreOutcome,
+    },
+    /// 请求清空当前文件或全部文件历史（先弹确认框）。
+    FileHistoryClearRequested(crate::state::HistoryClearScope),
+    /// 清空任务结束（含确认框取消与失败）。
+    FileHistoryClearFinished {
+        scope: crate::state::HistoryClearScope,
+        outcome: crate::state::HistoryClearOutcome,
+    },
     /// P398：打开/关闭文档统计卡片（只读模态；打开那一刻现算一份读数）
     StatsToggled,
     /// P130：切换当前页文件监视（F8；tail 跟随日志场景）
@@ -698,6 +724,18 @@ enum Message {
     /// 崩溃恢复提示条「丢弃」：连快照一起丢（P29 放弃语义同族），空白起步
     SessionRecoverDiscarded,
 
+    // ---------- 待载入页（恢复时超内存预算的未保存页） ----------
+    /// 重试载入指定页（按当前内存预算重新判定）；不足时只更新提示条。
+    DeferredLoadRequested(u64),
+    /// 用户明确确认后，绕过本次预算检查载入该页（单页超限的唯一出口）。
+    DeferredLoadAnyway(u64),
+    /// 请求丢弃：先切到二次确认提示条，不立即删。
+    DeferredDiscardRequested(u64),
+    /// 二次确认后的真正丢弃：移除待载入页，快照交下一拍 GC。
+    DeferredDiscardConfirmed(u64),
+    /// 收起待载入页提示条（不改变该页状态）。
+    DeferredPromptDismissed,
+
     /// 窗口关闭请求（X 按钮/Alt+F4）：dirty 时转确认条，否则直接关窗
     CloseRequested(window::Id),
     /// 确认条「保存并关闭」：落盘成功（Saved(Ok)）后执行真正的窗口关闭
@@ -763,6 +801,8 @@ enum Message {
     SettingsToggled,
     /// 自动保存开关（P18）翻转，写回设置
     SettingsAutosaveToggled(bool),
+    /// 本地文件历史开关翻转（只停新捕获，不删除已有历史）
+    SettingsFileHistoryToggled(bool),
     /// 自动保存防抖秒数增减（±1，clamp 后写回）
     SettingsAutosaveDelayDelta(i32),
     /// 「记住最近文件」开关（P20）翻转，写回设置

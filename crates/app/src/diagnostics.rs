@@ -47,6 +47,7 @@ pub(crate) enum Event {
         failed: usize,
         degraded: usize,
         dropped: usize,
+        deferred: usize,
     },
     SnapshotWriteFailed {
         phase: &'static str,
@@ -128,9 +129,10 @@ fn format_event(event: &Event, now: SystemTime) -> String {
             failed,
             degraded,
             dropped,
+            deferred,
         } => {
             format!(
-                "{head}session_restore_partial failed={failed} degraded={degraded} dropped={dropped}\n"
+                "{head}session_restore_partial failed={failed} degraded={degraded} dropped={dropped} deferred={deferred}\n"
             )
         }
         Event::SnapshotWriteFailed { phase } => {

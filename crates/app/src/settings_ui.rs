@@ -9,11 +9,11 @@ use iced::widget::column;
 pub(crate) use editpad_core::lang::{
     ROW_ABOUT_BUILD, ROW_ABOUT_HOMEPAGE, ROW_ABOUT_LICENSE, ROW_ABOUT_NAME, ROW_ABOUT_RENDERER,
     ROW_ABOUT_VERSION, ROW_AUTOSAVE, ROW_AUTOSAVE_DELAY, ROW_AUTO_PAIR, ROW_BACKUP_MODE,
-    ROW_CHANGE_STRIP, ROW_EDGE_COLUMN, ROW_EXIT_MODE, ROW_FONT_FAMILY, ROW_FONT_SIZE,
-    ROW_INDENT_GUIDES, ROW_LANGUAGE, ROW_PASTE_ALIGN_INDENT, ROW_REMEMBER_RECENT,
-    ROW_REMEMBER_SESSION, ROW_SHOW_LINE_ENDINGS, ROW_SHOW_WHITESPACE, ROW_SMART_INDENT,
-    ROW_SNAPSHOTS, ROW_SNAPSHOT_INTERVAL, ROW_TAB_BEHAVIOR, ROW_TAB_WIDTH, ROW_THEME,
-    ROW_WORD_WRAP,
+    ROW_CHANGE_STRIP, ROW_EDGE_COLUMN, ROW_EXIT_MODE, ROW_FILE_HISTORY, ROW_FILE_HISTORY_CLEAR,
+    ROW_FONT_FAMILY, ROW_FONT_SIZE, ROW_INDENT_GUIDES, ROW_LANGUAGE, ROW_PASTE_ALIGN_INDENT,
+    ROW_REMEMBER_RECENT, ROW_REMEMBER_SESSION, ROW_SHOW_LINE_ENDINGS, ROW_SHOW_WHITESPACE,
+    ROW_SMART_INDENT, ROW_SNAPSHOTS, ROW_SNAPSHOT_INTERVAL, ROW_TAB_BEHAVIOR, ROW_TAB_WIDTH,
+    ROW_THEME, ROW_WORD_WRAP,
 };
 
 /// 「正文字体」行的行键（控件匹配与字体挑选块挂载点共用同一常量）。
@@ -233,6 +233,18 @@ pub(crate) const SETTINGS_ROWS: &[StaticRow] = &[
         key: ROW_BACKUP_MODE,
         title: editpad_core::Key::RowBackupMode,
         desc: editpad_core::Key::RowBackupModeDesc,
+    },
+    StaticRow {
+        page: SettingsPage::Save,
+        key: ROW_FILE_HISTORY,
+        title: editpad_core::Key::RowFileHistory,
+        desc: editpad_core::Key::RowFileHistoryDesc,
+    },
+    StaticRow {
+        page: SettingsPage::Save,
+        key: ROW_FILE_HISTORY_CLEAR,
+        title: editpad_core::Key::ButtonClearHistory,
+        desc: editpad_core::Key::RowFileHistoryClearDesc,
     },
     StaticRow {
         page: SettingsPage::Session,
@@ -1083,6 +1095,24 @@ impl Editpad {
             .padding([3, 12])
             .style(chrome_button_style)
             .on_press(Message::SettingsBackupModeToggled)
+            .into(),
+            // 本地文件历史：关开关只停捕获，存量历史由下一行单独确认清空。
+            ROW_FILE_HISTORY => checkbox(s.enable_file_history)
+                .style(settings_checkbox_style)
+                .on_toggle(Message::SettingsFileHistoryToggled)
+                .into(),
+            ROW_FILE_HISTORY_CLEAR => button(
+                text(self.t(editpad_core::Key::ButtonClearHistory))
+                    .size(uipx)
+                    .font(uifont),
+            )
+            .padding([3, 12])
+            .style(chrome_button_style)
+            .on_press_maybe(
+                (!self.busy && self.file_history_store().is_some()).then_some(
+                    Message::FileHistoryClearRequested(crate::state::HistoryClearScope::All),
+                ),
+            )
             .into(),
             // ---- 会话与隐私 ----
             ROW_SHOW_WHITESPACE => checkbox(s.show_whitespace)

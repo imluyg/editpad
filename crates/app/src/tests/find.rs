@@ -1470,6 +1470,7 @@ fn fif_replace_all_writes_bak_then_saves_target() {
             skipped: 0,
             failed: 0,
             failed_paths: Vec::new(),
+            history_error: None,
         }
     );
     assert_eq!(std::fs::read_to_string(&a).unwrap(), "fox\nconcat\n");
@@ -1540,6 +1541,7 @@ fn fif_replace_all_skips_file_changed_after_preview() {
             skipped: 1,
             failed: 0,
             failed_paths: Vec::new(),
+            history_error: None,
         }
     );
     assert_eq!(
@@ -1858,6 +1860,7 @@ fn fif_replace_all_requires_preview_and_settles_once() {
         skipped: 0,
         failed: 0,
         failed_paths: Vec::new(),
+        history_error: None,
     };
     dispatch(&mut app, Message::FifReplaceAllDone(1, applied.clone()));
     assert!(!app.busy, "结算后放开护栏");
@@ -1889,6 +1892,7 @@ fn fif_replace_all_requires_preview_and_settles_once() {
                 skipped: 0,
                 failed: 1,
                 failed_paths: Vec::new(),
+                history_error: None,
             },
         ),
     );

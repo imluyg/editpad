@@ -60,6 +60,9 @@ fn unassigned_actions_are_visible_in_the_palette() {
         "tool_align_columns",
         // P402：全部保存（同样无默认键；文件菜单与命令面板都能到）
         "save_all",
+        // 本地文件历史：面板浏览与恢复上一版（同样无默认键）
+        "file_history",
+        "file_restore_previous",
         // 第 403 轮：转 Markdown 表格（同样无默认键）
         "tool_md_table",
         // 第 404 轮：显式分隔符对齐（逗号/分号/制表符；无默认键、只进面板）

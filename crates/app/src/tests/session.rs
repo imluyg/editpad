@@ -1917,16 +1917,16 @@ fn restore_plan_prioritizes_active_page_and_truncates_over_cap() {
     let dir = snapshot_scratch_dir("p30-plan");
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("f100.snap"), vec![0u8; 100]).unwrap();
-    fs::write(dir.join("f200.snap"), vec![0u8; 200]).unwrap();
+    fs::write(dir.join("s1-t1.snap"), vec![0u8; 200]).unwrap();
 
-    // t0 = 干净命名页（估算读其磁盘文件 100B）；t1 = 置脏页（快照 200B）；
+    // t0 = 干净命名页（估算读其磁盘文件 100B）；t1 = 置脏页（合法页快照 200B）；
     // t2 = 干净未命名页（空文档，0B）
     let manifest = |active: usize| editpad_core::snapshot::SessionManifest {
         generation: 1,
         tabs: vec![
             clean_named_tab(&dir.join("f100.snap").display().to_string()),
             editpad_core::snapshot::SessionTab {
-                file: Some("f200.snap".to_owned()),
+                file: Some("s1-t1.snap".to_owned()),
                 dirty: true,
                 ..clean_named_tab("")
             },
@@ -1941,18 +1941,28 @@ fn restore_plan_prioritizes_active_page_and_truncates_over_cap() {
     };
 
     // 宽松上限：全保
-    let (kept, dropped) = plan_restore_order(&manifest(0), &dir, u64::MAX);
-    assert_eq!((kept, dropped), (vec![0, 1, 2], 0));
+    let plan = plan_restore_order(&manifest(0), &dir, u64::MAX);
+    assert_eq!(
+        (plan.kept, plan.deferred, plan.dropped),
+        (vec![0, 1, 2], vec![], 0)
+    );
 
     // 250B 上限、激活页是 200B 快照页：先保激活页 → 100B 页出局
-    let (kept, dropped) = plan_restore_order(&manifest(1), &dir, 250);
-    assert_eq!((kept, dropped), (vec![1, 2], 1));
+    // （干净命名页没有未保存内容可守，按旧规则不恢复）
+    let plan = plan_restore_order(&manifest(1), &dir, 250);
+    assert_eq!(
+        (plan.kept, plan.deferred, plan.dropped),
+        (vec![1, 2], vec![], 1)
+    );
 
-    // 150B 上限、激活页是 200B 快照页：激活页自身超限同样出局
-    // （「先保激活页」是装填优先级，不是护栏豁免权），
-    // 随后 100B 页与空页照常装填
-    let (kept, dropped) = plan_restore_order(&manifest(1), &dir, 150);
-    assert_eq!((kept, dropped), (vec![0, 2], 1));
+    // 150B 上限、激活页是 200B 快照页：激活页自身超限不进 kept
+    // （「先保激活页」是装填优先级，不是护栏豁免权），但它置脏且带有效
+    // 快照 ⇒ 保留为待载入页而不是丢弃；随后 100B 页与空页照常装填
+    let plan = plan_restore_order(&manifest(1), &dir, 150);
+    assert_eq!(
+        (plan.kept, plan.deferred, plan.dropped),
+        (vec![0, 2], vec![1], 0)
+    );
 
     fs::remove_dir_all(&dir).ok();
 }
@@ -2000,22 +2010,24 @@ fn truncated_restore_activates_the_page_the_manifest_called_active() {
     let mut app = Editpad::default();
     let _ = app.restore_from_manifest(&dir, &manifest);
 
-    // 夹具自证：第 0 页确实被护栏弃掉，另两页按清单顺序落地
-    // （`restore_dropped` 在汇总交付时已被消费，所以这里读那句出声）
-    assert_eq!(app.tabs.len(), 2, "超护栏那页放弃恢复");
+    // 夹具自证：第 0 页超护栏，但置脏且带有效快照 ⇒ 保留为待载入占位；
+    // 另两页按清单顺序落地（`restore_deferred` 在汇总交付时已被消费，
+    // 所以这里读状态栏那句出声）
+    assert_eq!(app.tabs.len(), 3, "超护栏的未保存页保留为待载入占位");
+    assert!(app.tabs[0].is_deferred(), "清单第 0 页是待载入占位");
     assert!(
-        app.status.contains("超出内存护栏"),
-        "截断必须照旧出声，实得 {:?}",
+        app.status.contains("待载入"),
+        "待载入必须照旧出声，实得 {:?}",
         app.status
     );
     assert_eq!(
-        app.tabs[0].editor.borrow().doc.to_text(),
+        app.tabs[1].editor.borrow().doc.to_text(),
         "激活页正文",
-        "保留集＝清单下标的子集：清单第 1 页此刻落在下标 0"
+        "落地后清单第 1 页在下标 1（下标 0 是待载入占位）"
     );
 
     // 牙齿：当前页与输入落点都是清单里 active 指的那一页
-    assert_eq!(app.active_tab, 0, "改前实得 1 ⇒ 激活的是清单第 2 页");
+    assert_eq!(app.active_tab, 1, "改前实得 0 ⇒ 激活的是待载入占位或错页");
     assert_eq!(
         app.cur_handle.borrow().doc.to_text(),
         "激活页正文",
@@ -3827,14 +3839,32 @@ fn restore_with_all_pages_over_mem_cap_keeps_app_alive() {
 
     let mut app = Editpad::default();
     let _ = app.restore_from_manifest(&dir, &manifest);
-    // 收尾汇总会重置计数器，但超护栏事实必须如实进状态栏
+    // 收尾汇总会重置计数器，但待载入事实必须如实进状态栏
     assert!(
-        app.status.contains("超出内存护栏"),
-        "截断汇总应提示，实际 {:?}",
+        app.status.contains("待载入"),
+        "待载入汇总应提示，实际 {:?}",
         app.status
     );
-    assert_eq!(app.tabs.len(), 1, "全部放弃时补空页，tabs 恒非空");
-    assert!(app.tabs[0].editor.borrow().doc.is_empty());
+    assert_eq!(app.tabs.len(), 2, "待载入占位 + 补出的空活动页");
+    assert!(app.tabs[0].is_deferred(), "置脏超限页保留为待载入占位");
+    assert!(app.tabs[0].dirty, "占位仍是置脏页，不能当干净页丢掉");
+    assert!(
+        app.tabs[0]
+            .deferred
+            .as_ref()
+            .and_then(|d| d.meta.file.as_ref())
+            == manifest.tabs[0].file.as_ref(),
+        "占位必须保留原快照引用"
+    );
+    assert!(
+        app.tabs[0].editor.borrow().doc.is_empty(),
+        "待载入占位的编辑器此刻是空的（正文仍在快照里）"
+    );
+    assert!(
+        app.tabs[1].editor.borrow().doc.is_empty(),
+        "活动页是补出的空页"
+    );
+    assert_eq!(app.active_tab, 1, "活动页必须落在已载入页");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -4379,4 +4409,519 @@ fn snapshot_close_waits_for_inflight_heartbeat_before_final_manifest() {
         "退出后不应再产生新的心跳清单代次"
     );
     std::fs::remove_dir_all(&dir).ok();
+}
+
+// ---------- 待载入页（恢复时超出内存护栏的未保存页） ----------
+
+/// 一份「一页已载入 + 一页待载入」的会话夹具：
+/// 页 0 = 置脏未命名页（快照在预算内，恢复时同步载入并成为活动页）；
+/// 页 1 = 置脏命名页（快照用稀疏文件撑到 256 MiB + 1，恢复规划判为待载入）。
+/// 稀疏文件只改元数据长度，恢复期不读它的内容，瞬间构造且不写真实字节。
+fn deferred_session_fixture(tag: &str) -> (PathBuf, editpad_core::snapshot::SessionManifest) {
+    let dir = snapshot_scratch_dir(tag);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let loaded = editpad_core::snapshot::SessionTab {
+        path: None,
+        untitled_num: Some(1),
+        dirty: true,
+        ..clean_named_tab("")
+    };
+    let deferred = editpad_core::snapshot::SessionTab {
+        path: Some("C:/work/deferred.txt".to_owned()),
+        cursor_line: 1,
+        cursor_col: 2,
+        scroll_top: 1.0,
+        wrap_override: Some(true),
+        font_size_override: Some(16.0),
+        encoding_label: Some("GB18030".to_owned()),
+        dirty: true,
+        ..clean_named_tab("")
+    };
+    let manifest = editpad_core::snapshot::write_session(
+        &dir,
+        &[
+            editpad_core::snapshot::SessionPage {
+                tab: loaded,
+                doc: editpad_core::Document::from_str("loaded content"),
+            },
+            editpad_core::snapshot::SessionPage {
+                tab: deferred,
+                doc: editpad_core::Document::from_str("deferred content\nsecond line\nthird line"),
+            },
+        ],
+        0,
+        2,
+    )
+    .expect("写会话夹具");
+    let file = manifest.tabs[1].file.clone().expect("置脏页有快照");
+    std::fs::File::options()
+        .write(true)
+        .open(dir.join(&file))
+        .unwrap()
+        .set_len(crate::session::MULTI_TAB_MEM_CAP_BYTES + 1)
+        .unwrap();
+    (dir, manifest)
+}
+
+fn deferred_restored_app(
+    dir: &Path,
+    manifest: &editpad_core::snapshot::SessionManifest,
+) -> (Editpad, u64) {
+    let mut app = Editpad::default();
+    let _ = app.restore_from_manifest(dir, manifest);
+    assert_eq!(app.tabs.len(), 2, "夹具：一页已载入 + 一页待载入");
+    assert!(!app.tabs[0].is_deferred(), "页 0 在预算内应正常载入");
+    assert!(app.tabs[1].is_deferred(), "页 1 超预算应保留为待载入占位");
+    let id = app.tabs[1].id;
+    (app, id)
+}
+
+fn snapshot_asset_names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".snap") || n.ends_with(".dlt"))
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn restore_keeps_over_budget_unsaved_page_as_deferred_without_occupying_memory() {
+    let (dir, manifest) = deferred_session_fixture("deferred-restore");
+    let (app, _id) = deferred_restored_app(&dir, &manifest);
+    assert_eq!(app.tabs.len(), 2, "待载入页仍占一个标签位");
+    assert_eq!(app.active_tab, 0, "活动页必须是已载入页");
+    assert_eq!(
+        app.tabs[0].editor.borrow().doc.to_text(),
+        "loaded content",
+        "预算内的页照常恢复"
+    );
+    assert_eq!(
+        app.tab_content_bytes(),
+        "loaded content".len(),
+        "待载入页的正文不在内存里，不占内存护栏预算"
+    );
+    let deferred = app.tabs[1].deferred.as_ref().expect("夹具前提");
+    assert_eq!(deferred.meta.file, manifest.tabs[1].file);
+    assert_eq!(
+        deferred.estimate_bytes,
+        crate::session::MULTI_TAB_MEM_CAP_BYTES + 1
+    );
+    assert!(app.tabs[1].dirty, "待载入页仍是未保存页");
+    assert!(
+        app.tabs[1].editor.borrow().doc.is_empty(),
+        "占位编辑器不带入正文"
+    );
+    assert!(app.deferred_prompt.is_none(), "恢复本身不主动弹操作提示条");
+    assert!(
+        app.status.contains("待载入"),
+        "恢复汇总应说明保留了待载入页，实际 {:?}",
+        app.status
+    );
+    let _ = ViewTree::layout_default(&app);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn deferred_page_survives_heartbeat_exit_and_repeated_restore() {
+    let (dir, manifest) = deferred_session_fixture("deferred-survive");
+    let (mut app, _id) = deferred_restored_app(&dir, &manifest);
+    let file = manifest.tabs[1].file.clone().unwrap();
+    let journal = manifest.tabs[1].journal.clone();
+
+    // 拍 1：编辑活动页触发心跳（真写盘），待载入页只应以 Pin 引用出现在新清单。
+    dispatch(&mut app, Message::Edit(EditOp::InsertText("x".into())));
+    let outcome = app.run_heartbeat_cycle(&dir).expect("置脏活动页应触发心跳");
+    assert!(outcome.result.is_ok(), "心跳应成功：{:?}", outcome.result);
+    let m1 = editpad_core::snapshot::read_manifest(&dir).expect("心跳清单可解析");
+    assert!(!m1.clean_exit);
+    assert_eq!(m1.tabs.len(), 2, "待载入页必须留在清单里");
+    assert_eq!(m1.tabs[1].path.as_deref(), Some("C:/work/deferred.txt"));
+    assert!(m1.tabs[1].dirty);
+    assert_eq!(
+        m1.tabs[1].file.as_deref(),
+        Some(file.as_str()),
+        "必须继续引用原快照文件"
+    );
+    assert_eq!(m1.tabs[1].journal, journal, "必须保留原增量段引用");
+    assert!(dir.join(&file).exists(), "被 Pin 的快照文件不得被 GC 删除");
+    assert_eq!(
+        snapshot_asset_names(&dir).len(),
+        2,
+        "旧活动页快照应被回收，只剩活动页与待载入页两份资产"
+    );
+
+    // 退出：clean_exit 清单同样 Pin 待载入页。
+    let _ = app.handle_close_request(iced::window::Id::unique(), Some(dir.clone()));
+    let m2 = editpad_core::snapshot::read_manifest(&dir).expect("退出清单可解析");
+    assert!(m2.clean_exit);
+    assert_eq!(m2.tabs.len(), 2);
+    assert_eq!(m2.tabs[1].file.as_deref(), Some(file.as_str()));
+    assert!(dir.join(&file).exists(), "退出后待载入页快照仍在");
+    assert_eq!(snapshot_asset_names(&dir).len(), 2);
+
+    // 再启动一轮：待载入页仍在，内容未丢；再编辑一次后又能心跳。
+    let mut app2 = Editpad::default();
+    let _ = app2.restore_from_manifest(&dir, &m2);
+    assert_eq!(app2.tabs.len(), 2);
+    assert!(app2.tabs[1].is_deferred(), "再次恢复仍为待载入页");
+    assert_eq!(
+        app2.tabs[0].editor.borrow().doc.to_text(),
+        "xloaded content"
+    );
+    dispatch(&mut app2, Message::Edit(EditOp::InsertText("y".into())));
+    let outcome2 = app2.run_heartbeat_cycle(&dir).expect("第二轮心跳");
+    assert!(outcome2.result.is_ok());
+    let m3 = editpad_core::snapshot::read_manifest(&dir).unwrap();
+    assert_eq!(m3.tabs[1].file.as_deref(), Some(file.as_str()));
+    assert!(dir.join(&file).exists(), "多轮心跳后仍保留唯一的待载入快照");
+    assert_eq!(snapshot_asset_names(&dir).len(), 2);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn deferred_discard_needs_confirmation_and_is_gc_collected_after_commit() {
+    let (dir, manifest) = deferred_session_fixture("deferred-discard");
+    let (mut app, id) = deferred_restored_app(&dir, &manifest);
+    let file = manifest.tabs[1].file.clone().unwrap();
+
+    dispatch(&mut app, Message::DeferredDiscardRequested(id));
+    let prompt = app.deferred_prompt.expect("请求丢弃先出二次确认");
+    assert_eq!(prompt.tab_id, id);
+    assert_eq!(
+        prompt.kind,
+        crate::state::DeferredPromptKind::DiscardConfirm
+    );
+    assert_eq!(app.tabs.len(), 2, "二次确认前不得移除");
+    assert!(dir.join(&file).exists(), "二次确认前不得删文件");
+
+    dispatch(&mut app, Message::DeferredPromptDismissed);
+    assert!(app.deferred_prompt.is_none());
+    assert!(app.tabs[1].is_deferred(), "收起提示不改变该页状态");
+    assert!(dir.join(&file).exists());
+
+    dispatch(&mut app, Message::DeferredDiscardRequested(id));
+    dispatch(&mut app, Message::DeferredDiscardConfirmed(id));
+    assert_eq!(app.tabs.len(), 1, "确认后移除待载入占位");
+    assert_eq!(app.active_tab, 0, "活动页仍是已载入页");
+    assert!(app.deferred_prompt.is_none());
+    assert!(app.tabs.iter().all(|t| !t.is_deferred()));
+    assert!(
+        dir.join(&file).exists(),
+        "移除本身不删文件，交下一拍提交回收"
+    );
+
+    let outcome = app
+        .run_heartbeat_cycle(&dir)
+        .expect("丢弃推进清单过期代次，应触发提交");
+    assert!(outcome.result.is_ok(), "提交应成功：{:?}", outcome.result);
+    let after = editpad_core::snapshot::read_manifest(&dir).expect("提交后清单可解析");
+    assert_eq!(after.tabs.len(), 1);
+    assert!(after
+        .tabs
+        .iter()
+        .all(|t| t.path.as_deref() != Some("C:/work/deferred.txt")));
+    assert!(
+        !dir.join(&file).exists(),
+        "不再被清单引用的待载入快照应由 GC 回收"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn deferred_page_loads_restoring_content_view_and_encoding_preferences() {
+    let (dir, manifest) = deferred_session_fixture("deferred-load");
+    let (mut app, id) = deferred_restored_app(&dir, &manifest);
+    let file = manifest.tabs[1].file.clone().unwrap();
+    let text = "deferred content\nsecond line\nthird line";
+    // 稀疏文件只是把页推进待载入态的夹具；载入路径改读这份真实小快照。
+    std::fs::write(dir.join(&file), text).unwrap();
+    let small = std::fs::metadata(dir.join(&file)).unwrap().len();
+    app.tabs[1]
+        .deferred
+        .as_mut()
+        .expect("仍为待载入")
+        .estimate_bytes = small;
+
+    dispatch(&mut app, Message::DeferredLoadRequested(id));
+    assert!(!app.tabs[1].is_deferred(), "预算足够后按需载入应成功");
+    assert_eq!(app.active_tab, 1, "载入成功后成为活动页");
+    assert_eq!(app.tabs[1].editor.borrow().doc.to_text(), text);
+    assert!(app.tabs[1].dirty, "仍是未保存页");
+    assert_eq!(
+        app.tabs[1].path.as_deref(),
+        Some(Path::new("C:/work/deferred.txt"))
+    );
+    assert_eq!(app.tabs[1].encoding_label, "GB18030");
+    assert_eq!(
+        app.tabs[1].source_encoding,
+        editpad_core::TextEncoding::from_label("GB18030")
+    );
+    assert_eq!(app.tabs[1].wrap_override, Some(true));
+    assert_eq!(app.tabs[1].font_size_override, Some(16.0));
+    assert!(
+        app.tabs[1].pinned_snapshot.is_none(),
+        "未降级载入不需要过渡 Pin"
+    );
+    assert!(
+        app.tabs[1].heartbeat_snap.is_some(),
+        "未降级载入接管 base 账目"
+    );
+    assert!(app.deferred_prompt.is_none());
+    assert_eq!(
+        app.cur_handle.borrow().cursor,
+        crate::editor::CursorPos { line: 1, col: 2 },
+        "光标回到清单记录的位置"
+    );
+    let _ = ViewTree::layout_default(&app);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn deferred_load_over_budget_prompts_and_single_over_requires_explicit_confirm() {
+    let (dir, manifest) = deferred_session_fixture("deferred-budget");
+    let (mut app, id) = deferred_restored_app(&dir, &manifest);
+    let file = manifest.tabs[1].file.clone().unwrap();
+    let cap = crate::session::MULTI_TAB_MEM_CAP_BYTES;
+
+    // 通常超预算：单页估算在上限内，但其它页已占用的字节让它装不下。
+    app.tabs[1]
+        .deferred
+        .as_mut()
+        .expect("仍为待载入")
+        .estimate_bytes = cap;
+    dispatch(&mut app, Message::DeferredLoadRequested(id));
+    let prompt = app.deferred_prompt.expect("预算不足只出提示条");
+    assert_eq!(prompt.tab_id, id);
+    assert_eq!(prompt.kind, crate::state::DeferredPromptKind::OverBudget);
+    assert_eq!(prompt.estimate_bytes, cap);
+    assert_eq!(prompt.used_bytes, app.tab_content_bytes() as u64);
+    assert!(app.tabs[1].is_deferred(), "预算不足不得搬运或移除该页");
+    assert!(
+        app.tabs[1].editor.borrow().doc.is_empty(),
+        "提示条不得偷读快照"
+    );
+    assert_eq!(app.active_tab, 0, "活动页保持原页");
+    assert!(dir.join(&file).exists());
+    let _ = ViewTree::layout_default(&app);
+
+    dispatch(&mut app, Message::DeferredPromptDismissed);
+    assert!(app.deferred_prompt.is_none());
+    assert!(app.tabs[1].is_deferred(), "收起提示不改状态");
+
+    // 单页自身超限：同样只出提示，且只接受明确的「仍然载入」。
+    let text = "single page content";
+    std::fs::write(dir.join(&file), text).unwrap();
+    app.tabs[1]
+        .deferred
+        .as_mut()
+        .expect("仍为待载入")
+        .estimate_bytes = cap + 1;
+    dispatch(&mut app, Message::DeferredLoadRequested(id));
+    let prompt = app.deferred_prompt.expect("单页超限应出提示条");
+    assert_eq!(
+        prompt.kind,
+        crate::state::DeferredPromptKind::SingleOverBudget
+    );
+    assert_eq!(prompt.estimate_bytes, cap + 1);
+    assert!(app.tabs[1].is_deferred(), "未明确确认不得载入单页超限页");
+    assert_eq!(app.active_tab, 0);
+    assert!(app.tabs[1].editor.borrow().doc.is_empty());
+
+    dispatch(&mut app, Message::DeferredLoadAnyway(id));
+    assert!(!app.tabs[1].is_deferred(), "明确确认后才载入");
+    assert_eq!(app.active_tab, 1);
+    assert_eq!(app.tabs[1].editor.borrow().doc.to_text(), text);
+    assert!(app.deferred_prompt.is_none());
+    let _ = ViewTree::layout_default(&app);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn deferred_load_failure_keeps_placeholder_and_clicking_tab_does_not_switch() {
+    let (dir, manifest) = deferred_session_fixture("deferred-read-failed");
+    let (mut app, id) = deferred_restored_app(&dir, &manifest);
+    let file = manifest.tabs[1].file.clone().unwrap();
+    // 快照丢失 + 估算在预算内：点击/载入会真的尝试读取并失败。
+    std::fs::remove_file(dir.join(&file)).unwrap();
+    app.tabs[1]
+        .deferred
+        .as_mut()
+        .expect("仍为待载入")
+        .estimate_bytes = 64;
+
+    dispatch(&mut app, Message::SwitchTab(1));
+    let prompt = app.deferred_prompt.expect("读取失败应留提示条");
+    assert_eq!(prompt.tab_id, id);
+    assert_eq!(prompt.kind, crate::state::DeferredPromptKind::ReadFailed);
+    assert!(app.tabs[1].is_deferred(), "读取失败保持待载入状态");
+    assert_eq!(app.active_tab, 0, "切页不得停在未载入的空占位上");
+    assert!(
+        !app.tabs[0].editor.borrow().doc.is_empty(),
+        "活动页仍是原来的已载入页"
+    );
+    let _ = ViewTree::layout_default(&app);
+
+    // 修复快照后从提示条重试载入成功。
+    let text = "recovered deferred";
+    std::fs::write(dir.join(&file), text).unwrap();
+    let small = std::fs::metadata(dir.join(&file)).unwrap().len();
+    app.tabs[1]
+        .deferred
+        .as_mut()
+        .expect("仍为待载入")
+        .estimate_bytes = small;
+    dispatch(&mut app, Message::DeferredLoadRequested(id));
+    assert!(!app.tabs[1].is_deferred());
+    assert_eq!(app.active_tab, 1, "重试成功后切到该页");
+    assert_eq!(app.tabs[1].editor.borrow().doc.to_text(), text);
+    assert!(app.deferred_prompt.is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn degraded_deferred_load_stays_pinned_until_next_full_snapshot_succeeds() {
+    let (dir, mut manifest) = deferred_session_fixture("deferred-degraded");
+    // 清单引用一个缺失的增量段：载入后只能取 base 有效前缀（降级）。
+    manifest.tabs[1].journal = vec!["s9999-t1.dlt".to_owned()];
+    let (mut app, id) = deferred_restored_app(&dir, &manifest);
+    let old_file = manifest.tabs[1].file.clone().unwrap();
+    let text = "deferred content\nsecond line\nthird line";
+    std::fs::write(dir.join(&old_file), text).unwrap();
+    let small = std::fs::metadata(dir.join(&old_file)).unwrap().len();
+    app.tabs[1]
+        .deferred
+        .as_mut()
+        .expect("仍为待载入")
+        .estimate_bytes = small;
+
+    dispatch(&mut app, Message::DeferredLoadRequested(id));
+    assert!(!app.tabs[1].is_deferred());
+    assert_eq!(app.active_tab, 1);
+    assert_eq!(app.tabs[1].editor.borrow().doc.to_text(), text);
+    assert!(
+        app.tabs[1].pinned_snapshot.is_some(),
+        "降级载入后必须挂过渡保护引用，直到新整页快照落盘"
+    );
+    assert!(
+        app.tabs[1].heartbeat_snap.is_none(),
+        "降级载入不得把旧账目当成已提交影子"
+    );
+    assert!(
+        app.status.contains("只恢复到了较早的快照"),
+        "按需载入的降级结果也必须当场告知，实际 {:?}",
+        app.status
+    );
+
+    let outcome = app
+        .run_heartbeat_cycle(&dir)
+        .expect("过渡 Pin 页下一拍应入选整页重写");
+    assert!(
+        outcome.result.is_ok(),
+        "整页重写应成功：{:?}",
+        outcome.result
+    );
+    let after = editpad_core::snapshot::read_manifest(&dir).expect("新清单可解析");
+    assert!(
+        app.tabs[1].pinned_snapshot.is_none(),
+        "新快照成功后释放过渡 Pin"
+    );
+    assert!(app.tabs[1].heartbeat_snap.is_some());
+    assert!(
+        after.tabs[1].journal.is_empty(),
+        "整页重写后不再引用损坏的旧增量段"
+    );
+    let new_file = after.tabs[1].file.clone().expect("新清单引用新整页快照");
+    assert_ne!(new_file, old_file, "必须写出新代次的整页快照");
+    assert!(dir.join(&new_file).exists());
+    assert!(
+        !dir.join(&old_file).exists(),
+        "旧 base 不再被引用，应被 GC 回收"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn deferred_pages_are_guarded_from_save_autosave_and_close_paths() {
+    let (dir, manifest) = deferred_session_fixture("deferred-guards");
+    let (mut app, id) = deferred_restored_app(&dir, &manifest);
+    let file = manifest.tabs[1].file.clone().unwrap();
+    let original_len = std::fs::metadata(dir.join(&file)).unwrap().len();
+
+    // 1) 直接保存 / 另存为都被拒，快照与目标文件均不被改写。
+    let (_, started) = app.save_page(1, false);
+    assert!(!started, "待载入页不得启动保存");
+    assert!(
+        app.status.contains("尚未载入"),
+        "必须说明不能保存，实际 {:?}",
+        app.status
+    );
+    assert_eq!(
+        std::fs::metadata(dir.join(&file)).unwrap().len(),
+        original_len,
+        "拒绝保存不得改动快照"
+    );
+    let target = dir.join("must_not_be_written.txt");
+    let (_, started) = app.save_page_as(1, &target);
+    assert!(!started, "待载入页不得启动另存为");
+    assert!(!target.exists(), "另存为目标不得被创建");
+    assert!(
+        !app.tab_autosave_ready(1),
+        "自动保存不得把待载入占位当成脏页写盘"
+    );
+
+    // 2) 全部保存：队列为空但有未保存待载入页 ⇒ 状态栏点名，绝不报成功。
+    dispatch(&mut app, Message::SaveAllRequested);
+    assert!(
+        app.status.contains("未能保存"),
+        "全部保存必须点名待载入页，实际 {:?}",
+        app.status
+    );
+    assert_eq!(app.tabs.len(), 2);
+    assert!(app.tabs[1].is_deferred());
+    assert_eq!(
+        std::fs::metadata(dir.join(&file)).unwrap().len(),
+        original_len
+    );
+
+    // 3) 单页关闭条：没有保存出口；强行派发保存消息也被拒。
+    dispatch(&mut app, Message::CloseTabAt(1));
+    assert_eq!(app.close_confirm_idx(), Some(1));
+    dispatch(&mut app, Message::CloseTabSave(1));
+    assert!(
+        app.status.contains("尚未载入"),
+        "保存并关闭必须拒绝，实际 {:?}",
+        app.status
+    );
+    assert!(app.tabs.get(1).is_some_and(|t| t.is_deferred()));
+    dispatch(&mut app, Message::CancelCloseTab);
+    assert_eq!(app.close_confirm_idx(), None);
+
+    // 4) 非快照退出模式下的窗口关闭：任一待载入页阻止「保存并关闭」，
+    //    转为二次确认丢弃（可取消后先载入），不得静默丢未保存内容。
+    app.settings.exit_mode = editpad_core::EXIT_MODE_ASK.to_owned();
+    let _ = app.handle_close_request(iced::window::Id::unique(), Some(dir.clone()));
+    assert!(app.confirm_visible, "ASK 模式下有待载入脏页应出关窗确认条");
+    dispatch(&mut app, Message::ConfirmSaveAndClose);
+    assert!(!app.confirm_visible, "被拦下后确认条应关闭");
+    assert!(!app.pending_close, "不得留下待关窗标记");
+    assert_eq!(app.tabs.len(), 2, "不得静默丢弃或关闭");
+    assert!(app.tabs.get(1).is_some_and(|t| t.is_deferred()));
+    let prompt = app.deferred_prompt.expect("应转为丢弃二次确认");
+    assert_eq!(prompt.tab_id, id);
+    assert_eq!(
+        prompt.kind,
+        crate::state::DeferredPromptKind::DiscardConfirm
+    );
+    assert!(
+        app.status.contains("无法直接保存并关闭"),
+        "必须解释阻塞原因，实际 {:?}",
+        app.status
+    );
+    assert!(dir.join(&file).exists(), "被拦下时快照文件保持原样");
+    let _ = ViewTree::layout_default(&app);
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -558,6 +558,7 @@ impl Editpad {
             Message::SaveConflict(tab_id) => {
                 self.busy = false;
                 self.pending_backup_notice = None;
+                self.pending_history_error = None;
                 self.pending_save_as = self.pending_save_as.take().filter(|(id, _)| *id != tab_id);
                 self.pending_close = false;
                 if self.pending_close_tab == Some(tab_id) {
@@ -585,6 +586,7 @@ impl Editpad {
             Message::SaveAsConflict(tab_id) => {
                 self.busy = false;
                 self.pending_backup_notice = None;
+                self.pending_history_error = None;
                 self.pending_save_as = self.pending_save_as.take().filter(|(id, _)| *id != tab_id);
                 self.pending_close = false;
                 if self.pending_close_tab_save_as == Some(tab_id) {
@@ -610,6 +612,11 @@ impl Editpad {
                 // 落到哪一页无关；留在场上就会被之后一次没有产生备份的保存补显出
                 // 来——报的是另一个文件的旧版，而这一次磁盘上根本没有旧版可备份。
                 let backup_note = self.pending_backup_notice.take();
+                // 历史写入错误与备份提示一样，在定位发起页之前取走，
+                // 不能留到下一次无关保存才冒出来。
+                let history_notice = self
+                    .take_history_error()
+                    .map(|err| format!("{}{err}", self.t(editpad_core::Key::StHistoryFailed)));
                 // P146 路由：按发起页 id 归账——保存异步期间切页/关页，
                 // 曾按「完成时刻的活动页」记账（错清别页置脏标记 → 关页
                 // 不再弹确认 → 未保存内容无声丢失）。
@@ -619,6 +626,9 @@ impl Editpad {
                     self.pending_close = false;
                     if self.pending_close_tab_save_as == Some(tab_id) {
                         self.pending_close_tab_save_as = None;
+                    }
+                    if let Some(text) = history_notice {
+                        self.set_status_error(text);
                     }
                     // P402：批量保存里这一页被关掉——它已经写盘了（计入成功），
                     // 队列继续走下一页
@@ -634,6 +644,11 @@ impl Editpad {
                 // 也重记成新文件的戳（P63 那条按目标重记戳的语义由此承接）。
                 if let Some((_, path)) = save_as {
                     let tab = &mut self.tabs[idx];
+                    // 只读历史副本经「另存为」带走后转成普通页：清掉预览标记
+                    // 并解除临时只读，之后它参与会话/自动保存等常规逻辑。
+                    if tab.history_preview.take().is_some() {
+                        tab.editor.borrow_mut().read_only = false;
+                    }
                     tab.path = Some(path.clone());
                     // P133：相对路径链接的解析基准 = 本页文件所在目录
                     tab.editor
@@ -676,6 +691,11 @@ impl Editpad {
                         batch.notes.push(text.clone());
                     }
                     self.set_status(text);
+                } else if let Some(text) = history_notice {
+                    if let Some(batch) = self.save_all.as_mut() {
+                        batch.notes.push(text.clone());
+                    }
+                    self.set_status_error(text);
                 } else if let Some(text) = backup_note {
                     self.set_status(text);
                 } else if self.save_all.is_none() {
@@ -695,7 +715,9 @@ impl Editpad {
                     ) && self.settings.exit_mode
                         == editpad_core::EXIT_MODE_SNAPSHOT;
                     if !snapshot_exit {
-                        if let Some(next) = self.tabs.iter().position(|t| t.dirty) {
+                        if let Some(next) =
+                            self.tabs.iter().position(|t| t.dirty && !t.is_deferred())
+                        {
                             self.pending_close = true;
                             self.set_active_tab(next);
                             // 未命名置脏页要交给另存为对话框——`save()` 对它直接
@@ -706,6 +728,18 @@ impl Editpad {
                                 Some(_) => self.save(),
                                 None => self.save_as_dialog(),
                             };
+                        }
+                        // 已载入的脏页都存完后仍有待载入页：它们无法靠保存路径落盘，
+                        // 不能直接关窗丢内容；转为逐页丢弃确认（用户可取消并先载入）。
+                        if let Some(deferred_id) =
+                            self.tabs.iter().find(|t| t.is_deferred()).map(|t| t.id)
+                        {
+                            self.pending_close = false;
+                            self.request_deferred_discard(deferred_id);
+                            self.set_status_error(
+                                self.t(editpad_core::Key::StDeferredCloseBlocked).to_owned(),
+                            );
+                            return Task::none();
                         }
                     }
                     // P146：仅当保存的仍是当前活动页才延续关窗——保存期间
@@ -742,6 +776,8 @@ impl Editpad {
             }
             Message::Saved(tab_id, _, Err(error)) => {
                 self.busy = false;
+                // 保存本身失败时不拿历史错误去抢状态栏；投递槽只清账。
+                self.pending_history_error = None;
                 // 失败不改路径/标签/源编码/显式偏好；只把在途保存编码账清掉，
                 // 免得下一次无关成功回报认领它。
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
@@ -1117,6 +1153,7 @@ impl Editpad {
             Message::TabSaveConflict(tab_id) => {
                 self.busy = false;
                 self.pending_backup_notice = None;
+                self.pending_history_error = None;
                 if self.pending_close_tab == Some(tab_id) {
                     self.pending_close_tab = None;
                 }
@@ -1135,6 +1172,9 @@ impl Editpad {
                 // 写前备份提示随本条回报一并取走（无论落到哪个分支都不该
                 // 留到下一次保存才冒出来），只在「没有其他话要说」时补显
                 let backup_note = self.pending_backup_notice.take();
+                let history_notice = self
+                    .take_history_error()
+                    .map(|err| format!("{}{err}", self.t(editpad_core::Key::StHistoryFailed)));
                 // P146：按发起页 id 定位——存盘期间页集合变动导致的下标
                 // 漂移不再让「保存并关闭」落到别的页上（版本巧合时曾把
                 // 无关的置脏页静默移除、内容无声丢弃）
@@ -1167,9 +1207,13 @@ impl Editpad {
                                 self.cancel_find_scan();
                             }
                             self.pending_close_tab = None;
-                            if let Some(text) = backup_note {
+                            if let Some(text) = history_notice {
+                                self.set_status_error(text);
+                            } else if let Some(text) = backup_note {
                                 self.set_status(text);
                             }
+                        } else if let Some(text) = history_notice {
+                            self.set_status_error(text);
                         } else {
                             self.set_status(
                                 self.t(editpad_core::Key::StCancelledAutoClose).to_owned(),
@@ -1380,6 +1424,15 @@ impl Editpad {
         tab: usize,
         encoding: Option<editpad_core::TextEncoding>,
     ) -> Task<Message> {
+        // 待载入占位页不能被加载管线覆盖（正文仍在它自己的快照里）：
+        // 先让用户按内存预算载入它，或明确丢弃后再做别的。
+        if let Some(target) = self.tabs.get(tab) {
+            if target.is_deferred() {
+                let id = target.id;
+                self.try_load_deferred(id, false);
+                return Task::none();
+            }
+        }
         if !self.load_channel_available() {
             return Task::none();
         }
@@ -1474,6 +1527,8 @@ impl Editpad {
         });
         self.progress = Some((0, 0));
         self.enter_busy();
+        // 每次保存只有一个在途任务；先把上一轮的历史投递槽作废。
+        self.pending_history_error = None;
         id
     }
 
@@ -1587,6 +1642,11 @@ impl Editpad {
         if let Some(idx) = self.tab_already_open(&path) {
             if idx != self.active_tab {
                 self.set_active_tab(idx);
+            }
+            // 目标页是待载入页且这次没能载入（预算不足/读取失败）：提示条已出，
+            // 它仍不是活动页——后续跳转/重载绝不能在别的页上继续执行。
+            if self.tabs.get(idx).is_none_or(|t| t.is_deferred()) {
+                return Task::none();
             }
             // 干净页且磁盘已经变了：切过去并静默重载（与外部改动巡检同口径）；
             // 脏页只切页，绝不弹「放弃并打开」——没有要被丢弃的新文档。
@@ -1815,18 +1875,32 @@ impl Editpad {
             // 兜底：批量在途却 busy=false（正常情况下不存在）——别叠第二份账
             return Task::none();
         }
+        // 待载入页不参与批量保存（没有在内存里的正文）；单独计数并在汇总里点名，
+        // 绝不把“跳过”报成“没有要保存的内容”或“已保存”。
+        let deferred = self
+            .tabs
+            .iter()
+            .filter(|t| t.dirty && t.is_deferred())
+            .count();
         let unnamed = self
             .tabs
             .iter()
-            .filter(|t| t.dirty && t.path.is_none())
+            .filter(|t| t.dirty && !t.is_deferred() && t.path.is_none())
             .count();
         let queue: Vec<u64> = self
             .tabs
             .iter()
-            .filter(|t| t.dirty && t.path.is_some())
+            .filter(|t| t.dirty && !t.is_deferred() && t.path.is_some())
             .map(|t| t.id)
             .collect();
         if queue.is_empty() {
+            if deferred > 0 {
+                self.set_status_error(editpad_core::fmt_deferred_save_all_note(
+                    self.lang(),
+                    deferred,
+                ));
+                return Task::none();
+            }
             let key = if unnamed > 0 {
                 editpad_core::Key::StSaveAllUnnamedOnly
             } else {
@@ -1836,6 +1910,13 @@ impl Editpad {
             return Task::none();
         }
         let total = queue.len();
+        let mut notes = Vec::new();
+        if deferred > 0 {
+            notes.push(editpad_core::fmt_deferred_save_all_note(
+                self.lang(),
+                deferred,
+            ));
+        }
         self.save_all = Some(SaveAllBatch {
             queue,
             total,
@@ -1845,7 +1926,7 @@ impl Editpad {
             refused: 0,
             unnamed,
             errors: Vec::new(),
-            notes: Vec::new(),
+            notes,
         });
         self.save_all_next()
     }
@@ -1966,6 +2047,11 @@ impl Editpad {
         let Some(tab) = self.tabs.get(idx) else {
             return (Task::none(), false);
         };
+        // 待载入页没有正文可写：任何保存入口都不许把它当空文档落盘。
+        if tab.is_deferred() {
+            self.set_status_error(self.t(editpad_core::Key::StDeferredCantSave).to_owned());
+            return (Task::none(), false);
+        }
         let Some(path) = tab.path.clone() else {
             return (Task::none(), false);
         };
@@ -2005,6 +2091,11 @@ impl Editpad {
         let Some(tab) = self.tabs.get(idx) else {
             return (Task::none(), false);
         };
+        // 待载入页不能直接另存为（内容尚未载入）；先载入再保存。
+        if tab.is_deferred() {
+            self.set_status_error(self.t(editpad_core::Key::StDeferredCantSave).to_owned());
+            return (Task::none(), false);
+        }
         // 另存为同样沿用统一有效编码（显式偏好 > 源编码事实 > UTF-8）；
         // 成功后才把新路径的源事实改为实际写出的编码。
         let encoding = tab.effective_encoding();
@@ -2058,6 +2149,8 @@ impl Editpad {
             }
         }
         self.enter_busy();
+        // 每次手动保存只有一个在途任务；先作废上一轮可能残留的历史错误投递槽。
+        self.pending_history_error = None;
         // 第 64 轮 ⑭：写前备份磁盘旧版（同步执行——显式保存本就用户等待
         // 语义，≤64MB 复制为一次性毫秒级开销）。提示暂存到落盘完成后
         // 补显：异步 Saved 分支会重写状态栏，先写必被覆盖/抹掉
@@ -2067,6 +2160,14 @@ impl Editpad {
             let lang = self.lang();
             self.pending_backup_notice = Some(note.text(lang));
         }
+        // 本地文件历史：与备份设置无关；独立窗口或关闭记录时不捕获。
+        // 捕获在后台写盘任务的最前面做，主线程只持有一个错误投递槽。
+        let history_store = self.file_history_capture_store();
+        let history_slot = history_store.as_ref().map(|_| {
+            let slot = Arc::new(std::sync::Mutex::new(None::<String>));
+            self.pending_history_error = Some(slot.clone());
+            slot
+        });
         // M1/E2：编码已由调用方经唯一有效解析定下；记在页上让回报按
         // 实际落盘编码收口（含 SaveAs 成功后的新源事实）。
         self.tabs[idx].pending_save_encoding = Some(encoding);
@@ -2088,21 +2189,19 @@ impl Editpad {
         // 改前这里 `e.to_string()` 取的是 `CoreError::Display`（恒中文），英文界面的
         // 「保存失败：」后面跟着一句中文。
         let lang = self.lang();
+        let history_path = path.clone();
         let task = Task::perform(
-            async move {
-                let (saved, conflict): (Result<editpad_core::EncodeNotice, String>, bool) =
-                    match editpad_core::save_document_with_encoding_checked(
-                        &path, &doc, encoding, expected,
-                    ) {
-                        Ok(notice) => (Ok(notice), false),
-                        Err(editpad_core::CoreError::ChangedOnDisk { .. }) => {
-                            (Err(String::new()), true)
-                        }
-                        Err(error) => (Err(error.message(lang)), false),
-                    };
-                (version, saved, conflict)
-            },
-            move |(version, result, conflict)| {
+            drive_manual_save(
+                path,
+                doc,
+                encoding,
+                expected,
+                lang,
+                history_store,
+                history_slot,
+                history_path,
+            ),
+            move |(result, conflict)| {
                 if conflict {
                     if close_chain {
                         Message::TabSaveConflict(tab_id)
@@ -2137,6 +2236,11 @@ impl Editpad {
     /// 单个标签页的自动保存是否就绪：已命名、有未存改动、
     /// 无在途 IO、不与手动保存互斥、本页没有挂起任务。
     pub(crate) fn tab_autosave_ready(&self, idx: usize) -> bool {
+        // 待载入页没有在内存里的正文：自动保存若把它当成普通脏页写盘，
+        // 会用空文档覆盖源文件——必须先排除。
+        if self.tabs[idx].is_deferred() {
+            return false;
+        }
         self.settings.autosave_enabled
             && self.tabs[idx].dirty
             && self.tabs[idx].path.is_some()
@@ -2214,6 +2318,10 @@ impl Editpad {
     pub(crate) fn remember_tab_views(&mut self, indices: &[usize]) {
         let mut changed = false;
         for &idx in indices {
+            // 待载入页的编辑器是空的：记住它会把最近文件的光标记忆清零。
+            if self.tabs.get(idx).is_none_or(|t| t.is_deferred()) {
+                continue;
+            }
             let Some(path) = self.path_of_tab(idx) else {
                 continue;
             };
@@ -2230,4 +2338,46 @@ impl Editpad {
             self.persist_settings();
         }
     }
+}
+
+/// 手动保存的后台工作体（与 `start_save` 分离，便于直接验证历史捕获/回滚）。
+/// 先捕获旧版到文件历史，再按预期戳写盘；历史问题只写入投递槽，绝不让保存
+/// 失败；保存失败（含外部改动冲突）时尽力撤回刚捕获的版本。
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn drive_manual_save(
+    path: PathBuf,
+    doc: editpad_core::Document,
+    encoding: editpad_core::TextEncoding,
+    expected: editpad_core::ExpectedStamp,
+    lang: editpad_core::Lang,
+    history_store: Option<editpad_core::file_history::FileHistoryStore>,
+    history_slot: Option<std::sync::Arc<std::sync::Mutex<Option<String>>>>,
+    history_path: PathBuf,
+) -> (Result<editpad_core::EncodeNotice, String>, bool) {
+    let rollback = match history_store {
+        Some(store) => {
+            let (captured, err) = crate::file_history::capture_before_write(&store, &history_path);
+            if let Some(err) = err {
+                if let Some(slot) = history_slot {
+                    if let Ok(mut guard) = slot.lock() {
+                        *guard = Some(err);
+                    }
+                }
+            }
+            captured
+        }
+        None => None,
+    };
+    let (saved, conflict): (Result<editpad_core::EncodeNotice, String>, bool) =
+        match editpad_core::save_document_with_encoding_checked(&path, &doc, encoding, expected) {
+            Ok(notice) => (Ok(notice), false),
+            Err(editpad_core::CoreError::ChangedOnDisk { .. }) => (Err(String::new()), true),
+            Err(error) => (Err(error.message(lang)), false),
+        };
+    if saved.is_err() {
+        if let Some(captured) = rollback {
+            captured.rollback();
+        }
+    }
+    (saved, conflict)
 }

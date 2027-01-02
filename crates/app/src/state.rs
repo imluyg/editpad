@@ -46,6 +46,29 @@ impl Default for ColumnEditorDraft {
     }
 }
 
+/// 待载入页操作提示条的状态（目标按页 id 记，下标漂移不影响指向）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DeferredPrompt {
+    pub(crate) tab_id: u64,
+    pub(crate) kind: DeferredPromptKind,
+    /// 该页的载入估算字节数。
+    pub(crate) estimate_bytes: u64,
+    /// 发起判定时其它页已占用的字节数。
+    pub(crate) used_bytes: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DeferredPromptKind {
+    /// 关闭其它页腾出预算后可重试。
+    OverBudget,
+    /// 单页本身就超过上限：只有明确确认才载入。
+    SingleOverBudget,
+    /// 快照读取失败或文件缺失：可重试，或确认丢弃。
+    ReadFailed,
+    /// 二次确认丢弃。
+    DiscardConfirm,
+}
+
 /// P398：文档统计卡片的一次快照——**打开那一刻**算好，之后不再按帧重算。
 ///
 /// 为什么快照：整份文档统计是 O(n)（50 MB 日志一次约几十毫秒），按帧算就是
@@ -84,6 +107,23 @@ pub(crate) struct SaveAllBatch {
     pub(crate) notes: Vec<String>,
 }
 
+#[cfg(test)]
+fn default_history_root() -> Option<PathBuf> {
+    // 单测里每个 Editpad 一份独立落盘根，绝不碰真实实例目录。
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-scratch");
+    Some(base.join(format!(
+        "history-default-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    )))
+}
+
+#[cfg(not(test))]
+fn default_history_root() -> Option<PathBuf> {
+    None
+}
+
 /// 应用状态（P21 骨架）：`tabs` 是标签页真值集合；
 /// busy/status/查找/跳转/确认条等交互态保持全局。
 #[derive(Debug, Clone)]
@@ -112,6 +152,11 @@ pub(crate) struct Editpad {
     /// 写入会被 [`Message::Saved`] 分支立即覆盖/抹掉，故随保存请求暂存，
     /// 落盘成功且无转码提示时补显。
     pub(crate) pending_backup_notice: Option<String>,
+    /// 本地文件历史目录注入点（测试用）；None = 当前实例的 `history/`。
+    pub(crate) history_root_override: Option<PathBuf>,
+    /// 在途手动保存的历史错误投递槽：保存任务在后台写入，Saved/TabSaved
+    /// 回报时在主线程取走。不改变 Saved 消息形状（既有调用点全是测试夹具）。
+    pub(crate) pending_history_error: Option<std::sync::Arc<std::sync::Mutex<Option<String>>>>,
 
     // ---------- 即时保存（P18，版本号已下沉 Tab） ----------
     /// 「保存后关闭标签」的目标页 id（P146：曾存下标，存盘期间关页/
@@ -364,6 +409,9 @@ pub(crate) struct Editpad {
     pub(crate) palette_input: String,
     /// P129：当前选中行（过滤后列表下标）
     pub(crate) palette_idx: usize,
+    /// 文件历史面板的数据源（按打开那一刻现读一次；只在 FileHistory 模式
+    /// 有效，切页/关页/离开模式即清空，不在每帧重读磁盘）。
+    pub(crate) history_versions: Vec<editpad_core::file_history::HistoryVersion>,
     /// P319：会话内剪贴板历史（最近期在前，同内容只保栈顶一份）。
     /// 只在内存、不跨重启、不落盘——里面可能是密码，所以既不写盘也不进快照。
     pub(crate) clip_history: Vec<String>,
@@ -471,6 +519,10 @@ pub(crate) struct Editpad {
     pub(crate) restore_degraded: usize,
     /// 因内存护栏被放弃恢复的页数（§3 P30 第 5 条的截断提示口径）
     pub(crate) restore_dropped: usize,
+    /// 本轮恢复中保留为待载入的未保存页数（汇总提示口径）
+    pub(crate) restore_deferred: usize,
+    /// 待载入页的操作提示条：预算不足 / 单页超限 / 读取失败 / 丢弃确认。
+    pub(crate) deferred_prompt: Option<DeferredPrompt>,
 
     // ---------- 周期快照心跳（P31） ----------
     /// 心跳提交任务在途标记（全局至多一个；页级账目在 Tab 上）
@@ -582,6 +634,8 @@ impl Default for Editpad {
             status_is_error: false,
             settings_save_error: false,
             pending_backup_notice: None,
+            history_root_override: default_history_root(),
+            pending_history_error: None,
             launch: LaunchPlan::default(),
             settings: editpad_core::Settings::default(),
             settings_path_override: None,
@@ -661,6 +715,7 @@ impl Default for Editpad {
             palette_mode: PaletteMode::Commands,
             palette_input: String::new(),
             palette_idx: 0,
+            history_versions: Vec::new(),
             // P319：会话内剪贴板历史，启动为空（不跨重启、不落盘）
             clip_history: Vec::new(),
             stats_visible: false,
@@ -716,6 +771,8 @@ impl Default for Editpad {
             restore_failed: 0,
             restore_degraded: 0,
             restore_dropped: 0,
+            restore_deferred: 0,
+            deferred_prompt: None,
             // P31：周期快照心跳状态
             heartbeat_inflight: false,
             pending_snapshot_close: None,
@@ -730,6 +787,41 @@ impl Default for Editpad {
 }
 
 impl Editpad {
+    /// 当前窗口可用的本地文件历史。独立启动模式不读也不写，保持
+    /// “不恢复、不持久化”的既有承诺。
+    pub(crate) fn file_history_store(
+        &self,
+    ) -> Option<editpad_core::file_history::FileHistoryStore> {
+        if self.launch.is_secondary() {
+            return None;
+        }
+        match &self.history_root_override {
+            Some(root) => Some(editpad_core::file_history::FileHistoryStore::new(
+                root.clone(),
+            )),
+            None => editpad_core::file_history::FileHistoryStore::for_instance(),
+        }
+    }
+
+    /// 是否应该为即将发生的显式覆盖写保存历史：设置开启且当前是普通实例窗口。
+    /// 自动保存、独立窗口与设置关闭都不调用历史捕获。
+    pub(crate) fn file_history_capture_store(
+        &self,
+    ) -> Option<editpad_core::file_history::FileHistoryStore> {
+        if !self.settings.enable_file_history {
+            return None;
+        }
+        self.file_history_store()
+    }
+
+    /// 取走最近一次手动保存在后台产生的历史写入错误（没有则 None）。
+    /// 所有保存回报出口都应调用它清账，避免错误串留到下一次无关保存。
+    pub(crate) fn take_history_error(&mut self) -> Option<String> {
+        self.pending_history_error
+            .take()
+            .and_then(|slot| slot.lock().ok().and_then(|mut guard| guard.take()))
+    }
+
     /// 写入普通信息状态（编辑动作可清除，中性配色渲染）。
     pub(crate) fn set_status(&mut self, text: impl Into<String>) {
         self.status = text.into();
@@ -792,6 +884,57 @@ pub(crate) enum PaletteMode {
     /// 围栏代码块的语言选择（纯文本 + 常用语言别名）。
     /// 条目执行 = [`crate::Message::Edit`] 的代码块语言命令。
     CodeLang,
+    /// 当前页的本地文件历史：数据源 = [`Editpad::history_versions`]，
+    /// 条目执行 = 恢复指定版本 / 清空此文件历史。
+    FileHistory,
+}
+
+/// 恢复历史版本的后台结果。
+#[derive(Debug, Clone)]
+pub(crate) enum HistoryRestoreOutcome {
+    Cancelled,
+    Failed(String),
+    Ready(editpad_core::Document),
+}
+
+/// 清空历史的作用范围。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HistoryClearScope {
+    ThisFile,
+    All,
+}
+
+/// 清空历史任务的结果；取消也要回一条消息来松开 busy。
+#[derive(Debug, Clone)]
+pub(crate) enum HistoryClearOutcome {
+    Cancelled,
+    Done(usize),
+    Failed(String),
+}
+
+/// 历史面板一行的动作。
+#[derive(Debug, Clone)]
+pub(crate) enum HistoryPaletteAction {
+    Restore(String),
+    Preview(String),
+    ClearFile,
+}
+
+/// 只读历史副本的内容与来源信息（后台解码后回主线程建页）。
+#[derive(Debug, Clone)]
+pub(crate) struct HistoryPreviewData {
+    pub(crate) source_name: String,
+    pub(crate) captured_unix_ms: u64,
+    pub(crate) encoding_label: String,
+    pub(crate) source_encoding: Option<editpad_core::TextEncoding>,
+    pub(crate) doc: editpad_core::Document,
+}
+
+/// 只读历史副本的后台结果。
+#[derive(Debug, Clone)]
+pub(crate) enum HistoryPreviewOutcome {
+    Ready(HistoryPreviewData),
+    Failed(String),
 }
 
 /// P209：查找浮层的拖动态（[`Editpad::find_drag`]）。
@@ -905,6 +1048,11 @@ impl Backdrop {
                 // ⇒ 正文以为自己持有焦点，同一个 IME 组字被两处消费。
                 if std::mem::replace(&mut app.palette_visible, false) {
                     app.focus_editor();
+                }
+                // 历史面板的版本列表只在它打开期间有效；任何收起路径
+                // （同模式再按、enter_busy、切页、关页）都清掉缓存。
+                if app.palette_mode == PaletteMode::FileHistory {
+                    app.history_versions.clear();
                 }
             }
             Backdrop::ColumnEditor => app.close_column_editor(),

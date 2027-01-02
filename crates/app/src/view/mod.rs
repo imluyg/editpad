@@ -328,6 +328,8 @@ impl Editpad {
                 } else {
                     ""
                 };
+                // 待载入页：正文仍在快照里，点击会先尝试按内存预算载入。
+                let pending = if tab.is_deferred() { "⏳ " } else { "" };
                 // P168：页签名走当前界面语言——此前 display_name() 硬编码
                 // 中文，英文界面下标签仍是「未命名N」（状态栏/重命名占位
                 // 已是 UntitledN，同屏混排，用户复报）。
@@ -343,7 +345,7 @@ impl Editpad {
                 // SwitchTab（含 P65 双击重命名）。
                 let closeable = !tab.pinned;
                 let mut pill = row![button(
-                    text(format!("{marker}{pin}{loading}{}", tab_label))
+                    text(format!("{marker}{pin}{loading}{pending}{}", tab_label))
                         .size(uipx)
                         .font(uifont),
                 )
@@ -755,11 +757,18 @@ impl Editpad {
 
         // 未保存关闭确认条：置于状态区域上方
         if self.confirm_visible {
+            let deferred_dirty = self.tabs.iter().filter(|t| t.is_deferred()).count();
+            let mut confirm_text = self.t(editpad_core::Key::CloseConfirmDirty).to_owned();
+            if deferred_dirty > 0 {
+                confirm_text.push(' ');
+                confirm_text.push_str(&editpad_core::fmt_deferred_close_warn(
+                    self.lang(),
+                    deferred_dirty,
+                ));
+            }
             body = body.push(rule::horizontal(1)).push(
                 row![
-                    text(self.t(editpad_core::Key::CloseConfirmDirty))
-                        .size(uipx)
-                        .font(uifont),
+                    text(confirm_text).size(uipx).font(uifont),
                     button(
                         text(self.t(editpad_core::Key::ButtonSaveAndClose))
                             .size(uipx)
@@ -794,6 +803,7 @@ impl Editpad {
         // P21 标签页关闭确认：骨架版仅提供「放弃更改并关闭」出口，
         // 想保留改动请先 Ctrl+S（完整保存后关闭随 P21 完整版补齐）
         if let Some(idx) = self.close_confirm_idx() {
+            let deferred = self.tabs.get(idx).is_some_and(|t| t.is_deferred());
             // 未命名页没有归属路径：按钮文案改为〔另存为并关闭〕，点击先开
             // 另存为对话框；已命名页沿用〔保存并关闭〕。
             let untitled = self.tabs.get(idx).is_some_and(|t| t.path.is_none());
@@ -802,26 +812,36 @@ impl Editpad {
             } else {
                 editpad_core::Key::ButtonSaveAndClose
             };
-            body = body.push(rule::horizontal(1)).push(
-                row![
-                    text(format!(
-                        "{}{}{}",
-                        self.t(editpad_core::Key::TabIndexDirtyPrefix),
-                        idx.saturating_add(1),
-                        self.t(editpad_core::Key::TabIndexDirtyMiddle),
-                    ))
-                    .size(uipx)
-                    .font(uifont),
-                    button(
-                        text(self.t(editpad_core::Key::ButtonDiscardAndClose))
-                            .size(uipx)
-                            .font(uifont)
-                    )
-                    .padding([4, 12])
-                    .style(chrome_button_style)
-                    .on_press(Message::ConfirmCloseTabDiscard(idx)),
-                    // P21 完整版：已命名页可直接「保存并关闭」；未命名页改走
-                    // 另存为对话框（成功后同样关闭）
+            // 待载入页还没有可保存的正文：不提供「保存并关闭」，只留
+            // 〔放弃更改并关闭〕与〔取消〕，并在文案里说清后果。
+            let title = if deferred {
+                editpad_core::fmt_deferred_tab_close_warn(self.lang(), idx.saturating_add(1))
+            } else {
+                format!(
+                    "{}{}{}",
+                    self.t(editpad_core::Key::TabIndexDirtyPrefix),
+                    idx.saturating_add(1),
+                    self.t(editpad_core::Key::TabIndexDirtyMiddle),
+                )
+            };
+            let mut bar = row![
+                text(title).size(uipx).font(uifont),
+                button(
+                    text(self.t(editpad_core::Key::ButtonDiscardAndClose))
+                        .size(uipx)
+                        .font(uifont)
+                )
+                .padding([4, 12])
+                .style(chrome_button_style)
+                .on_press(Message::ConfirmCloseTabDiscard(idx)),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .padding([6, 10]);
+            if !deferred {
+                // P21 完整版：已命名页可直接「保存并关闭」；未命名页改走
+                // 另存为对话框（成功后同样关闭）
+                bar = bar.push(
                     button(text(self.t(save_label)).size(uipx).font(uifont))
                         .padding([4, 12])
                         .style(chrome_button_style)
@@ -831,19 +851,19 @@ impl Editpad {
                             (!self.busy && self.tabs.get(idx).is_some())
                                 .then_some(Message::CloseTabSave(idx)),
                         ),
-                    button(
-                        text(self.t(editpad_core::Key::ButtonCancel))
-                            .size(uipx)
-                            .font(uifont)
-                    )
-                    .padding([4, 12])
-                    .style(chrome_button_style)
-                    .on_press(Message::CancelCloseTab),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center)
-                .padding([6, 10]),
+                );
+            }
+            bar = bar.push(
+                button(
+                    text(self.t(editpad_core::Key::ButtonCancel))
+                        .size(uipx)
+                        .font(uifont),
+                )
+                .padding([4, 12])
+                .style(chrome_button_style)
+                .on_press(Message::CancelCloseTab),
             );
+            body = body.push(rule::horizontal(1)).push(bar);
         }
 
         // P28 批量关闭确认条：关闭其他/右侧的目标中有置脏页时弹一次，
@@ -855,18 +875,30 @@ impl Editpad {
                 .iter()
                 .filter(|&&id| self.tabs.iter().any(|t| t.id == id && t.dirty))
                 .count();
+            // 批量放弃同样会丢弃尚未载入的未保存页：单独点名，避免用户
+            // 以为只是关掉普通脏页。
+            let deferred = targets
+                .iter()
+                .filter(|&&id| self.tabs.iter().any(|t| t.id == id && t.is_deferred()))
+                .count();
+            let mut batch_text = format!(
+                "{}{}{}{}{}",
+                self.t(editpad_core::Key::BatchCloseConfirmPrefix),
+                total,
+                self.t(editpad_core::Key::BatchCloseConfirmMiddle),
+                dirty,
+                self.t(editpad_core::Key::BatchCloseConfirmMiddle2),
+            );
+            if deferred > 0 {
+                batch_text.push(' ');
+                batch_text.push_str(&editpad_core::fmt_deferred_close_warn(
+                    self.lang(),
+                    deferred,
+                ));
+            }
             body = body.push(rule::horizontal(1)).push(
                 row![
-                    text(format!(
-                        "{}{}{}{}{}",
-                        self.t(editpad_core::Key::BatchCloseConfirmPrefix),
-                        total,
-                        self.t(editpad_core::Key::BatchCloseConfirmMiddle),
-                        dirty,
-                        self.t(editpad_core::Key::BatchCloseConfirmMiddle2),
-                    ))
-                    .size(uipx)
-                    .font(uifont),
+                    text(batch_text).size(uipx).font(uifont),
                     button(
                         text(self.t(editpad_core::Key::ButtonDiscardAndClose))
                             .size(uipx)
@@ -888,6 +920,102 @@ impl Editpad {
                 .align_y(Alignment::Center)
                 .padding([6, 10]),
             );
+        }
+
+        // 待载入页操作提示条：预算不足 / 单页超限 / 读取失败 / 丢弃二次确认。
+        // 提示按页 id 定位目标；目标页已不在（或被移除、已载入）时不渲染。
+        if let Some(prompt) = self.deferred_prompt {
+            if let Some(tab) = self
+                .tabs
+                .iter()
+                .find(|t| t.id == prompt.tab_id && t.is_deferred())
+            {
+                use crate::state::DeferredPromptKind;
+                let lang = self.lang();
+                let name = tab.display_name_in(lang);
+                let retry = || {
+                    (
+                        self.t(editpad_core::Key::ButtonDeferredRetry).to_owned(),
+                        Message::DeferredLoadRequested(prompt.tab_id),
+                    )
+                };
+                let discard = || {
+                    (
+                        self.t(editpad_core::Key::ButtonDeferredDiscard).to_owned(),
+                        Message::DeferredDiscardRequested(prompt.tab_id),
+                    )
+                };
+                let dismiss = || {
+                    (
+                        self.t(editpad_core::Key::ButtonDismissPrompt).to_owned(),
+                        Message::DeferredPromptDismissed,
+                    )
+                };
+                let (message, actions): (String, Vec<(String, Message)>) = match prompt.kind {
+                    DeferredPromptKind::OverBudget => (
+                        format!(
+                            "{name}：{}",
+                            editpad_core::fmt_deferred_over_budget(
+                                lang,
+                                prompt.estimate_bytes,
+                                prompt.used_bytes,
+                                crate::session::MULTI_TAB_MEM_CAP_BYTES,
+                            )
+                        ),
+                        vec![retry(), discard(), dismiss()],
+                    ),
+                    DeferredPromptKind::SingleOverBudget => (
+                        format!(
+                            "{name}：{}",
+                            editpad_core::fmt_deferred_single_over(
+                                lang,
+                                prompt.estimate_bytes,
+                                crate::session::MULTI_TAB_MEM_CAP_BYTES,
+                            )
+                        ),
+                        vec![
+                            (
+                                self.t(editpad_core::Key::ButtonDeferredLoadAnyway)
+                                    .to_owned(),
+                                Message::DeferredLoadAnyway(prompt.tab_id),
+                            ),
+                            discard(),
+                            dismiss(),
+                        ],
+                    ),
+                    DeferredPromptKind::ReadFailed => (
+                        format!("{name}：{}", editpad_core::fmt_deferred_read_failed(lang)),
+                        vec![retry(), discard(), dismiss()],
+                    ),
+                    DeferredPromptKind::DiscardConfirm => (
+                        format!(
+                            "{name}：{}",
+                            editpad_core::fmt_deferred_discard_confirm(lang)
+                        ),
+                        vec![
+                            (
+                                self.t(editpad_core::Key::ButtonDeferredConfirmDiscard)
+                                    .to_owned(),
+                                Message::DeferredDiscardConfirmed(prompt.tab_id),
+                            ),
+                            dismiss(),
+                        ],
+                    ),
+                };
+                let mut bar = row![text(message).size(uipx).font(uifont)]
+                    .spacing(8)
+                    .align_y(Alignment::Center)
+                    .padding([6, 10]);
+                for (label, msg) in actions {
+                    bar = bar.push(
+                        button(text(label).size(uipx).font(uifont))
+                            .padding([4, 12])
+                            .style(chrome_button_style)
+                            .on_press(msg),
+                    );
+                }
+                body = body.push(rule::horizontal(1)).push(bar);
+            }
         }
 
         // M1/E3：脏页按编码重开确认。确认前不读盘；取消只撤确认，保留原状态。
@@ -1528,6 +1656,8 @@ pub(crate) struct PaletteEntry {
     pub(crate) heading: Option<(usize, String)>,
     /// 围栏语言模式：要写进开栏信息串的 token；空串表示纯文本（不标语言）。
     pub(crate) code_language: Option<String>,
+    /// 文件历史模式：恢复指定版本或清空此文件历史。
+    pub(crate) history_action: Option<crate::state::HistoryPaletteAction>,
     pub(crate) title: String,
     pub(crate) detail: String,
 }

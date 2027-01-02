@@ -93,19 +93,36 @@ impl Editpad {
             self.pending_snapshot_close = Some(dir.to_path_buf());
             return Task::none();
         }
-        let pages: Vec<editpad_core::snapshot::SessionPage> = self
-            .tabs
-            .iter()
-            .map(|t| editpad_core::snapshot::SessionPage {
-                // 退出流全量重写：file 恒 None，置脏页一律落新文件
-                tab: Self::session_tab_metadata(t, None, Vec::new()),
-                doc: t.editor.borrow().doc.clone(),
+        // 待载入页的正文不在内存里：退出流对它们只写 Pin（保留既有快照引用），
+        // 其余页照旧全量重写。绝不能把空编辑器当成内容写进去。
+        let pages: Vec<editpad_core::snapshot::HeartbeatPage> = self
+            .session_tab_indices()
+            .into_iter()
+            .map(|idx| {
+                let tab = &self.tabs[idx];
+                if let Some(deferred) = &tab.deferred {
+                    editpad_core::snapshot::HeartbeatPage {
+                        page: editpad_core::snapshot::SessionPage {
+                            tab: deferred.meta.clone(),
+                            doc: tab.editor.borrow().doc.clone(),
+                        },
+                        write: editpad_core::snapshot::HeartbeatWrite::Pin,
+                    }
+                } else {
+                    editpad_core::snapshot::HeartbeatPage {
+                        page: editpad_core::snapshot::SessionPage {
+                            tab: Self::session_tab_metadata(tab, None, Vec::new()),
+                            doc: tab.editor.borrow().doc.clone(),
+                        },
+                        write: editpad_core::snapshot::HeartbeatWrite::Full,
+                    }
+                }
             })
             .collect();
-        match editpad_core::snapshot::write_session(
+        match editpad_core::snapshot::write_session_with_pins(
             dir,
             &pages,
-            self.active_tab,
+            self.session_active_index(),
             self.untitled_next,
         ) {
             Ok(_) => {
@@ -155,6 +172,11 @@ impl Editpad {
         let Some(tab) = self.tabs.get(idx) else {
             return String::new();
         };
+        // 历史副本是按原文件名取的只读版本：另存为建议名沿用它，而不是
+        // 退回「未命名.txt」。
+        if let Some(preview) = &tab.history_preview {
+            return preview.source_name.clone();
+        }
         match tab.path.as_deref().and_then(Path::file_name) {
             Some(name) => name.to_string_lossy().into_owned(),
             // P25：未命名页的另存为建议名带序号并补扩展名

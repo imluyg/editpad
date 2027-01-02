@@ -223,27 +223,66 @@ const SHA256_K: [u32; 64] = [
     0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ];
 
-/// SHA-256 摘要，小写十六进制输出。
-pub fn sha256_hex(src: &[u8]) -> String {
-    let bit_len = (src.len() as u64).wrapping_mul(8);
-    let mut msg = src.to_vec();
-    msg.push(0x80);
-    while msg.len() % 64 != 56 {
-        msg.push(0);
-    }
-    msg.extend_from_slice(&bit_len.to_be_bytes());
+/// 增量 SHA-256：文件历史按块读盘时同时算摘要，避免为大文件再物化一份全文。
+/// 算法与 [`sha256_hex`] 共用同一份压缩函数。
+#[derive(Clone)]
+pub(crate) struct Sha256 {
+    h: [u32; 8],
+    buf: [u8; 64],
+    buf_len: usize,
+    total_bytes: u64,
+}
 
-    let (mut h0, mut h1, mut h2, mut h3, mut h4, mut h5, mut h6, mut h7) = (
-        0x6a09_e667u32,
-        0xbb67_ae85u32,
-        0x3c6e_f372u32,
-        0xa54f_f53au32,
-        0x510e_527fu32,
-        0x9b05_688cu32,
-        0x1f83_d9abu32,
-        0x5be0_cd19u32,
-    );
-    for block in msg.chunks(64) {
+impl Sha256 {
+    pub(crate) fn new() -> Self {
+        Self {
+            h: [
+                0x6a09_e667,
+                0xbb67_ae85,
+                0x3c6e_f372,
+                0xa54f_f53a,
+                0x510e_527f,
+                0x9b05_688c,
+                0x1f83_d9ab,
+                0x5be0_cd19,
+            ],
+            buf: [0; 64],
+            buf_len: 0,
+            total_bytes: 0,
+        }
+    }
+
+    pub(crate) fn update(&mut self, data: &[u8]) {
+        self.total_bytes = self.total_bytes.wrapping_add(data.len() as u64);
+        self.ingest(data);
+    }
+
+    /// 把已入缓冲的数据补成一个分组；不记入总长度（填充字节不计长度）。
+    fn ingest(&mut self, mut data: &[u8]) {
+        if self.buf_len > 0 {
+            let take = (64 - self.buf_len).min(data.len());
+            let end = self.buf_len + take;
+            self.buf[self.buf_len..end].copy_from_slice(&data[..take]);
+            self.buf_len = end;
+            data = &data[take..];
+            if self.buf_len == 64 {
+                let block = self.buf;
+                self.compress(&block);
+                self.buf_len = 0;
+            }
+        }
+        while data.len() >= 64 {
+            let block = &data[..64];
+            self.compress(block);
+            data = &data[64..];
+        }
+        if !data.is_empty() {
+            self.buf[..data.len()].copy_from_slice(data);
+            self.buf_len = data.len();
+        }
+    }
+
+    fn compress(&mut self, block: &[u8]) {
         let mut w = [0u32; 64];
         for (i, word) in block.chunks(4).enumerate() {
             w[i] = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
@@ -256,8 +295,7 @@ pub fn sha256_hex(src: &[u8]) -> String {
                 .wrapping_add(w[i - 7])
                 .wrapping_add(s1);
         }
-        let (mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h) =
-            (h0, h1, h2, h3, h4, h5, h6, h7);
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = self.h;
         for i in 0..64 {
             let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
             let ch = (e & f) ^ (!e & g);
@@ -278,20 +316,42 @@ pub fn sha256_hex(src: &[u8]) -> String {
             b = a;
             a = t1.wrapping_add(t2);
         }
-        h0 = h0.wrapping_add(a);
-        h1 = h1.wrapping_add(b);
-        h2 = h2.wrapping_add(c);
-        h3 = h3.wrapping_add(d);
-        h4 = h4.wrapping_add(e);
-        h5 = h5.wrapping_add(f);
-        h6 = h6.wrapping_add(g);
-        h7 = h7.wrapping_add(h);
+        self.h[0] = self.h[0].wrapping_add(a);
+        self.h[1] = self.h[1].wrapping_add(b);
+        self.h[2] = self.h[2].wrapping_add(c);
+        self.h[3] = self.h[3].wrapping_add(d);
+        self.h[4] = self.h[4].wrapping_add(e);
+        self.h[5] = self.h[5].wrapping_add(f);
+        self.h[6] = self.h[6].wrapping_add(g);
+        self.h[7] = self.h[7].wrapping_add(h);
     }
-    let mut digest = Vec::with_capacity(32);
-    for v in [h0, h1, h2, h3, h4, h5, h6, h7] {
-        digest.extend_from_slice(&v.to_be_bytes());
+
+    pub(crate) fn finish_hex(mut self) -> String {
+        let bit_len = self.total_bytes.wrapping_mul(8);
+        let mut pad = [0u8; 64];
+        pad[0] = 0x80;
+        let fill = if self.buf_len < 56 {
+            56 - self.buf_len
+        } else {
+            120 - self.buf_len
+        };
+        self.ingest(&pad[..fill]);
+        self.ingest(&bit_len.to_be_bytes());
+        debug_assert_eq!(self.buf_len, 0, "补位后应当刚好吃掉最后一个分组");
+
+        let mut digest = Vec::with_capacity(32);
+        for v in self.h {
+            digest.extend_from_slice(&v.to_be_bytes());
+        }
+        hex_lower(&digest)
     }
-    hex_lower(&digest)
+}
+
+/// SHA-256 摘要，小写十六进制输出。
+pub fn sha256_hex(src: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(src);
+    hasher.finish_hex()
 }
 
 fn hex_lower(bytes: &[u8]) -> String {
@@ -463,5 +523,24 @@ mod tests {
             sha256_hex(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
             "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
         );
+    }
+
+    #[test]
+    fn streamed_sha256_matches_the_one_shot_digest_across_boundaries() {
+        let data: Vec<u8> = (0..4096).map(|i| (i * 37 + 11) as u8).collect();
+        for chunk in [1usize, 7, 55, 56, 63, 64, 65, 128, 1000] {
+            let mut hasher = Sha256::new();
+            for part in data.chunks(chunk) {
+                hasher.update(part);
+            }
+            assert_eq!(hasher.finish_hex(), sha256_hex(&data), "chunk={chunk}");
+        }
+        // 空串与恰好一个分组的边界各有一格（补位跨分组的前一档）。
+        let mut empty = Sha256::new();
+        empty.update(&[]);
+        assert_eq!(empty.finish_hex(), sha256_hex(b""));
+        let mut one = Sha256::new();
+        one.update(b"a");
+        assert_eq!(one.finish_hex(), sha256_hex(b"a"));
     }
 }

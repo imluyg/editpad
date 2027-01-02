@@ -297,6 +297,10 @@ pub struct Settings {
     /// [`BACKUP_MODE_TIMESTAMPED`]（`name.bak/` 目录内时间戳历史）。
     /// 非法值在加载时归一为 none。
     pub backup_mode: String,
+    /// 本地文件历史：显式保存覆盖已有文件前，把旧版留在实例数据目录，
+    /// 供软件内查看与恢复。默认开启，与快照同为本地安全网；关闭只停止新增，
+    /// 已有历史由「清空全部历史」单独处理。独立窗口（Secondary）不使用它。
+    pub enable_file_history: bool,
     /// P62 热键重映射：动作 id → 组合键串（如 `"Ctrl+Shift+S"`）。
     /// 空 = 全部默认。加载时逐条经 [`normalize_combo`] 归一，非法组合
     /// 条目删除；动作 id 的合法性由 app 层过滤（core 不掌握动作清单）。
@@ -388,6 +392,8 @@ impl Default for Settings {
             change_history_strip: true,
             // 第 64 轮：默认不备份（保持既有「零额外文件」预期）
             backup_mode: BACKUP_MODE_NONE.to_string(),
+            // 本地文件历史默认开启；只写实例数据目录，不在用户目录落文件
+            enable_file_history: true,
             hotkeys: HashMap::new(),
             syntax_overrides: HashMap::new(),
             // 新装用户直接落在当前策略版本：不经历迁移（迁移只面向旧文件）
@@ -2401,6 +2407,23 @@ mod tests {
         let weird = dir.join("weird.toml");
         fs::write(&weird, "backup_mode = \"hacked\"\n").unwrap();
         assert_eq!(Settings::load_from(&weird).backup_mode, BACKUP_MODE_NONE);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn file_history_is_on_by_default_and_roundtrips_off() {
+        assert!(Settings::default().enable_file_history);
+        let dir = scratch_dir("file-history-setting");
+        fs::create_dir_all(&dir).unwrap();
+        let mut s = Settings::default();
+        s.enable_file_history = false;
+        let path = dir.join("config.toml");
+        s.save_to(&path).expect("保存应成功");
+        assert!(!Settings::load_from(&path).enable_file_history);
+        // 旧配置没有该字段：回退容器默认值 true，不因缺字段变成关闭。
+        let legacy = dir.join("legacy.toml");
+        fs::write(&legacy, "backup_mode = \"none\"\n").unwrap();
+        assert!(Settings::load_from(&legacy).enable_file_history);
         fs::remove_dir_all(&dir).ok();
     }
 

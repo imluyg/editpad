@@ -166,6 +166,12 @@ impl Editpad {
         let mut unprocessed = 0usize;
         let mut budget = max_chars;
         for tab in tabs {
+            // 待载入页正文不在内存里：不能拿空文档参与跨标签替换（否则会凭空
+            // 生成替换结果甚至改脏占位页），计入未处理并让用户先载入。
+            if tab.is_deferred() {
+                unprocessed += 1;
+                continue;
+            }
             let ed = tab.editor.borrow();
             if ed.read_only {
                 read_only += 1;
@@ -516,6 +522,10 @@ impl Editpad {
                     if idx != self.active_tab {
                         self.set_active_tab(idx);
                     }
+                    // 目标页是待载入页且这次没能载入：提示条已出，跳转不能落到别的页。
+                    if self.tabs.get(idx).is_none_or(|t| t.is_deferred()) {
+                        return Task::none();
+                    }
                     self.cur_handle.borrow_mut().select_span(line, col, len);
                     return Task::none();
                 }
@@ -647,7 +657,11 @@ impl Editpad {
                 // 保证「落盘时还开着的页」就是这里登记的这一份。
                 self.enter_busy();
                 self.set_status(self.t(editpad_core::Key::FifReplaceRunning).to_owned());
-                Task::perform(drive_fif_replace_all(payload), |message| message)
+                let history_store = self.file_history_capture_store();
+                Task::perform(
+                    drive_fif_replace_all_with_history(payload, history_store),
+                    |message| message,
+                )
             }
             Message::FifReplaceAllDone(seq, applied) => {
                 if self.fif_apply_scan == Some(seq) {
@@ -657,13 +671,21 @@ impl Editpad {
                     self.fif_apply_scan = None;
                     // 预览已被这次落盘消费：数字不再承诺，按钮随之消失
                     self.invalidate_fif_preview();
-                    self.set_status(editpad_core::fmt_fif_replace_applied(
+                    let summary = editpad_core::fmt_fif_replace_applied(
                         self.lang(),
                         applied.files,
                         applied.replacements,
                         applied.skipped,
                         applied.failed,
-                    ));
+                    );
+                    if let Some(err) = &applied.history_error {
+                        self.set_status_error(format!(
+                            "{summary} {}{err}",
+                            self.t(editpad_core::Key::StHistoryFailed)
+                        ));
+                    } else {
+                        self.set_status(summary);
+                    }
                     // 结果刷新走后台重扫（与单页「全部替换」同口径）；
                     // 摘要在重扫回来后仍留在面板上，不随 FifScanDone 消失
                     let refresh = self.schedule_fif_scan();
@@ -865,6 +887,11 @@ impl Editpad {
                 let mut unprocessed = 0usize;
                 let mut touched_active = false;
                 for idx in 0..self.tabs.len() {
+                    if self.tabs[idx].is_deferred() {
+                        // 待载入页不参与替换；计入未处理，绝不拿空占位文档开刀。
+                        unprocessed += 1;
+                        continue;
+                    }
                     let replaced = {
                         let ed = self.tabs[idx].editor.borrow();
                         if ed.read_only {
@@ -1072,8 +1099,33 @@ impl Editpad {
             Message::PaletteToggled(mode) => {
                 if self.palette_visible && self.palette_mode == mode {
                     // 同模式再按 = 关闭
-                    self.palette_visible = false;
+                    crate::state::Backdrop::Palette.close(self);
                 } else {
+                    if mode == crate::state::PaletteMode::FileHistory {
+                        if self.busy {
+                            self.set_status_error(
+                                self.t(editpad_core::Key::HistoryBusy).to_owned(),
+                            );
+                            return Task::none();
+                        }
+                        let Some(store) = self.file_history_store() else {
+                            self.set_status_error(
+                                self.t(editpad_core::Key::HistoryUnavailable).to_owned(),
+                            );
+                            return Task::none();
+                        };
+                        let Some(path) = self.tab().path.clone() else {
+                            self.set_status_error(
+                                self.t(editpad_core::Key::HistoryRestoreNoPath).to_owned(),
+                            );
+                            return Task::none();
+                        };
+                        // list 只做结构校验并把读不了的条目跳过，不报错；
+                        // 空列表也让面板打开，由空态文案说明「还没有历史版本」。
+                        self.history_versions = store.list(&path);
+                    } else {
+                        self.history_versions.clear();
+                    }
                     self.palette_visible = true;
                     self.palette_mode = mode;
                     self.palette_input.clear(); // 模式各用各的查询语境

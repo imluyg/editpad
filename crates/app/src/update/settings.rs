@@ -474,6 +474,13 @@ impl Editpad {
                 self.persist_settings();
                 Task::none()
             }
+            // 文件历史：关开关只停新捕获，**不清空**已有历史；
+            // 删除历史只走独立的「清空全部历史」确认。
+            Message::SettingsFileHistoryToggled(value) => {
+                self.settings.enable_file_history = value;
+                self.persist_settings();
+                Task::none()
+            }
             // 第 64 轮 ⑭：备份模式三态循环（none→simple→timestamped）
             Message::SettingsBackupModeToggled => {
                 use editpad_core::settings::{

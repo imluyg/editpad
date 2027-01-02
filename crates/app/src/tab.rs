@@ -110,6 +110,35 @@ pub(crate) struct Tab {
     /// （未命名/无来源时才是默认 UTF-8）；用户在编码菜单选择后记住，
     /// 重新加载或另存为成功时重置。
     pub(crate) save_encoding: Option<editpad_core::SaveEncoding>,
+    /// 本地文件历史的临时只读副本。`Some` 即标记：不进入会话快照、不参与
+    /// 自动保存与脏页统计；另存为成功后清除标记并转为普通页。
+    pub(crate) history_preview: Option<HistoryPreviewInfo>,
+    /// 恢复时因内存预算装不下的未保存页：正文仍在快照文件里，本页只占一个
+    /// 标签位。`Some` ⇒ 尚未载入，禁止编辑、保存、自动保存与替换。
+    pub(crate) deferred: Option<DeferredPage>,
+    /// 载入后、新快照写成功之前的过渡保护引用：继续把旧快照挂进清单，
+    /// 等下一次整页写成功再释放（仅在该页仍置脏且无已提交账目时生效）。
+    pub(crate) pinned_snapshot: Option<editpad_core::snapshot::SessionTab>,
+}
+
+/// 只读历史副本的来源展示信息（原文件名 + 版本捕获时间）。
+#[derive(Debug, Clone)]
+pub(crate) struct HistoryPreviewInfo {
+    pub(crate) source_name: String,
+    pub(crate) captured_unix_ms: u64,
+}
+
+/// 会话恢复时因内存预算无法载入的未保存页。它唯一的正文副本是磁盘上的
+/// 快照（base 或 base + 增量段），本结构只保存那份页在清单里的原始元数据、
+/// 载入估算大小与快照目录；载入成功或用户确认丢弃前，这些引用一直挂进清单。
+#[derive(Debug, Clone)]
+pub(crate) struct DeferredPage {
+    /// 清单里的原始页元数据（file/journal 指向唯一的快照副本）。
+    pub(crate) meta: editpad_core::snapshot::SessionTab,
+    /// 载入估算字节数：base 快照文件大小（与恢复规划同一口径）。
+    pub(crate) estimate_bytes: u64,
+    /// 该页快照所在的目录。
+    pub(crate) dir: PathBuf,
 }
 
 /// M1/E2：有效保存编码的**唯一解析**（手动 / 另存为 / 全部保存 / 自动保存 /
@@ -162,12 +191,28 @@ impl Tab {
             font_size_override: None,
             file_stamp: None,
             save_encoding: None,
+            history_preview: None,
+            deferred: None,
+            pinned_snapshot: None,
         }
+    }
+
+    /// 是否为尚未载入的待载入页。
+    pub(crate) fn is_deferred(&self) -> bool {
+        self.deferred.is_some()
     }
 
     /// P155：按界面语言取基础显示名——真实文件名与语言无关，只有
     /// 「未命名」这一占位名需要翻译（中文 `未命名1` / 英文 `Untitled1`）。
     pub(crate) fn base_name_in(&self, lang: editpad_core::Lang) -> String {
+        if let Some(preview) = &self.history_preview {
+            return format!(
+                "{}{} · {}",
+                editpad_core::Key::HistoryPreviewTabPrefix.text(lang),
+                preview.source_name,
+                crate::file_history::format_history_time(preview.captured_unix_ms)
+            );
+        }
         if let Some(name) = self
             .path
             .as_deref()
@@ -245,5 +290,7 @@ impl Tab {
     pub(crate) fn reset_snapshot_for_replaced_document(&mut self) {
         self.doc_epoch = self.doc_epoch.wrapping_add(1);
         self.clear_snapshot_account();
+        // 整篇换文档后旧快照不再描述这份内容，过渡引用一并作废。
+        self.pinned_snapshot = None;
     }
 }

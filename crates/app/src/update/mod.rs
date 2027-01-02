@@ -26,10 +26,13 @@ pub(crate) use super::*;
 // 按域拆分的 impl 块（P157：纯移动零行为变更；私有方法经 pub(super) 跨文件可见）
 mod bookmarks;
 mod edit;
-mod file;
+// 测试直接驱动 `drive_manual_save` 验证保存前历史捕获/回滚；模块本身仍只在
+// 本 crate 内可见。
+pub(crate) mod file;
 // A7：跨标签替换的正文上限常量由测试引用（夹具不许把同一个数字写第二遍），
 // 所以这个子模块对全 crate 可见；模块内条目的可见性一律未变。
 pub(crate) mod find;
+mod history;
 mod settings;
 mod tabs;
 
@@ -322,7 +325,9 @@ impl Editpad {
     /// 三处删页点必须都走它（回归测试 `tabs_stay_nonempty_after_closing_last`
     /// 钉住该契约）。
     pub(crate) fn ensure_nonempty_tabs(&mut self) -> Option<usize> {
-        if !self.tabs.is_empty() {
+        // 只读历史副本不算普通会话页：若页集合只剩副本，也补一个普通未命名页，
+        // 保证始终存在可编辑的活动落点与非空的会话清单。
+        if self.tabs.iter().any(|t| t.history_preview.is_none()) {
             return None;
         }
         let tab = self.fresh_tab();
@@ -351,11 +356,23 @@ impl Editpad {
     /// **只收浮层，不代做编辑**：旧页的列块与对话框草稿都保留。
     pub(crate) fn set_active_tab(&mut self, idx: usize) {
         let next = idx.min(self.tabs.len() - 1);
+        // 活动页永远指向已载入页：切到待载入页时先尝试载入（预算不足或读取
+        // 失败只留提示条，当前活动页不变）。载入成功后再次进入本函数走普通切换。
+        if self.tabs[next].is_deferred() {
+            let tab_id = self.tabs[next].id;
+            self.try_load_deferred(tab_id, false);
+            return;
+        }
         // 状态栏回声（保存失败、已重命名、上一页命令结果…）属于产生它的那页：
         // 真正换页就作废，不能挂在新页上冒充本次操作结果；同下标重激活原样保留。
         let page_changed = next != self.active_tab;
         self.active_tab = next;
         self.cur_handle = self.tabs[self.active_tab].editor.clone();
+        // 文件历史面板的数据源绑定当前页：换页即收起并作废，不能把旧页版本
+        // 留到新页上执行。
+        if page_changed && self.palette_mode == crate::state::PaletteMode::FileHistory {
+            crate::state::Backdrop::Palette.close(self);
+        }
         // 走唯一出口：对话框带走了键盘焦点，换页把它关掉的同时必须还给**新页**正文
         self.close_column_editor();
         self.close_editor_context_menu();
@@ -402,10 +419,38 @@ impl Editpad {
     pub(crate) fn realign_active_after_removal(&mut self, removed: &[usize]) {
         let active_removed = removed.contains(&self.active_tab);
         let below = removed.iter().filter(|&&i| i < self.active_tab).count();
-        self.active_tab = self.active_tab.saturating_sub(below);
+        if self.tabs.is_empty() {
+            let tab = self.fresh_tab();
+            self.tabs.push(tab);
+        }
+        let mut candidate = self
+            .active_tab
+            .saturating_sub(below)
+            .min(self.tabs.len() - 1);
+        // 不变量：活动页必须是已载入页。关掉当前页后若落到待载入邻居上，
+        // 先向后、再向前找最近的已载入页；一个都没有就补一个空页并激活。
+        if self.tabs[candidate].is_deferred() {
+            let forward = (candidate..self.tabs.len()).find(|&i| !self.tabs[i].is_deferred());
+            let backward = (0..candidate).rev().find(|&i| !self.tabs[i].is_deferred());
+            match forward.or(backward) {
+                Some(i) => candidate = i,
+                None => {
+                    let tab = self.fresh_tab();
+                    self.tabs.push(tab);
+                    candidate = self.tabs.len() - 1;
+                }
+            }
+        }
+        self.active_tab = candidate;
         self.refresh_cur_handle();
         if active_removed {
             self.clear_status();
+        }
+        // 提示条指向的待载入页已经不在：收起。
+        if let Some(prompt) = self.deferred_prompt {
+            if !self.tabs.iter().any(|t| t.id == prompt.tab_id) {
+                self.deferred_prompt = None;
+            }
         }
     }
 
@@ -843,6 +888,11 @@ impl Editpad {
             | Message::CloseTabsRight(..)
             | Message::ConfirmBatchCloseDiscard
             | Message::CancelBatchCloseTabs
+            | Message::DeferredLoadRequested(..)
+            | Message::DeferredLoadAnyway(..)
+            | Message::DeferredDiscardRequested(..)
+            | Message::DeferredDiscardConfirmed(..)
+            | Message::DeferredPromptDismissed
             | Message::TabHovered(..) => self.update_tabs(message),
             // ---------- 设置/字体/热键 ----------
             Message::SettingsShowWhitespaceToggled(..)
@@ -882,6 +932,7 @@ impl Editpad {
             | Message::SettingsPageSelected(..)
             | Message::SettingsSearchChanged(..)
             | Message::SettingsAutosaveToggled(..)
+            | Message::SettingsFileHistoryToggled(..)
             | Message::SettingsAutosaveDelayDelta(..)
             | Message::SettingsRememberRecentToggled(..)
             | Message::SettingsSnapshotsToggled(..)
@@ -930,6 +981,14 @@ impl Editpad {
             | Message::ConvertEol(..)
             | Message::TabSaved(..)
             | Message::TabSaveConflict(..) => self.update_file(message),
+            // ---------- 本地文件历史：恢复与清空 ----------
+            Message::FileRestorePrevious
+            | Message::HistoryRestoreRequested(..)
+            | Message::HistoryRestoreFinished { .. }
+            | Message::HistoryPreviewRequested(..)
+            | Message::HistoryPreviewFinished { .. }
+            | Message::FileHistoryClearRequested(..)
+            | Message::FileHistoryClearFinished { .. } => self.update_history(message),
             // ---------- 菜单栏/最近文件/面板 ----------
             Message::MenuToggled(..)
             | Message::MenubarHovered(..)
@@ -1249,6 +1308,18 @@ impl Editpad {
             // ---------- 关闭确认 ----------
             Message::CloseRequested(id) => self.handle_close_request(id, self.session_dir()),
             Message::ConfirmSaveAndClose => {
+                // 有待载入页时“保存并关闭”无法保存它们：先阻止关窗并给出丢弃确认
+                // （可取消后逐页载入），不静默丢弃未保存内容。
+                if let Some(deferred_id) = self.tabs.iter().find(|t| t.is_deferred()).map(|t| t.id)
+                {
+                    self.confirm_visible = false;
+                    self.pending_close = false;
+                    self.request_deferred_discard(deferred_id);
+                    self.set_status_error(
+                        self.t(editpad_core::Key::StDeferredCloseBlocked).to_owned(),
+                    );
+                    return Task::none();
+                }
                 self.confirm_visible = false;
                 self.pending_close = true;
                 match self.tab().path.clone() {

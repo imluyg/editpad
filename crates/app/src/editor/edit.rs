@@ -22,6 +22,19 @@ impl EditorCore {
         self.invalidate_highlight_from(0);
     }
 
+    /// 把历史版本恢复到当前页（本地文件历史专用）。与整篇替换共用同一条
+    /// 快照/高亮失效路径；额外清掉输入法预编辑与旧的查找命中表，避免旧页
+    /// 坐标的覆盖层留在新内容上。内容本来就相同则返回 false，不产生空撤销步。
+    pub fn restore_whole_document(&mut self, doc: Document) -> bool {
+        if self.doc.content_eq(&doc) {
+            return false;
+        }
+        self.replace_whole_document(doc);
+        self.preedit = None;
+        self.find_hl = Rc::new(FindHitTable::default());
+        true
+    }
+
     /// P37：打断当前打字组。凡不经过 [`Self::snapshot`] 的状态变更
     /// （光标移动、选区变更、撤销/重做、焦点离开、点击落点）都必须调用，
     /// 保证组内只有真正连续的单字符输入。

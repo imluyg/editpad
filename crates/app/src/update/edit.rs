@@ -353,6 +353,14 @@ impl Editpad {
                 if self.busy {
                     return Task::none();
                 }
+                // 历史副本的只读是身份而不是锁：解锁会让未落盘的副本被编辑、
+                // 甚至被自动保存逻辑当成普通缓冲；要带走请走「另存为」。
+                if self.tab().history_preview.is_some() {
+                    self.set_status_error(
+                        self.t(editpad_core::Key::HistoryPreviewLocked).to_owned(),
+                    );
+                    return Task::none();
+                }
                 let now = {
                     let mut handle = self.cur_handle.borrow_mut();
                     handle.read_only = !handle.read_only;

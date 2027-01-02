@@ -38,13 +38,25 @@ pub(crate) struct RestoreLoad {
 
 /// 恢复截断规划（纯函数便于测试）：估算各页字节量——置脏页按其快照
 /// 文件、干净命名页按磁盘文件、干净未命名页为 0——先保激活页再按下标
-/// 顺序装填，累计超上限的页放弃恢复（§3 P30 第 5 条）。
-/// 返回 (保留下标升序, 被截断页数)。
+/// 顺序装填。超上限的页按是否有未保存快照分两类：带有效快照的置脏页
+/// 保留为“待载入页”（只挂快照引用，不占内存），其余才真正放弃。
+///
+/// 结果三类：`kept`（本次载入）、`deferred`（待载入）、`dropped`（丢弃计数）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RestorePlan {
+    /// 本次按预算实际载入的清单下标（升序）。
+    pub(crate) kept: Vec<usize>,
+    /// 超预算但带有效快照的置脏页（升序）：保留为待载入页，不占内存。
+    pub(crate) deferred: Vec<usize>,
+    /// 超预算且没有未保存快照可保留的页数：按旧规则不恢复。
+    pub(crate) dropped: usize,
+}
+
 pub(crate) fn plan_restore_order(
     manifest: &editpad_core::snapshot::SessionManifest,
     snapshot_dir: &Path,
     cap_bytes: u64,
-) -> (Vec<usize>, usize) {
+) -> RestorePlan {
     fn page_estimate(tab: &editpad_core::snapshot::SessionTab, snapshot_dir: &Path) -> u64 {
         if let Some(file) = &tab.file {
             fs::metadata(snapshot_dir.join(file))
@@ -64,18 +76,36 @@ pub(crate) fn plan_restore_order(
     order.extend((0..count).filter(|&i| i != active));
 
     let mut kept = Vec::new();
+    let mut deferred = Vec::new();
+    let mut dropped = 0usize;
     let mut total = 0u64;
     for i in order {
         let size = page_estimate(&manifest.tabs[i], snapshot_dir);
         if total.saturating_add(size) > cap_bytes {
-            continue; // 截断：该页放弃恢复，不阻断其余页
+            // 未保存页唯一的副本就是快照文件：不能因内存上限放弃，改留待载入。
+            let tab = &manifest.tabs[i];
+            let keeps_unsaved = tab.dirty
+                && tab
+                    .file
+                    .as_deref()
+                    .is_some_and(editpad_core::snapshot::is_page_snapshot_name);
+            if keeps_unsaved {
+                deferred.push(i);
+            } else {
+                dropped += 1;
+            }
+            continue;
         }
         total += size;
         kept.push(i);
     }
     kept.sort_unstable();
-    let dropped = count - kept.len();
-    (kept, dropped)
+    deferred.sort_unstable();
+    RestorePlan {
+        kept,
+        deferred,
+        dropped,
+    }
 }
 
 /// 取文档头部样本（≤4096 字符）供语言嗅探：迭代 rope 存储块拼接，

@@ -308,6 +308,17 @@ pub(crate) const HOTKEY_ACTIONS: &[HotkeyAction] = &[
         default_combos: &["F10"],
         desc: HkSaveAll,
     },
+    // 本地文件历史：无默认键，菜单与命令面板可见、可在热键页自行赋值。
+    HotkeyAction {
+        id: "file_history",
+        default_combos: &[],
+        desc: HkFileHistory,
+    },
+    HotkeyAction {
+        id: "file_restore_previous",
+        default_combos: &[],
+        desc: HkFileRestorePrevious,
+    },
     HotkeyAction {
         id: "show_help",
         default_combos: &["F1"],
@@ -1033,6 +1044,10 @@ pub(crate) fn dispatch_action(id: &str, mods: keyboard::Modifiers) -> Option<Mes
         // 与菜单项**同一条消息**（三条翻转走包装消息，见 update/settings.rs）
         "save_as" => Some(Message::SaveAsRequested),
         "save_all" => Some(Message::SaveAllRequested),
+        "file_history" => Some(Message::PaletteToggled(
+            crate::state::PaletteMode::FileHistory,
+        )),
+        "file_restore_previous" => Some(Message::FileRestorePrevious),
         "recents" => Some(Message::RecentsToggled),
         "toggle_word_wrap" => Some(Message::ToggleWordWrap),
         "toggle_whitespace" => Some(Message::ToggleWhitespace),

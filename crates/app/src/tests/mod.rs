@@ -246,7 +246,9 @@ mod editor;
 mod encoding_e2;
 mod encoding_e3;
 mod file;
+// 本地文件历史：保存前捕获/回滚、批量替换、恢复、只读副本、面板与设置。
 mod find;
+mod history;
 // issue #8：启动模式（--read-only / --new-instance / --single-file）
 mod launch;
 // P310（A6）：查找命中 ↔ 书签联动的应用层核对
