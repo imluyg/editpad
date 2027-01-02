@@ -427,6 +427,60 @@ fn code_language_palette_wraps_selection_and_every_listed_token_resolves() {
     );
 }
 
+/// 行界全集（R-11/R-22）：VT/FF/NEL/LS/PS 在 ropey 里同样是行界。改写已有围栏
+/// 的语言信息串时，旧写法只认 CRLF/LF/CR 三个后缀；开栏行以异体行界收尾时
+/// `eol_len=0`，替换文本把行尾单元整个丢掉，开栏与下一行代码粘成同一行。
+#[test]
+fn code_language_rewrite_preserves_exotic_line_breaks_after_the_opener() {
+    for br in ["\u{000B}", "\u{000C}", "\u{0085}", "\u{2028}", "\u{2029}"] {
+        let src = format!("```{br}code{br}```{br}");
+        let mut app = md_app(&src);
+        set_caret(&mut app, 1, 0);
+        dispatch(
+            &mut app,
+            Message::Edit(EditOp::MarkdownCodeBlockLang("rust".to_owned())),
+        );
+        assert_eq!(
+            app.cur_handle.borrow().doc.to_text(),
+            format!("```rust{br}code{br}```{br}"),
+            "开栏行尾 {br:?} 必须原字节保留，不得与代码行粘连"
+        );
+    }
+    // 对照：普通 LF/CRLF 行尾的既有行为一字不变。
+    let mut lf = md_app("```\ncode\n```\n");
+    set_caret(&mut lf, 1, 0);
+    dispatch(
+        &mut lf,
+        Message::Edit(EditOp::MarkdownCodeBlockLang("rust".to_owned())),
+    );
+    assert_eq!(lf.cur_handle.borrow().doc.to_text(), "```rust\ncode\n```\n");
+    let mut crlf = md_app("```\r\ncode\r\n```\r\n");
+    set_caret(&mut crlf, 1, 0);
+    dispatch(
+        &mut crlf,
+        Message::Edit(EditOp::MarkdownCodeBlockLang("rust".to_owned())),
+    );
+    assert_eq!(
+        crlf.cur_handle.borrow().doc.to_text(),
+        "```rust\r\ncode\r\n```\r\n"
+    );
+    // 无围栏时把触及行包进围栏：开栏行沿用首行自己的异体行界，不混入 LF。
+    for br in ["\u{000B}", "\u{2028}"] {
+        let src = format!("甲{br}");
+        let mut app = md_app(&src);
+        set_caret(&mut app, 0, 0);
+        dispatch(
+            &mut app,
+            Message::Edit(EditOp::MarkdownCodeBlockLang("rust".to_owned())),
+        );
+        assert_eq!(
+            app.cur_handle.borrow().doc.to_text(),
+            format!("```rust{br}甲{br}```{br}"),
+            "包裹时围栏行尾应沿用 {br:?}"
+        );
+    }
+}
+
 #[test]
 fn code_language_command_rewrites_existing_fence_and_reports_noop() {
     let mut app = md_app("```py\n甲\n```\n");

@@ -31,6 +31,18 @@ fn char_before_is_line_break(doc: &Document, at: usize) -> bool {
             .is_some_and(editpad_core::is_line_break)
 }
 
+/// 行尾的**行界单元**（全集，CRLF 整体算一个单元）；没有行尾返回空串。
+///
+/// 与 [`char_before_is_line_break`] 同一份行界判据（唯一剥行尾实现
+/// [`editpad_core::trim_line_breaks`]）。围栏改写必须原字节保留开栏行自己的
+/// 行尾：旧写法只认 CRLF/LF/CR，异体行界（VT/FF/NEL/LS/PS）上 `eol_len=0`
+/// ⇒ 改语言时把行尾吞掉、开栏与下一行代码粘成一行；无围栏包裹时则会把
+/// 异体行界文档里的围栏强行写成 LF。
+fn line_break_suffix(line: &str) -> &str {
+    let body = editpad_core::trim_line_breaks(line);
+    &line[body.len()..]
+}
+
 fn block_rebuild_needs_tail_nl(doc: &Document, rs: usize, re: usize, last: usize) -> bool {
     let phantom_included = last + 1 == doc.line_count() && doc.line_len_chars(last) == 0;
     !phantom_included && (re < doc.text_len() || (re > rs && char_before_is_line_break(doc, re)))
@@ -2249,14 +2261,11 @@ impl EditorCore {
                     return false;
                 }
                 let old = &owned[open];
-                let eol_len = if old.ends_with("\r\n") {
-                    2
-                } else if old.ends_with('\n') || old.ends_with('\r') {
-                    1
-                } else {
-                    0
-                };
-                let body = &old[..old.len() - eol_len];
+                // 行界全集（CRLF 整体算一个单元，VT/FF/NEL/LS/PS 各算一个）：
+                // 旧写法只认 CRLF/LF/CR 三种后缀，开栏行以异体行界收尾时
+                // `eol_len=0` ⇒ 改写语言会把开栏行尾丢掉，与下一行代码粘连。
+                let eol = line_break_suffix(old);
+                let body = &old[..old.len() - eol.len()];
                 let run = marker.to_string().repeat(open_len);
                 let Some(pos) = body.find(&run) else {
                     return false;
@@ -2268,7 +2277,7 @@ impl EditorCore {
                 let mut new_line = String::with_capacity(body.len() + lang.len());
                 new_line.push_str(&body[..keep_end]);
                 new_line.push_str(lang);
-                new_line.push_str(&old[old.len() - eol_len..]);
+                new_line.push_str(eol);
                 let start = self.doc.line_to_char(open);
                 let stop = self.doc.line_to_char(open + 1);
                 self.replace_region(start, stop, &new_line);
@@ -2300,14 +2309,10 @@ impl EditorCore {
             self.doc.text_len()
         };
         let src = self.doc.slice_text(start, end);
-        let eol = if owned[a].ends_with("\r\n") {
-            "\r\n"
-        } else if owned[a].ends_with('\n') {
-            "\n"
-        } else if owned[a].ends_with('\r') {
-            "\r"
-        } else {
-            "\n"
+        // 围栏行沿用首行自己的行尾（全集）；首行没有行尾时才退回 LF。
+        let eol = match line_break_suffix(&owned[a]) {
+            "" => "\n",
+            tail => tail,
         };
         let fence = editpad_core::md_edit::fence_for(&src);
         let ends_eol = src
