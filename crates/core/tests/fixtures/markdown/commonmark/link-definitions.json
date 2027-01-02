@@ -578,6 +578,11 @@
             "link": "/url"
           }
         ]
+      },
+      {
+        "type": "quote",
+        "depth": 1,
+        "blocks": []
       }
     ]
   }

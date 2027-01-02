@@ -289,6 +289,8 @@ function project(markdown, gfmMode) {
         if (node.children.length === 0) return [{type: 'quote', depth: 1, blocks: []}]
         const out = []
         emitQuote(node.children, 1, out)
+        // 只含定义等不产生渲染块的引用仍会留下一个空引用容器。
+        if (out.length === 0) out.push({type: 'quote', depth: 1, blocks: []})
         return out
       }
       case 'list': {

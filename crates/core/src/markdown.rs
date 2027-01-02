@@ -340,15 +340,15 @@ fn parse_lines(
             continue;
         }
 
-        if let Some((depth, content)) = quote(lines[i]) {
+        if let Some((depth, content)) = quote_content(lines[i]) {
             // 同深度的连续引用行收在一起**去栏**后交给同一份 parse_lines：引用里的列表、
             // 标题、代码围栏、表格都是真块。`>>` 的深度在这一格收成 depth，
             // 去栏去掉了所有 `>` ⇒ 内部不会再套出第二层 Quote。
-            let mut inner: Vec<&str> = vec![content];
+            let mut inner: Vec<String> = vec![content];
             let mut inner_orig: Vec<usize> = vec![orig[i]];
             i += 1;
             while i < lines.len() {
-                match quote(lines[i]) {
+                match quote_content(lines[i]) {
                     Some((same, next_content)) if same == depth => {
                         inner.push(next_content);
                         inner_orig.push(orig[i]);
@@ -360,29 +360,61 @@ fn parse_lines(
             // 懒续行：紧跟在 `>` 行后面的普通正文行**仍属于这个引用**（GitHub 把它放进同一个
             // `<blockquote>`），但只在引用内最后一块仍是开放段落／列表项（或末尾落在开放
             // 内部的引用）时成立。标题、围栏、表格、分隔线后面没有开放段落可续，不能吞行。
-            let no_def = vec![false; inner.len()];
-            let mut quote_blocks = parse_lines(&inner, &inner_orig, defs, &no_def, 0, None);
+            let inner_refs: Vec<&str> = inner.iter().map(String::as_str).collect();
+            // 引用内部的定义已经由全篇预扫并入 defs；这里用同一遍扫描拿到“哪些行
+            // 是定义行”，渲染时把它们隐去，避免把 [x]: /url 当正文画出来。
+            let (_, mut inner_is_def) = collect_link_defs(&inner_refs);
+            let mut quote_blocks =
+                parse_lines(&inner_refs, &inner_orig, defs, &inner_is_def, 0, None);
             // 引用内的末尾空行（例如单独一行 >）会关掉开放段落；后面不带 > 的正文
             // 不能借懒续行重新钻回引用里。
             let trailing_blank = inner.last().is_some_and(|line| line.trim().is_empty());
             let open = !trailing_blank && ends_open_paragraph(&quote_blocks);
             if open {
                 let forced_start = inner.len();
-                while i < lines.len() {
-                    if lines[i].trim().is_empty() || breaks_lazy_quote(lines[i]) {
-                        break;
+                let mut consumed_lazy = false;
+                loop {
+                    let mut lazy_here = false;
+                    while i < lines.len() {
+                        if lines[i].trim().is_empty() || breaks_lazy_quote(lines[i]) {
+                            break;
+                        }
+                        // 只剥行首空白，行尾留给硬换行判据。
+                        inner.push(lines[i].trim_start().to_owned());
+                        inner_orig.push(orig[i]);
+                        inner_is_def.push(false);
+                        i += 1;
+                        consumed_lazy = true;
+                        lazy_here = true;
                     }
-                    // 只剥行首空白，行尾留给硬换行判据。
-                    inner.push(lines[i].trim_start());
-                    inner_orig.push(orig[i]);
-                    i += 1;
+                    // 懒续行之后若又回到同一个引用栏，它仍在同一个引用里，并接续
+                    // 刚才的开放段落（引用行、无栏行、引用行可以同属一段）。
+                    // 只有真的吃过无栏续行才跨回去；开头的连续引用栏早先已收集。
+                    if lazy_here && i < lines.len() {
+                        if let Some((same, next_content)) = quote_content(lines[i]) {
+                            if same == depth && !next_content.trim().is_empty() {
+                                inner.push(next_content);
+                                inner_orig.push(orig[i]);
+                                inner_is_def.push(false);
+                                i += 1;
+                                continue;
+                            }
+                        }
+                    }
+                    break;
                 }
-                if inner.len() > forced_start {
-                    let no_def2 = vec![false; inner.len()];
-                    // 这些无 `>` 行已经确认是段落文字：重解析时强制它们接在上一段／列表项后，
+                if consumed_lazy {
+                    let inner_refs: Vec<&str> = inner.iter().map(String::as_str).collect();
+                    // 这些无栏行已确认是段落文字：重解析时强制它们接在上一段或列表项后，
                     // 不再按 setext 下划线、表格、缩进或列表记号切块；行内语法仍能跨行配对。
-                    quote_blocks =
-                        parse_lines(&inner, &inner_orig, defs, &no_def2, 0, Some(forced_start));
+                    quote_blocks = parse_lines(
+                        &inner_refs,
+                        &inner_orig,
+                        defs,
+                        &inner_is_def,
+                        0,
+                        Some(forced_start),
+                    );
                 }
             }
             blocks.push(MdBlock::Quote {
@@ -395,6 +427,14 @@ fn parse_lines(
         }
 
         if let Some(item) = list_item(lines[i]) {
+            // 首行为空（标记后没有正文）时，续行只需缩进到标记宽度 + 1 列；
+            // 标记后的多余空格不是该空项要求的正文列（CommonMark 的 W+1 规则）。
+            let marker_cols = lines[i]
+                .trim_start()
+                .chars()
+                .take_while(|c| !matches!(c, ' ' | '\t'))
+                .count();
+            let empty_item_col = indent_cols(lines[i]) + marker_cols + 1;
             // 一个列表项可能占好几行：正文写完直接回车换行（缩进够 or CommonMark 的
             // lazy continuation 不缩进），或空一行再接第二段。改前这些续行统统掉回
             // 段落分支——项目符号后面接的话被顶到列表外面另起一段，列表看着断了。
@@ -423,7 +463,7 @@ fn parse_lines(
                 // 正文必须缩进到正文列，且空行之后项即结束（CommonMark：列表项至多以
                 // 一个空行开头）；已有正文的项空白行前可懒续、空白行后要缩进够。
                 let continues = if body.is_empty() {
-                    blanks == 0 && indent_cols(raw) >= item.content_col
+                    blanks == 0 && indent_cols(raw) >= empty_item_col
                 } else {
                     blanks == 0 || indent_cols(raw) >= item.content_col
                 };
@@ -818,6 +858,76 @@ pub(crate) fn quote(line: &str) -> Option<(usize, &str)> {
         return None;
     }
     Some((depth, rest))
+}
+
+/// 与 quote 同一份栏深度判据，但把栏后空白里的 Tab 按原始列宽的制表位展开，
+/// 并把“一个可选空白”只吃掉一列。这样引用里的缩进代码不会在去栏时凭空少两列。
+fn quote_content(line: &str) -> Option<(usize, String)> {
+    let mut col = 0usize;
+    let mut rest = line;
+    while let Some(c) = rest.chars().next() {
+        match c {
+            ' ' => {
+                col += 1;
+                rest = &rest[1..];
+            }
+            '\t' => {
+                col += 4 - (col % 4);
+                rest = &rest[1..];
+            }
+            _ => break,
+        }
+    }
+    let mut depth = 0usize;
+    let mut carried_spaces = 0usize;
+    while let Some(after) = rest.strip_prefix('>') {
+        depth += 1;
+        col += 1;
+        rest = after;
+        match rest.chars().next() {
+            Some(' ') => {
+                col += 1;
+                rest = &rest[1..];
+            }
+            Some('\t') => {
+                let width = 4 - (col % 4);
+                col += width;
+                carried_spaces += width.saturating_sub(1);
+                rest = &rest[1..];
+                // 这个 Tab 还剩内容列，后面的 > 是正文，不是下一道栏。
+                if carried_spaces > 0 {
+                    break;
+                }
+            }
+            // 栏后没有空白时下一道栏可以紧跟着；其余字符表示栏内容开始。
+            Some('>') => {}
+            _ => break,
+        }
+    }
+    if depth == 0 {
+        return None;
+    }
+    // 内容自己的前导空白也要按原列宽展开（只展开空白，不碰正文里的 Tab）。
+    let mut leading = 0usize;
+    while let Some(c) = rest.chars().next() {
+        match c {
+            ' ' => {
+                leading += 1;
+                col += 1;
+                rest = &rest[1..];
+            }
+            '\t' => {
+                let width = 4 - (col % 4);
+                leading += width;
+                col += width;
+                rest = &rest[1..];
+            }
+            _ => break,
+        }
+    }
+    let mut content = " ".repeat(carried_spaces + leading);
+    content.push_str(rest);
+    Some((depth, content))
 }
 
 /// 列表项（收**原始行**：缩进层级只看行首空白）。
@@ -1801,6 +1911,15 @@ impl LinkDefs {
     fn insert(&mut self, label: String, dest: String) {
         self.links.entry(label).or_insert(dest);
     }
+    /// 引用内部的局部定义表并回全篇：链接与脚注都保持“首个定义生效”。
+    fn absorb(&mut self, other: LinkDefs) {
+        for (label, dest) in other.links {
+            self.insert(label, dest);
+        }
+        for (label, body) in other.notes {
+            self.note(label, body);
+        }
+    }
     fn note(&mut self, label: String, body: String) {
         if self.note_at.contains_key(&label) {
             return;
@@ -1892,6 +2011,7 @@ fn link_label_end(s: &str) -> Option<usize> {
 /// 链接定义的行首：`[标签]:` 之后（已去掉冒号后空格/Tab）。标签按 CommonMark 约束
 /// （[`link_label_end`]：无未转义 `[`、至多 999 字符）；`[^…]` 是脚注，不从这里进链接表——
 /// 让它进链接表的话，注脚正文会被当成 URL，正文里那个 `[^1]` 就渲成断链、注脚整篇消失。
+#[cfg(test)]
 fn link_def_head(line: &str) -> Option<(&str, &str)> {
     let rest = line.strip_prefix('[')?;
     let close = link_label_end(rest)?;
@@ -1949,15 +2069,52 @@ fn link_def(line: &str) -> Option<(String, String)> {
 /// 返回 `(规范化标签, 目标, 定义之后下一行的下标)`；标题内容忽略（预览没有 tooltip）。
 /// 下一行目标若带尾随垃圾则整条定义不成立（cmark-gfm：`[ref]:\n/url extra` 是两段正文）；
 /// 标题行不合法则不消费它，定义本身仍然成立（`[ref]: /url\n"title" extra`）。
+/// 定义标签可以跨多行（CommonMark）：从 idx 行的左括号起收，直到同一行出现
+/// 未被转义的右括号且紧跟冒号；空行、未转义左括号与超过 999 字符都判非法。
+/// 返回（规范化标签，冒号后的本行余串，右括号所在行）。
+fn link_def_head_lines(lines: &[&str], idx: usize) -> Option<(String, String, usize)> {
+    let first = lines.get(idx)?.trim_start();
+    if !first.starts_with('[') {
+        return None;
+    }
+    let mut joined = first.to_owned();
+    let mut close_line = idx;
+    loop {
+        let rest = joined.strip_prefix('[')?;
+        if let Some(close) = link_label_end(rest) {
+            let label = &rest[..close];
+            if label.trim().is_empty() || label.starts_with('^') {
+                return None;
+            }
+            let after = rest[close + 1..].strip_prefix(':')?;
+            return Some((
+                normalize_label(label),
+                after.trim_start_matches([' ', '\t']).to_owned(),
+                close_line,
+            ));
+        }
+        if joined.chars().count() > 1000 {
+            return None;
+        }
+        close_line += 1;
+        let next = *lines.get(close_line)?;
+        if next.trim().is_empty() {
+            return None;
+        }
+        joined.push('\n');
+        joined.push_str(next.trim_start_matches([' ', '\t']));
+    }
+}
+
 fn link_def_lines(lines: &[&str], idx: usize) -> Option<(String, String, usize)> {
-    let (label, after) = link_def_head(lines[idx].trim())?;
+    let (label, after, head_line) = link_def_head_lines(lines, idx)?;
     let (dest, tail, dest_line) = if after.is_empty() {
-        let cont = lines.get(idx + 1)?.trim_start_matches([' ', '\t']);
+        let cont = lines.get(head_line + 1)?.trim_start_matches([' ', '\t']);
         let (dest, tail) = link_dest_split(cont)?;
-        (decode_destination(dest), tail, idx + 1)
+        (decode_destination(dest), tail, head_line + 1)
     } else {
-        let (dest, tail) = link_dest_split(after)?;
-        (decode_destination(dest), tail, idx)
+        let (dest, tail) = link_dest_split(&after)?;
+        (decode_destination(dest), tail, head_line)
     };
     let tail_rest = tail.trim_start_matches([' ', '\t']);
     let mut next = dest_line + 1;
@@ -1977,7 +2134,7 @@ fn link_def_lines(lines: &[&str], idx: usize) -> Option<(String, String, usize)>
             }
         }
     }
-    Some((normalize_label(label), dest, next))
+    Some((label, dest, next))
 }
 
 /// 从第 `start_line` 行的 `rest`（以标题开引号起）扫描一个链接标题，允许跨行：
@@ -2191,6 +2348,24 @@ fn collect_link_defs(lines: &[&str]) -> (LinkDefs, Vec<bool>) {
             continue;
         }
         if quote(raw).is_some() {
+            // 引用块内部的定义也属于全篇定义表，只是定义行本身不画出来。
+            // 只收同深度的连续引用行；懒续行无栏，按段落文字处理，不在这里注册定义。
+            if let Some((depth, first)) = quote_content(raw) {
+                let mut inner: Vec<String> = vec![first];
+                let mut scan = idx + 1;
+                while scan < lines.len() {
+                    match quote_content(lines[scan]) {
+                        Some((same, next)) if same == depth => {
+                            inner.push(next);
+                            scan += 1;
+                        }
+                        _ => break,
+                    }
+                }
+                let refs: Vec<&str> = inner.iter().map(String::as_str).collect();
+                let (inner_defs, _) = collect_link_defs(&refs);
+                defs.absorb(inner_defs);
+            }
             let (next, open) = quote_definition_scan(lines, idx);
             idx = next;
             in_paragraph = open;
@@ -2951,6 +3126,13 @@ fn find_bracket(s: &str) -> Option<usize> {
                     i += run + close + run;
                 } else {
                     i += run;
+                }
+            }
+            '<' => {
+                if let Some((_, end)) = angle_at(s, i) {
+                    i = end;
+                } else {
+                    i += 1;
                 }
             }
             '[' => {

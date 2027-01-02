@@ -1,10 +1,1 @@
-{
-  "commonmark/block-quotes#233": "引用行与懒续行交替出现时仍拆成相邻引用块，尚未重写引用分组扫描。",
-  "commonmark/link-definitions#208": "引用定义标签跨多行尚未支持，目前只识别单行标签。",
-  "commonmark/link-definitions#218": "引用块内部的链接定义没有进入全篇定义表。",
-  "commonmark/links#526": "链接标签中的尖括号自动链接优先级尚未按规范处理。",
-  "commonmark/links#538": "链接标签中的尖括号自动链接优先级尚未按规范处理。",
-  "commonmark/links#541": "引用定义标签跨多行尚未支持，目前只识别单行标签。",
-  "commonmark/list-items#279": "空列表项后的缩进续行没有重新归入该列表项。",
-  "commonmark/tabs#6": "引用栏后的 Tab 应留出的内容列宽在去栏时丢失。"
-}
+{}
