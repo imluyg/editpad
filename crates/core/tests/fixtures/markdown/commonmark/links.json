@@ -1,0 +1,1993 @@
+[
+  {
+    "number": 482,
+    "section": "Links",
+    "markdown": "[link](/uri \"title\")\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "link",
+            "styles": [
+              "link"
+            ],
+            "link": "/uri"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 483,
+    "section": "Links",
+    "markdown": "[link](/uri)\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "link",
+            "styles": [
+              "link"
+            ],
+            "link": "/uri"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 484,
+    "section": "Links",
+    "markdown": "[](./target.md)\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": []
+      }
+    ]
+  },
+  {
+    "number": 485,
+    "section": "Links",
+    "markdown": "[link]()\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "link",
+            "styles": [
+              "link"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 486,
+    "section": "Links",
+    "markdown": "[link](<>)\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "link",
+            "styles": [
+              "link"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 487,
+    "section": "Links",
+    "markdown": "[]()\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": []
+      }
+    ]
+  },
+  {
+    "number": 488,
+    "section": "Links",
+    "markdown": "[link](/my uri)\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "[link](/my uri)",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 489,
+    "section": "Links",
+    "markdown": "[link](</my uri>)\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "link",
+            "styles": [
+              "link"
+            ],
+            "link": "/my uri"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 490,
+    "section": "Links",
+    "markdown": "[link](foo\nbar)\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "[link](foo bar)",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 491,
+    "section": "Links",
+    "markdown": "[link](<foo\nbar>)\n",
+    "deviation": "原始 HTML 不进入预览"
+  },
+  {
+    "number": 492,
+    "section": "Links",
+    "markdown": "[a](<b)c>)\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "a",
+            "styles": [
+              "link"
+            ],
+            "link": "b)c"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 493,
+    "section": "Links",
+    "markdown": "[link](<foo\\>)\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "[link](<foo>)",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 494,
+    "section": "Links",
+    "markdown": "[a](<b)c\n[a](<b)c>\n[a](<b>c)\n",
+    "deviation": "原始 HTML 不进入预览"
+  },
+  {
+    "number": 495,
+    "section": "Links",
+    "markdown": "[link](\\(foo\\))\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "link",
+            "styles": [
+              "link"
+            ],
+            "link": "(foo)"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 496,
+    "section": "Links",
+    "markdown": "[link](foo(and(bar)))\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "link",
+            "styles": [
+              "link"
+            ],
+            "link": "foo(and(bar))"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 497,
+    "section": "Links",
+    "markdown": "[link](foo(and(bar))\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "[link](foo(and(bar))",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 498,
+    "section": "Links",
+    "markdown": "[link](foo\\(and\\(bar\\))\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "link",
+            "styles": [
+              "link"
+            ],
+            "link": "foo(and(bar)"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 499,
+    "section": "Links",
+    "markdown": "[link](<foo(and(bar)>)\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "link",
+            "styles": [
+              "link"
+            ],
+            "link": "foo(and(bar)"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 500,
+    "section": "Links",
+    "markdown": "[link](foo\\)\\:)\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "link",
+            "styles": [
+              "link"
+            ],
+            "link": "foo):"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 501,
+    "section": "Links",
+    "markdown": "[link](#fragment)\n\n[link](https://example.com#fragment)\n\n[link](https://example.com?foo=3#frag)\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "link",
+            "styles": [
+              "link"
+            ],
+            "link": "#fragment"
+          }
+        ]
+      },
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "link",
+            "styles": [
+              "link"
+            ],
+            "link": "https://example.com#fragment"
+          }
+        ]
+      },
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "link",
+            "styles": [
+              "link"
+            ],
+            "link": "https://example.com?foo=3#frag"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 502,
+    "section": "Links",
+    "markdown": "[link](foo\\bar)\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "link",
+            "styles": [
+              "link"
+            ],
+            "link": "foo\\bar"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 503,
+    "section": "Links",
+    "markdown": "[link](foo%20b&auml;)\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "link",
+            "styles": [
+              "link"
+            ],
+            "link": "foo%20bä"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 504,
+    "section": "Links",
+    "markdown": "[link](\"title\")\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "link",
+            "styles": [
+              "link"
+            ],
+            "link": "\"title\""
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 505,
+    "section": "Links",
+    "markdown": "[link](/url \"title\")\n[link](/url 'title')\n[link](/url (title))\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "link",
+            "styles": [
+              "link"
+            ],
+            "link": "/url"
+          },
+          {
+            "text": " ",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "link",
+            "styles": [
+              "link"
+            ],
+            "link": "/url"
+          },
+          {
+            "text": " ",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "link",
+            "styles": [
+              "link"
+            ],
+            "link": "/url"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 506,
+    "section": "Links",
+    "markdown": "[link](/url \"title \\\"&quot;\")\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "link",
+            "styles": [
+              "link"
+            ],
+            "link": "/url"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 507,
+    "section": "Links",
+    "markdown": "[link](/url \"title\")\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "link",
+            "styles": [
+              "link"
+            ],
+            "link": "/url \"title\""
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 508,
+    "section": "Links",
+    "markdown": "[link](/url \"title \"and\" title\")\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "[link](/url \"title \"and\" title\")",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 509,
+    "section": "Links",
+    "markdown": "[link](/url 'title \"and\" title')\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "link",
+            "styles": [
+              "link"
+            ],
+            "link": "/url"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 510,
+    "section": "Links",
+    "markdown": "[link](   /uri\n  \"title\"  )\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "link",
+            "styles": [
+              "link"
+            ],
+            "link": "/uri"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 511,
+    "section": "Links",
+    "markdown": "[link] (/uri)\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "[link] (/uri)",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 512,
+    "section": "Links",
+    "markdown": "[link [foo [bar]]](/uri)\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "link [foo [bar]]",
+            "styles": [
+              "link"
+            ],
+            "link": "/uri"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 513,
+    "section": "Links",
+    "markdown": "[link] bar](/uri)\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "[link] bar](/uri)",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 514,
+    "section": "Links",
+    "markdown": "[link [bar](/uri)\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "[link ",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "bar",
+            "styles": [
+              "link"
+            ],
+            "link": "/uri"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 515,
+    "section": "Links",
+    "markdown": "[link \\[bar](/uri)\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "link [bar",
+            "styles": [
+              "link"
+            ],
+            "link": "/uri"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 516,
+    "section": "Links",
+    "markdown": "[link *foo **bar** `#`*](/uri)\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "link ",
+            "styles": [
+              "link"
+            ],
+            "link": "/uri"
+          },
+          {
+            "text": "foo ",
+            "styles": [
+              "italic",
+              "link"
+            ],
+            "link": "/uri"
+          },
+          {
+            "text": "bar",
+            "styles": [
+              "bold",
+              "italic",
+              "link"
+            ],
+            "link": "/uri"
+          },
+          {
+            "text": " ",
+            "styles": [
+              "italic",
+              "link"
+            ],
+            "link": "/uri"
+          },
+          {
+            "text": "#",
+            "styles": [
+              "italic",
+              "code",
+              "link"
+            ],
+            "link": "/uri"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 517,
+    "section": "Links",
+    "markdown": "[![moon](moon.jpg)](/uri)\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "moon",
+            "styles": [
+              "link",
+              "image"
+            ],
+            "link": "moon.jpg"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 518,
+    "section": "Links",
+    "markdown": "[foo [bar](/uri)](/uri)\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "[foo ",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "bar",
+            "styles": [
+              "link"
+            ],
+            "link": "/uri"
+          },
+          {
+            "text": "](/uri)",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 519,
+    "section": "Links",
+    "markdown": "[foo *[bar [baz](/uri)](/uri)*](/uri)\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "[foo ",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "[bar ",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          },
+          {
+            "text": "baz",
+            "styles": [
+              "italic",
+              "link"
+            ],
+            "link": "/uri"
+          },
+          {
+            "text": "](/uri)",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          },
+          {
+            "text": "](/uri)",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 520,
+    "section": "Links",
+    "markdown": "![[[foo](uri1)](uri2)](uri3)\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "[foo](uri2)",
+            "styles": [
+              "link",
+              "image"
+            ],
+            "link": "uri3"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 521,
+    "section": "Links",
+    "markdown": "*[foo*](/uri)\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "*",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "foo*",
+            "styles": [
+              "link"
+            ],
+            "link": "/uri"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 522,
+    "section": "Links",
+    "markdown": "[foo *bar](baz*)\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo *bar",
+            "styles": [
+              "link"
+            ],
+            "link": "baz*"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 523,
+    "section": "Links",
+    "markdown": "*foo [bar* baz]\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo [bar",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          },
+          {
+            "text": " baz]",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 524,
+    "section": "Links",
+    "markdown": "[foo <bar attr=\"](baz)\">\n",
+    "deviation": "原始 HTML 不进入预览"
+  },
+  {
+    "number": 525,
+    "section": "Links",
+    "markdown": "[foo`](/uri)`\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "[foo",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "](/uri)",
+            "styles": [
+              "code"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 526,
+    "section": "Links",
+    "markdown": "[foo<https://example.com/?search=](uri)>\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "[foo",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "https://example.com/?search=](uri)",
+            "styles": [
+              "link"
+            ],
+            "link": "https://example.com/?search=](uri)"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 527,
+    "section": "Links",
+    "markdown": "[foo][bar]\n\n[bar]: /url \"title\"\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [
+              "link"
+            ],
+            "link": "/url"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 528,
+    "section": "Links",
+    "markdown": "[link [foo [bar]]][ref]\n\n[ref]: /uri\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "link [foo [bar]]",
+            "styles": [
+              "link"
+            ],
+            "link": "/uri"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 529,
+    "section": "Links",
+    "markdown": "[link \\[bar][ref]\n\n[ref]: /uri\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "link [bar",
+            "styles": [
+              "link"
+            ],
+            "link": "/uri"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 530,
+    "section": "Links",
+    "markdown": "[link *foo **bar** `#`*][ref]\n\n[ref]: /uri\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "link ",
+            "styles": [
+              "link"
+            ],
+            "link": "/uri"
+          },
+          {
+            "text": "foo ",
+            "styles": [
+              "italic",
+              "link"
+            ],
+            "link": "/uri"
+          },
+          {
+            "text": "bar",
+            "styles": [
+              "bold",
+              "italic",
+              "link"
+            ],
+            "link": "/uri"
+          },
+          {
+            "text": " ",
+            "styles": [
+              "italic",
+              "link"
+            ],
+            "link": "/uri"
+          },
+          {
+            "text": "#",
+            "styles": [
+              "italic",
+              "code",
+              "link"
+            ],
+            "link": "/uri"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 531,
+    "section": "Links",
+    "markdown": "[![moon](moon.jpg)][ref]\n\n[ref]: /uri\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "moon",
+            "styles": [
+              "link",
+              "image"
+            ],
+            "link": "moon.jpg"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 532,
+    "section": "Links",
+    "markdown": "[foo [bar](/uri)][ref]\n\n[ref]: /uri\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "[foo ",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "bar",
+            "styles": [
+              "link"
+            ],
+            "link": "/uri"
+          },
+          {
+            "text": "]",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "ref",
+            "styles": [
+              "link"
+            ],
+            "link": "/uri"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 533,
+    "section": "Links",
+    "markdown": "[foo *bar [baz][ref]*][ref]\n\n[ref]: /uri\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "[foo ",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "bar ",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          },
+          {
+            "text": "baz",
+            "styles": [
+              "italic",
+              "link"
+            ],
+            "link": "/uri"
+          },
+          {
+            "text": "]",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "ref",
+            "styles": [
+              "link"
+            ],
+            "link": "/uri"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 534,
+    "section": "Links",
+    "markdown": "*[foo*][ref]\n\n[ref]: /uri\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "*",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "foo*",
+            "styles": [
+              "link"
+            ],
+            "link": "/uri"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 535,
+    "section": "Links",
+    "markdown": "[foo *bar][ref]*\n\n[ref]: /uri\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo *bar",
+            "styles": [
+              "link"
+            ],
+            "link": "/uri"
+          },
+          {
+            "text": "*",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 536,
+    "section": "Links",
+    "markdown": "[foo <bar attr=\"][ref]\">\n\n[ref]: /uri\n",
+    "deviation": "原始 HTML 不进入预览"
+  },
+  {
+    "number": 537,
+    "section": "Links",
+    "markdown": "[foo`][ref]`\n\n[ref]: /uri\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "[foo",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "][ref]",
+            "styles": [
+              "code"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 538,
+    "section": "Links",
+    "markdown": "[foo<https://example.com/?search=][ref]>\n\n[ref]: /uri\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "[foo",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "https://example.com/?search=][ref]",
+            "styles": [
+              "link"
+            ],
+            "link": "https://example.com/?search=][ref]"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 539,
+    "section": "Links",
+    "markdown": "[foo][BaR]\n\n[bar]: /url \"title\"\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [
+              "link"
+            ],
+            "link": "/url"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 540,
+    "section": "Links",
+    "markdown": "[ẞ]\n\n[SS]: /url\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "ẞ",
+            "styles": [
+              "link"
+            ],
+            "link": "/url"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 541,
+    "section": "Links",
+    "markdown": "[Foo\n  bar]: /url\n\n[Baz][Foo bar]\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "Baz",
+            "styles": [
+              "link"
+            ],
+            "link": "/url"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 542,
+    "section": "Links",
+    "markdown": "[foo] [bar]\n\n[bar]: /url \"title\"\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "[foo] ",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "bar",
+            "styles": [
+              "link"
+            ],
+            "link": "/url"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 543,
+    "section": "Links",
+    "markdown": "[foo]\n[bar]\n\n[bar]: /url \"title\"\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "[foo] ",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "bar",
+            "styles": [
+              "link"
+            ],
+            "link": "/url"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 544,
+    "section": "Links",
+    "markdown": "[foo]: /url1\n\n[foo]: /url2\n\n[bar][foo]\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "bar",
+            "styles": [
+              "link"
+            ],
+            "link": "/url1"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 545,
+    "section": "Links",
+    "markdown": "[bar][foo\\!]\n\n[foo!]: /url\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "[bar][foo!]",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 546,
+    "section": "Links",
+    "markdown": "[foo][ref[]\n\n[ref[]: /uri\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "[foo][ref[]",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "[ref[]: /uri",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 547,
+    "section": "Links",
+    "markdown": "[foo][ref[bar]]\n\n[ref[bar]]: /uri\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "[foo][ref[bar]]",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "[ref[bar]]: /uri",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 548,
+    "section": "Links",
+    "markdown": "[[[foo]]]\n\n[[[foo]]]: /url\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "[[[foo]]]",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "[[[foo]]]: /url",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 549,
+    "section": "Links",
+    "markdown": "[foo][ref\\[]\n\n[ref\\[]: /uri\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [
+              "link"
+            ],
+            "link": "/uri"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 550,
+    "section": "Links",
+    "markdown": "[bar\\\\]: /uri\n\n[bar\\\\]\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "bar\\",
+            "styles": [
+              "link"
+            ],
+            "link": "/uri"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 551,
+    "section": "Links",
+    "markdown": "[]\n\n[]: /uri\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "[]",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "[]: /uri",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 552,
+    "section": "Links",
+    "markdown": "[\n ]\n\n[\n ]: /uri\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "[ ]",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "[ ]: /uri",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 553,
+    "section": "Links",
+    "markdown": "[foo][]\n\n[foo]: /url \"title\"\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [
+              "link"
+            ],
+            "link": "/url"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 554,
+    "section": "Links",
+    "markdown": "[*foo* bar][]\n\n[*foo* bar]: /url \"title\"\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [
+              "italic",
+              "link"
+            ],
+            "link": "/url"
+          },
+          {
+            "text": " bar",
+            "styles": [
+              "link"
+            ],
+            "link": "/url"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 555,
+    "section": "Links",
+    "markdown": "[Foo][]\n\n[foo]: /url \"title\"\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "Foo",
+            "styles": [
+              "link"
+            ],
+            "link": "/url"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 556,
+    "section": "Links",
+    "markdown": "[foo] \n[]\n\n[foo]: /url \"title\"\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [
+              "link"
+            ],
+            "link": "/url"
+          },
+          {
+            "text": " []",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 557,
+    "section": "Links",
+    "markdown": "[foo]\n\n[foo]: /url \"title\"\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [
+              "link"
+            ],
+            "link": "/url"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 558,
+    "section": "Links",
+    "markdown": "[*foo* bar]\n\n[*foo* bar]: /url \"title\"\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [
+              "italic",
+              "link"
+            ],
+            "link": "/url"
+          },
+          {
+            "text": " bar",
+            "styles": [
+              "link"
+            ],
+            "link": "/url"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 559,
+    "section": "Links",
+    "markdown": "[[*foo* bar]]\n\n[*foo* bar]: /url \"title\"\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "[",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "foo",
+            "styles": [
+              "italic",
+              "link"
+            ],
+            "link": "/url"
+          },
+          {
+            "text": " bar",
+            "styles": [
+              "link"
+            ],
+            "link": "/url"
+          },
+          {
+            "text": "]",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 560,
+    "section": "Links",
+    "markdown": "[[bar [foo]\n\n[foo]: /url\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "[[bar ",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "foo",
+            "styles": [
+              "link"
+            ],
+            "link": "/url"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 561,
+    "section": "Links",
+    "markdown": "[Foo]\n\n[foo]: /url \"title\"\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "Foo",
+            "styles": [
+              "link"
+            ],
+            "link": "/url"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 562,
+    "section": "Links",
+    "markdown": "[foo] bar\n\n[foo]: /url\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [
+              "link"
+            ],
+            "link": "/url"
+          },
+          {
+            "text": " bar",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 563,
+    "section": "Links",
+    "markdown": "\\[foo]\n\n[foo]: /url \"title\"\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "[foo]",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 564,
+    "section": "Links",
+    "markdown": "[foo*]: /url\n\n*[foo*]\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "*",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "foo*",
+            "styles": [
+              "link"
+            ],
+            "link": "/url"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 565,
+    "section": "Links",
+    "markdown": "[foo][bar]\n\n[foo]: /url1\n[bar]: /url2\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [
+              "link"
+            ],
+            "link": "/url2"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 566,
+    "section": "Links",
+    "markdown": "[foo][]\n\n[foo]: /url1\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [
+              "link"
+            ],
+            "link": "/url1"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 567,
+    "section": "Links",
+    "markdown": "[foo]()\n\n[foo]: /url1\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [
+              "link"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 568,
+    "section": "Links",
+    "markdown": "[foo](not a link)\n\n[foo]: /url1\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [
+              "link"
+            ],
+            "link": "/url1"
+          },
+          {
+            "text": "(not a link)",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 569,
+    "section": "Links",
+    "markdown": "[foo][bar][baz]\n\n[baz]: /url\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "[foo]",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "bar",
+            "styles": [
+              "link"
+            ],
+            "link": "/url"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 570,
+    "section": "Links",
+    "markdown": "[foo][bar][baz]\n\n[baz]: /url1\n[bar]: /url2\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [
+              "link"
+            ],
+            "link": "/url2"
+          },
+          {
+            "text": "baz",
+            "styles": [
+              "link"
+            ],
+            "link": "/url1"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 571,
+    "section": "Links",
+    "markdown": "[foo][bar][baz]\n\n[baz]: /url1\n[foo]: /url2\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "[foo]",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "bar",
+            "styles": [
+              "link"
+            ],
+            "link": "/url1"
+          }
+        ]
+      }
+    ]
+  }
+]

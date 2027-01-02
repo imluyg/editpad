@@ -1,0 +1,652 @@
+[
+  {
+    "number": 80,
+    "section": "Setext headings",
+    "markdown": "Foo *bar*\n=========\n\nFoo *bar*\n---------\n",
+    "expected": [
+      {
+        "type": "heading",
+        "level": 1,
+        "spans": [
+          {
+            "text": "Foo ",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "bar",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "heading",
+        "level": 2,
+        "spans": [
+          {
+            "text": "Foo ",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "bar",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 81,
+    "section": "Setext headings",
+    "markdown": "Foo *bar\nbaz*\n====\n",
+    "expected": [
+      {
+        "type": "heading",
+        "level": 1,
+        "spans": [
+          {
+            "text": "Foo ",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "bar baz",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 82,
+    "section": "Setext headings",
+    "markdown": "  Foo *bar\nbaz*\t\n====\n",
+    "expected": [
+      {
+        "type": "heading",
+        "level": 1,
+        "spans": [
+          {
+            "text": "Foo ",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "bar baz",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 83,
+    "section": "Setext headings",
+    "markdown": "Foo\n-------------------------\n\nFoo\n=\n",
+    "expected": [
+      {
+        "type": "heading",
+        "level": 2,
+        "spans": [
+          {
+            "text": "Foo",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "heading",
+        "level": 1,
+        "spans": [
+          {
+            "text": "Foo",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 84,
+    "section": "Setext headings",
+    "markdown": "   Foo\n---\n\n  Foo\n-----\n\n  Foo\n  ===\n",
+    "expected": [
+      {
+        "type": "heading",
+        "level": 2,
+        "spans": [
+          {
+            "text": "Foo",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "heading",
+        "level": 2,
+        "spans": [
+          {
+            "text": "Foo",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "heading",
+        "level": 1,
+        "spans": [
+          {
+            "text": "Foo",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 85,
+    "section": "Setext headings",
+    "markdown": "    Foo\n    ---\n\n    Foo\n---\n",
+    "expected": [
+      {
+        "type": "code_block",
+        "lang": null,
+        "lines": [
+          "Foo",
+          "---",
+          "",
+          "Foo"
+        ]
+      },
+      {
+        "type": "rule"
+      }
+    ]
+  },
+  {
+    "number": 86,
+    "section": "Setext headings",
+    "markdown": "Foo\n   ----      \n",
+    "expected": [
+      {
+        "type": "heading",
+        "level": 2,
+        "spans": [
+          {
+            "text": "Foo",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 87,
+    "section": "Setext headings",
+    "markdown": "Foo\n    ---\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "Foo ---",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 88,
+    "section": "Setext headings",
+    "markdown": "Foo\n= =\n\nFoo\n--- -\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "Foo = =",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "Foo",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "rule"
+      }
+    ]
+  },
+  {
+    "number": 89,
+    "section": "Setext headings",
+    "markdown": "Foo  \n-----\n",
+    "expected": [
+      {
+        "type": "heading",
+        "level": 2,
+        "spans": [
+          {
+            "text": "Foo",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 90,
+    "section": "Setext headings",
+    "markdown": "Foo\\\n----\n",
+    "expected": [
+      {
+        "type": "heading",
+        "level": 2,
+        "spans": [
+          {
+            "text": "Foo\\",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 91,
+    "section": "Setext headings",
+    "markdown": "`Foo\n----\n`\n\n<a title=\"a lot\n---\nof dashes\"/>\n",
+    "expected": [
+      {
+        "type": "heading",
+        "level": 2,
+        "spans": [
+          {
+            "text": "`Foo",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "`",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "heading",
+        "level": 2,
+        "spans": [
+          {
+            "text": "<a title=\"a lot",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "of dashes\"/>",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 92,
+    "section": "Setext headings",
+    "markdown": "> Foo\n---\n",
+    "expected": [
+      {
+        "type": "quote",
+        "depth": 1,
+        "blocks": [
+          {
+            "type": "paragraph",
+            "spans": [
+              {
+                "text": "Foo",
+                "styles": [],
+                "link": null
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "rule"
+      }
+    ]
+  },
+  {
+    "number": 93,
+    "section": "Setext headings",
+    "markdown": "> foo\nbar\n===\n",
+    "expected": [
+      {
+        "type": "quote",
+        "depth": 1,
+        "blocks": [
+          {
+            "type": "paragraph",
+            "spans": [
+              {
+                "text": "foo bar ===",
+                "styles": [],
+                "link": null
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 94,
+    "section": "Setext headings",
+    "markdown": "- Foo\n---\n",
+    "expected": [
+      {
+        "type": "list_item",
+        "order": null,
+        "indent": 0,
+        "task": null,
+        "spans": [
+          {
+            "text": "Foo",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "rule"
+      }
+    ]
+  },
+  {
+    "number": 95,
+    "section": "Setext headings",
+    "markdown": "Foo\nBar\n---\n",
+    "expected": [
+      {
+        "type": "heading",
+        "level": 2,
+        "spans": [
+          {
+            "text": "Foo Bar",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 96,
+    "section": "Setext headings",
+    "markdown": "---\nFoo\n---\nBar\n---\nBaz\n",
+    "deviation": "文件头 front matter 按项目约定整块隐藏"
+  },
+  {
+    "number": 97,
+    "section": "Setext headings",
+    "markdown": "\n====\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "====",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 98,
+    "section": "Setext headings",
+    "markdown": "---\n---\n",
+    "deviation": "文件头 front matter 按项目约定整块隐藏"
+  },
+  {
+    "number": 99,
+    "section": "Setext headings",
+    "markdown": "- foo\n-----\n",
+    "expected": [
+      {
+        "type": "list_item",
+        "order": null,
+        "indent": 0,
+        "task": null,
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "rule"
+      }
+    ]
+  },
+  {
+    "number": 100,
+    "section": "Setext headings",
+    "markdown": "    foo\n---\n",
+    "expected": [
+      {
+        "type": "code_block",
+        "lang": null,
+        "lines": [
+          "foo"
+        ]
+      },
+      {
+        "type": "rule"
+      }
+    ]
+  },
+  {
+    "number": 101,
+    "section": "Setext headings",
+    "markdown": "> foo\n-----\n",
+    "expected": [
+      {
+        "type": "quote",
+        "depth": 1,
+        "blocks": [
+          {
+            "type": "paragraph",
+            "spans": [
+              {
+                "text": "foo",
+                "styles": [],
+                "link": null
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "rule"
+      }
+    ]
+  },
+  {
+    "number": 102,
+    "section": "Setext headings",
+    "markdown": "\\> foo\n------\n",
+    "expected": [
+      {
+        "type": "heading",
+        "level": 2,
+        "spans": [
+          {
+            "text": "> foo",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 103,
+    "section": "Setext headings",
+    "markdown": "Foo\n\nbar\n---\nbaz\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "Foo",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "heading",
+        "level": 2,
+        "spans": [
+          {
+            "text": "bar",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "baz",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 104,
+    "section": "Setext headings",
+    "markdown": "Foo\nbar\n\n---\n\nbaz\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "Foo bar",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "rule"
+      },
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "baz",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 105,
+    "section": "Setext headings",
+    "markdown": "Foo\nbar\n* * *\nbaz\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "Foo bar",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "rule"
+      },
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "baz",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 106,
+    "section": "Setext headings",
+    "markdown": "Foo\nbar\n\\---\nbaz\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "Foo bar --- baz",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  }
+]

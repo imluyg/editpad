@@ -362,7 +362,10 @@ fn parse_lines(
             // 内部的引用）时成立。标题、围栏、表格、分隔线后面没有开放段落可续，不能吞行。
             let no_def = vec![false; inner.len()];
             let mut quote_blocks = parse_lines(&inner, &inner_orig, defs, &no_def, 0, None);
-            let open = ends_open_paragraph(&quote_blocks);
+            // 引用内的末尾空行（例如单独一行 >）会关掉开放段落；后面不带 > 的正文
+            // 不能借懒续行重新钻回引用里。
+            let trailing_blank = inner.last().is_some_and(|line| line.trim().is_empty());
+            let open = !trailing_blank && ends_open_paragraph(&quote_blocks);
             if open {
                 let forced_start = inner.len();
                 while i < lines.len() {
@@ -1258,7 +1261,9 @@ fn indented_code(lines: &[&str], start: usize, allow: bool) -> Option<(MdBlock, 
     let mut k = start;
     while k < lines.len() {
         let line = lines[k];
-        if line.trim().is_empty() {
+        // 只含空白的行只有在缩进不足 4 列时才是“待定的空行”；缩进达到 4 列的
+        // 空白行本身是代码内容（摘掉 4 列后可能还剩几个有意义的空格）。
+        if line.trim().is_empty() && indent_cols(line) < 4 {
             blanks += 1;
             k += 1;
             continue;
@@ -1272,6 +1277,11 @@ fn indented_code(lines: &[&str], start: usize, allow: bool) -> Option<(MdBlock, 
         blanks = 0;
         body.push(strip_first_four_columns(line));
         k += 1;
+    }
+    // 缩进代码块末尾的空白行（含只带缩进的行）不属于代码内容；真实空行先按
+    // blanks 累计，这里再清掉缩进版空白行，保证首尾都不多出空白。
+    while body.last().is_some_and(|line| line.trim().is_empty()) {
+        body.pop();
     }
     Some((
         MdBlock::CodeBlock {
@@ -1308,10 +1318,19 @@ pub(crate) fn fence_open(line: &str) -> Option<(char, usize, Option<String>)> {
         (false, false) => return None,
     };
     let open_len = open.chars().take_while(|c| *c == marker).count();
-    let lang = open[open_len..]
-        .split_whitespace()
+    let info = &open[open_len..];
+    // CommonMark：反引号围栏的 info 串里不能再有反引号；否则这一行不是围栏，
+    // 而是形如三个反引号加一段内容再加三个反引号的行内代码段。
+    if marker == '\u{60}' && info.contains('\u{60}') {
+        return None;
+    }
+    // info 串首词是语言；反斜杠标点与实体和正文同一口径解开。
+    let info = info.trim_matches([' ', '\t']);
+    let lang = info
+        .split([' ', '\t'])
         .next()
-        .map(str::to_owned);
+        .filter(|word| !word.is_empty())
+        .map(decode_destination);
     Some((marker, open_len, lang))
 }
 
@@ -1322,7 +1341,12 @@ fn fence_span(lines: &[&str], start: usize) -> Option<(usize, usize)> {
     let (marker, open_len, _) = fence_open(lines[start])?;
     let mut k = start + 1;
     while k < lines.len() {
-        let candidate = lines[k].trim();
+        // 闭栏最多缩进 3 列；缩进 4 列的同形行是内容，不是闭栏。
+        if indent_cols(lines[k]) >= 4 {
+            k += 1;
+            continue;
+        }
+        let candidate = lines[k].trim_matches([' ', '\t']);
         let run = candidate.chars().take_while(|c| *c == marker).count();
         if run >= open_len && candidate.chars().all(|c| c == marker) {
             return Some((k, k + 1));
@@ -1335,14 +1359,50 @@ fn fence_span(lines: &[&str], start: usize) -> Option<(usize, usize)> {
 fn fence(lines: &[&str], start: usize) -> Option<(MdBlock, usize)> {
     let (_, _, lang) = fence_open(lines[start])?;
     let (body_end, next) = fence_span(lines, start)?;
-    let body = lines[start + 1..body_end]
+    let mut body: Vec<String> = lines[start + 1..body_end]
         .iter()
         .map(|l| {
             note_fence_body();
-            (*l).to_owned()
+            strip_fence_indent(l, indent_cols(lines[start]))
         })
         .collect();
+    // split_lines 给以行界收尾的文本补一个幻影末行；未闭围栏的正文里它不代表
+    // 一条真实空白代码行，丢掉它（真实空行仍保留在前面的元素里）。
+    if body_end == lines.len() && body.last().is_some_and(String::is_empty) {
+        body.pop();
+    }
     Some((MdBlock::CodeBlock { lang, lines: body }, next))
+}
+
+/// 围栏开栏缩进 N 列时，每行内容最多摘掉 N 列；跨过 N 列的 Tab 只摘所需宽度，
+/// 其余列补成空格，保证代码块内部缩进关系不变（CommonMark 的围栏缩进规则）。
+fn strip_fence_indent(line: &str, want_cols: usize) -> String {
+    if want_cols == 0 {
+        return line.to_owned();
+    }
+    let mut out = String::with_capacity(line.len());
+    let mut col = 0usize;
+    let mut rest = line;
+    while col < want_cols {
+        let Some(c) = rest.chars().next() else { break };
+        match c {
+            ' ' => {
+                col += 1;
+                rest = &rest[1..];
+            }
+            '\t' => {
+                let next = col + 4 - (col % 4);
+                rest = &rest[1..];
+                if next > want_cols {
+                    out.push_str(&" ".repeat(next - want_cols));
+                }
+                col = next;
+            }
+            _ => break,
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// 表格第一行的判定（段落续行要用它断句）。
@@ -1640,74 +1700,10 @@ fn merge_spans(spans: &mut Vec<MdSpan>) {
     *spans = merged;
 }
 
-/// HTML 实体名表：只收实际会掉进 Markdown 里的那些。CommonMark 的 full 表有两千多条，
-/// 为编辑器装那份不值当——剩下的码位由数值型 `&#..;` 兜住。
-fn named_entity(name: &str) -> Option<char> {
-    Some(match name {
-        "amp" => '&',
-        "lt" => '<',
-        "gt" => '>',
-        "quot" => '"',
-        "apos" => '\'',
-        "nbsp" => '\u{00A0}',
-        "thinsp" => '\u{2009}',
-        "hellip" => '…',
-        "mdash" => '—',
-        "ndash" => '–',
-        "minus" => '−',
-        "copy" => '©',
-        "reg" => '®',
-        "trade" => '™',
-        "laquo" => '«',
-        "raquo" => '»',
-        "lsquo" => '‘',
-        "rsquo" => '’',
-        "ldquo" => '“',
-        "rdquo" => '”',
-        "middot" => '·',
-        "bull" => '•',
-        "dagger" => '†',
-        "deg" => '°',
-        "plusmn" => '±',
-        "times" => '×',
-        "divide" => '÷',
-        "rarr" => '→',
-        "larr" => '←',
-        "harr" => '↔',
-        "uarr" => '↑',
-        "darr" => '↓',
-        "infin" => '∞',
-        "ne" => '≠',
-        "le" => '≤',
-        "ge" => '≥',
-        "sect" => '§',
-        "para" => '¶',
-        "euro" => '€',
-        "pound" => '£',
-        "yen" => '¥',
-        "cent" => '¢',
-        "alpha" => 'α',
-        "beta" => 'β',
-        "gamma" => 'γ',
-        "delta" => 'δ',
-        "lambda" => 'λ',
-        "theta" => 'θ',
-        "mu" => 'μ',
-        "pi" => 'π',
-        "sigma" => 'σ',
-        "omega" => 'ω',
-        "Delta" => 'Δ',
-        "Omega" => 'Ω',
-        "sup1" => '¹',
-        "sup2" => '²',
-        "sup3" => '³',
-        "frac12" => '½',
-        "frac14" => '¼',
-        "frac34" => '¾',
-        _ => return None,
-    })
+/// 查 HTML5 具名实体（完整分号收尾表）。表在 markdown_entities.rs，由标准数据生成。
+fn named_entity(name: &str) -> Option<&'static str> {
+    crate::markdown_entities::named_entity(name)
 }
-
 /// 串首若是一个合法实体引用 ⇒（解码后的文本，吃掉的字节数）。
 ///
 /// 只认带 `;` 收尾的写法（CommonMark 早就不认无分号的老式）。数值型按规范限十进制
@@ -1730,7 +1726,7 @@ fn parse_entity(text: &str) -> Option<(String, usize)> {
                 _ => (10, 7, rest),
             };
             // CommonMark：十进制 1–7 位、十六进制 1–6 位。旧实现只看实体名总长 ≤10，
-            // 把 8–9 位十进制（`&#00000065;`）与 7–8 位十六进制（`&#x0000041;`）也解了。
+            // 把 8–9 位十进制（&#00000065;）与 7–8 位十六进制（&#x0000041;）也解了。
             if digits.is_empty()
                 || digits.len() > max_digits
                 || !digits.bytes().all(|b| {
@@ -1744,22 +1740,20 @@ fn parse_entity(text: &str) -> Option<(String, usize)> {
                 return None;
             }
             let cp = u32::from_str_radix(digits, radix).ok()?;
-            // `char::from_u32(0)` 在 Rust 里是**合法**的 `\0`（它只挡代理区与超界码位），
-            // 而预览一段文字中间冒出一个 NUL／控制字符比留着 `&#0;` 原文糟得多。
-            // 制表符放行——表格里用它对齐是真需求。
-            if cp < 0x20 && cp != 0x09 {
-                return None;
+            // CommonMark 与 HTML5 同口径：NUL、代理区和超出 Unicode 上界的数值引用
+            // 产出 U+FFFD，而不是把源码原样留在预览里。源码里的实际换行在预览中只是
+            // 空白（HTML 也把它折成空白），所以数值引用产出的 LF/CR 同样折成空格。
+            if cp == 0 || cp > 0x10FFFF || (0xD800..=0xDFFF).contains(&cp) {
+                '\u{FFFD}'.to_string()
+            } else if cp == 0x0A || cp == 0x0D {
+                " ".to_owned()
+            } else {
+                char::from_u32(cp)?.to_string()
             }
-            char::from_u32(cp)?
         }
-        None => {
-            if name.len() > 10 {
-                return None;
-            }
-            named_entity(name)?
-        }
+        None => named_entity(name)?.to_owned(),
     };
-    Some((decoded.to_string(), 1 + semicolon + 1))
+    Some((decoded, 1 + semicolon + 1))
 }
 
 /// 把串里每个合法实体换成对应字符，其余原样保留（链接目标走这条）。
@@ -1914,14 +1908,15 @@ fn link_def_head(line: &str) -> Option<(&str, &str)> {
 /// ⇒ None。目标可带 `<…>` 包裹；目标与标题之间必须有空格或 Tab；尾随内容规则见
 /// [`definition_tail_ok`]。
 fn link_dest_split(s: &str) -> Option<(&str, &str)> {
-    let (dest, tail) = if let Some(inner) = s.strip_prefix('<') {
+    let (dest, tail, bracketed) = if let Some(inner) = s.strip_prefix('<') {
         let end = find_angle_close(inner)?;
-        (&inner[..end], &s[1 + end + 1..])
+        (&inner[..end], &s[1 + end + 1..], true)
     } else {
         let end = bare_destination_end(s)?;
-        (&s[..end], &s[end..])
+        (&s[..end], &s[end..], false)
     };
-    (!dest.is_empty()).then_some((dest, tail))
+    // CommonMark 允许空目标，但裸露形式没有目标本体时不算定义；尖括号 <> 是显式空目标。
+    (bracketed || !dest.is_empty()).then_some((dest, tail))
 }
 
 #[cfg(test)]
@@ -2539,11 +2534,20 @@ fn parse_inline(text: &str, base: u8, link: Option<&str>, out: &mut Vec<MdSpan>,
                         style: base | MD_FOOTNOTE,
                         link: None,
                     });
+                } else if hit.is_image {
+                    // 图片的 alt 是纯文本：标签里的强调、链接、嵌套图片只贡献文字，
+                    // 不继承各自的样式或目标；图片整体只指向自己的目标。
+                    let mut alt_spans = Vec::new();
+                    parse_inline(hit.label, 0, None, &mut alt_spans, defs);
+                    out.push(MdSpan {
+                        text: alt_spans.into_iter().map(|span| span.text).collect(),
+                        style: base | MD_LINK | MD_IMAGE,
+                        link: Some(hit.dest.clone().unwrap_or_default()),
+                    });
                 } else {
-                    let style = base | MD_LINK | if hit.is_image { MD_IMAGE } else { 0 };
                     parse_inline(
                         hit.label,
-                        style,
+                        base | MD_LINK,
                         Some(hit.dest.as_deref().unwrap_or_default()),
                         out,
                         defs,
@@ -3196,18 +3200,13 @@ fn link_dest(raw: &str) -> Option<String> {
         // 不保存 tooltip，直接忽略；缺闭尖括号或出现未转义 `<` 按非法目标处理。
         let end = find_angle_close(inner)?;
         let dest = &inner[..end];
-        if dest.is_empty() {
-            return None;
-        }
+        // [x](<>) 是合法链接，只是目标为空；带未转义小于号/缺闭尖括号的仍按非法处理。
         return Some(decode_destination(dest));
     }
     let head = t
         .split(|c: char| c == ' ' || c.is_ascii_control())
         .next()
         .unwrap_or("");
-    if head.is_empty() {
-        return None;
-    }
     Some(decode_destination(head))
 }
 
@@ -5201,8 +5200,15 @@ mod tests {
                 link: Some("https://auto.io".into()),
             }]
         );
-        // 空目标／带标题的写法／未闭合都不成链（按字面量）
-        assert_eq!(inline("[空]( )"), vec![MdSpan::plain("[空]( )")]);
+        // 空目标是合法链接（CommonMark）；带标题仍成链，未闭合才按字面量。
+        assert_eq!(
+            inline("[空]( )"),
+            vec![MdSpan {
+                text: "空".into(),
+                style: MD_LINK,
+                link: Some(String::new()),
+            }]
+        );
         assert_eq!(
             inline("[带标题](https://e.io \"题外话\")"),
             vec![MdSpan {
@@ -5260,7 +5266,14 @@ mod tests {
             linked("[带标题](https://e.io \"题外话\")"),
             vec![("带标题".to_owned(), "https://e.io".to_owned())]
         );
-        assert_eq!(inline("[空](<>)"), vec![MdSpan::plain("[空](<>)")]);
+        assert_eq!(
+            inline("[空](<>)"),
+            vec![MdSpan {
+                text: "空".into(),
+                style: MD_LINK,
+                link: Some(String::new()),
+            }]
+        );
     }
 
     /// 链接目标的字符集与分隔按 CommonMark：裸目标不能含空格或 ASCII 控制字符
@@ -5451,9 +5464,18 @@ mod tests {
         assert_eq!(linked("[x](/url((ok)))"), vec![(u("x"), u("/url((ok))"))]);
         // 对照：双引号标题里转义的匹配引号仍是标题内容。
         assert_eq!(linked("[x](/url \"ti\\\"tle\")"), vec![(u("x"), u("/url"))]);
-        // 对照（既定口径）：空目标仍按字面量。
-        assert_eq!(inline("[x]()"), vec![MdSpan::plain("[x]()")]);
-        assert_eq!(inline("[x](<>)"), vec![MdSpan::plain("[x](<>)")]);
+        // 空目标是合法链接，只是没有可点击目标。
+        for src in ["[x]()", "[x](<>)"] {
+            assert_eq!(
+                inline(src),
+                vec![MdSpan {
+                    text: "x".into(),
+                    style: MD_LINK,
+                    link: Some(String::new()),
+                }],
+                "{src:?}"
+            );
+        }
     }
     /// 链接标签里的 `]` 只有**未被转义**才算收口；写在行内代码段里的 `]` 也属于
     /// 代码内容。旧 find_bracket 无条件计数 ⇒ `[a \] b](url)` 标签提前结束，
@@ -6358,18 +6380,11 @@ mod tests {
         // 对照：图片描述里可以有链接，图片本身照常成立。
         assert_eq!(
             inline("![foo [bar](/uri)](/url2)"),
-            vec![
-                MdSpan {
-                    text: "foo ".into(),
-                    style: MD_LINK | MD_IMAGE,
-                    link: Some("/url2".into()),
-                },
-                MdSpan {
-                    text: "bar".into(),
-                    style: MD_LINK | MD_IMAGE,
-                    link: Some("/uri".into()),
-                },
-            ]
+            vec![MdSpan {
+                text: "foo bar".into(),
+                style: MD_LINK | MD_IMAGE,
+                link: Some("/url2".into()),
+            }]
         );
         assert_eq!(
             inline("[foo ![bar](/img)](/url)"),
@@ -6388,14 +6403,9 @@ mod tests {
             vec![
                 MdSpan::plain("[foo "),
                 MdSpan {
-                    text: "bar ".into(),
+                    text: "bar baz".into(),
                     style: MD_LINK | MD_IMAGE,
                     link: Some("img".into()),
-                },
-                MdSpan {
-                    text: "baz".into(),
-                    style: MD_LINK | MD_IMAGE,
-                    link: Some("/u1".into()),
                 },
                 MdSpan::plain("](/u2)"),
             ]
@@ -7905,18 +7915,16 @@ mod tests {
         assert_eq!(spans_text(spans), "A & B <x> 空格\u{00A0}末 A中\u{0009}");
     }
 
-    /// 不解的那一半：不认识的名字、没分号、坏码位、被转义压住的 `&` —— 判据是
-    /// **原样留着**，把 `&#xD800;` 译成一个怪字符比留着原文难查得多。
+    /// 不认识的名字、没分号、位数不对的数值引用与转义压住的 `&` 仍原样显示；
+    /// 数值引用里的 NUL/代理区/超界码位按 CommonMark 产出 U+FFFD。
     #[test]
-    fn undecodable_entities_stay_literal() {
+    fn undecodable_entities_stay_literal_and_invalid_numeric_references_are_replaced() {
         for src in [
             "&notreal;",
             "&amp",
             "&#;",
             "&#xZZ;",
-            "&#0;",
-            "&#xD800;",
-            "&#x110000;",
+            "&#12345678;",
             "\\&amp;",
         ] {
             let blocks = parse_markdown(src);
@@ -7928,6 +7936,13 @@ mod tests {
                 src.replace("\\&", "&"),
                 "{src:?} 该原样显示"
             );
+        }
+        for src in ["&#0;", "&#xD800;", "&#x110000;"] {
+            let blocks = parse_markdown(src);
+            let MdBlock::Paragraph { spans } = &blocks[0] else {
+                panic!("期望一个段落：{src:?}");
+            };
+            assert_eq!(spans_text(spans), "\u{FFFD}", "{src:?} 该改成替换字符");
         }
     }
 

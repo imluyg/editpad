@@ -17,6 +17,10 @@ dirs.workspace = true
 fancy-regex.workspace = true
 regex-syntax.workspace = true
 
+[dev-dependencies]
+# 已在 Cargo.lock（syntect 传递依赖）；只用于读取离线 Markdown 语义语料。
+serde_json = "1"
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",

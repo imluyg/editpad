@@ -1,0 +1,36 @@
+[
+  {
+    "number": 648,
+    "section": "Soft line breaks",
+    "markdown": "foo\nbaz\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo baz",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 649,
+    "section": "Soft line breaks",
+    "markdown": "foo \n baz\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo baz",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  }
+]

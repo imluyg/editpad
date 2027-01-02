@@ -1,0 +1,696 @@
+[
+  {
+    "number": 228,
+    "section": "Block quotes",
+    "markdown": "> # Foo\n> bar\n> baz\n",
+    "expected": [
+      {
+        "type": "quote",
+        "depth": 1,
+        "blocks": [
+          {
+            "type": "heading",
+            "level": 1,
+            "spans": [
+              {
+                "text": "Foo",
+                "styles": [],
+                "link": null
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "spans": [
+              {
+                "text": "bar baz",
+                "styles": [],
+                "link": null
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 229,
+    "section": "Block quotes",
+    "markdown": "># Foo\n>bar\n> baz\n",
+    "expected": [
+      {
+        "type": "quote",
+        "depth": 1,
+        "blocks": [
+          {
+            "type": "heading",
+            "level": 1,
+            "spans": [
+              {
+                "text": "Foo",
+                "styles": [],
+                "link": null
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "spans": [
+              {
+                "text": "bar baz",
+                "styles": [],
+                "link": null
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 230,
+    "section": "Block quotes",
+    "markdown": "   > # Foo\n   > bar\n > baz\n",
+    "expected": [
+      {
+        "type": "quote",
+        "depth": 1,
+        "blocks": [
+          {
+            "type": "heading",
+            "level": 1,
+            "spans": [
+              {
+                "text": "Foo",
+                "styles": [],
+                "link": null
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "spans": [
+              {
+                "text": "bar baz",
+                "styles": [],
+                "link": null
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 231,
+    "section": "Block quotes",
+    "markdown": "    > # Foo\n    > bar\n    > baz\n",
+    "expected": [
+      {
+        "type": "code_block",
+        "lang": null,
+        "lines": [
+          "> # Foo",
+          "> bar",
+          "> baz"
+        ]
+      }
+    ]
+  },
+  {
+    "number": 232,
+    "section": "Block quotes",
+    "markdown": "> # Foo\n> bar\nbaz\n",
+    "expected": [
+      {
+        "type": "quote",
+        "depth": 1,
+        "blocks": [
+          {
+            "type": "heading",
+            "level": 1,
+            "spans": [
+              {
+                "text": "Foo",
+                "styles": [],
+                "link": null
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "spans": [
+              {
+                "text": "bar baz",
+                "styles": [],
+                "link": null
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 233,
+    "section": "Block quotes",
+    "markdown": "> bar\nbaz\n> foo\n",
+    "expected": [
+      {
+        "type": "quote",
+        "depth": 1,
+        "blocks": [
+          {
+            "type": "paragraph",
+            "spans": [
+              {
+                "text": "bar baz foo",
+                "styles": [],
+                "link": null
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 234,
+    "section": "Block quotes",
+    "markdown": "> foo\n---\n",
+    "expected": [
+      {
+        "type": "quote",
+        "depth": 1,
+        "blocks": [
+          {
+            "type": "paragraph",
+            "spans": [
+              {
+                "text": "foo",
+                "styles": [],
+                "link": null
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "rule"
+      }
+    ]
+  },
+  {
+    "number": 235,
+    "section": "Block quotes",
+    "markdown": "> - foo\n- bar\n",
+    "expected": [
+      {
+        "type": "quote",
+        "depth": 1,
+        "blocks": [
+          {
+            "type": "list_item",
+            "order": null,
+            "indent": 0,
+            "task": null,
+            "spans": [
+              {
+                "text": "foo",
+                "styles": [],
+                "link": null
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "list_item",
+        "order": null,
+        "indent": 0,
+        "task": null,
+        "spans": [
+          {
+            "text": "bar",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 236,
+    "section": "Block quotes",
+    "markdown": ">     foo\n    bar\n",
+    "expected": [
+      {
+        "type": "quote",
+        "depth": 1,
+        "blocks": [
+          {
+            "type": "code_block",
+            "lang": null,
+            "lines": [
+              "foo"
+            ]
+          }
+        ]
+      },
+      {
+        "type": "code_block",
+        "lang": null,
+        "lines": [
+          "bar"
+        ]
+      }
+    ]
+  },
+  {
+    "number": 237,
+    "section": "Block quotes",
+    "markdown": "> ```\nfoo\n```\n",
+    "expected": [
+      {
+        "type": "quote",
+        "depth": 1,
+        "blocks": [
+          {
+            "type": "code_block",
+            "lang": null,
+            "lines": []
+          }
+        ]
+      },
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "code_block",
+        "lang": null,
+        "lines": []
+      }
+    ]
+  },
+  {
+    "number": 238,
+    "section": "Block quotes",
+    "markdown": "> foo\n    - bar\n",
+    "expected": [
+      {
+        "type": "quote",
+        "depth": 1,
+        "blocks": [
+          {
+            "type": "paragraph",
+            "spans": [
+              {
+                "text": "foo - bar",
+                "styles": [],
+                "link": null
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 239,
+    "section": "Block quotes",
+    "markdown": ">\n",
+    "expected": [
+      {
+        "type": "quote",
+        "depth": 1,
+        "blocks": []
+      }
+    ]
+  },
+  {
+    "number": 240,
+    "section": "Block quotes",
+    "markdown": ">\n>  \n> \n",
+    "expected": [
+      {
+        "type": "quote",
+        "depth": 1,
+        "blocks": []
+      }
+    ]
+  },
+  {
+    "number": 241,
+    "section": "Block quotes",
+    "markdown": ">\n> foo\n>  \n",
+    "expected": [
+      {
+        "type": "quote",
+        "depth": 1,
+        "blocks": [
+          {
+            "type": "paragraph",
+            "spans": [
+              {
+                "text": "foo",
+                "styles": [],
+                "link": null
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 242,
+    "section": "Block quotes",
+    "markdown": "> foo\n\n> bar\n",
+    "expected": [
+      {
+        "type": "quote",
+        "depth": 1,
+        "blocks": [
+          {
+            "type": "paragraph",
+            "spans": [
+              {
+                "text": "foo",
+                "styles": [],
+                "link": null
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "quote",
+        "depth": 1,
+        "blocks": [
+          {
+            "type": "paragraph",
+            "spans": [
+              {
+                "text": "bar",
+                "styles": [],
+                "link": null
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 243,
+    "section": "Block quotes",
+    "markdown": "> foo\n> bar\n",
+    "expected": [
+      {
+        "type": "quote",
+        "depth": 1,
+        "blocks": [
+          {
+            "type": "paragraph",
+            "spans": [
+              {
+                "text": "foo bar",
+                "styles": [],
+                "link": null
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 244,
+    "section": "Block quotes",
+    "markdown": "> foo\n>\n> bar\n",
+    "expected": [
+      {
+        "type": "quote",
+        "depth": 1,
+        "blocks": [
+          {
+            "type": "paragraph",
+            "spans": [
+              {
+                "text": "foo",
+                "styles": [],
+                "link": null
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "spans": [
+              {
+                "text": "bar",
+                "styles": [],
+                "link": null
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 245,
+    "section": "Block quotes",
+    "markdown": "foo\n> bar\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "quote",
+        "depth": 1,
+        "blocks": [
+          {
+            "type": "paragraph",
+            "spans": [
+              {
+                "text": "bar",
+                "styles": [],
+                "link": null
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 246,
+    "section": "Block quotes",
+    "markdown": "> aaa\n***\n> bbb\n",
+    "expected": [
+      {
+        "type": "quote",
+        "depth": 1,
+        "blocks": [
+          {
+            "type": "paragraph",
+            "spans": [
+              {
+                "text": "aaa",
+                "styles": [],
+                "link": null
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "rule"
+      },
+      {
+        "type": "quote",
+        "depth": 1,
+        "blocks": [
+          {
+            "type": "paragraph",
+            "spans": [
+              {
+                "text": "bbb",
+                "styles": [],
+                "link": null
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 247,
+    "section": "Block quotes",
+    "markdown": "> bar\nbaz\n",
+    "expected": [
+      {
+        "type": "quote",
+        "depth": 1,
+        "blocks": [
+          {
+            "type": "paragraph",
+            "spans": [
+              {
+                "text": "bar baz",
+                "styles": [],
+                "link": null
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 248,
+    "section": "Block quotes",
+    "markdown": "> bar\n\nbaz\n",
+    "expected": [
+      {
+        "type": "quote",
+        "depth": 1,
+        "blocks": [
+          {
+            "type": "paragraph",
+            "spans": [
+              {
+                "text": "bar",
+                "styles": [],
+                "link": null
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "baz",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 249,
+    "section": "Block quotes",
+    "markdown": "> bar\n>\nbaz\n",
+    "expected": [
+      {
+        "type": "quote",
+        "depth": 1,
+        "blocks": [
+          {
+            "type": "paragraph",
+            "spans": [
+              {
+                "text": "bar",
+                "styles": [],
+                "link": null
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "baz",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 250,
+    "section": "Block quotes",
+    "markdown": "> > > foo\nbar\n",
+    "expected": [
+      {
+        "type": "quote",
+        "depth": 3,
+        "blocks": [
+          {
+            "type": "paragraph",
+            "spans": [
+              {
+                "text": "foo bar",
+                "styles": [],
+                "link": null
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 251,
+    "section": "Block quotes",
+    "markdown": ">>> foo\n> bar\n>>baz\n",
+    "deviation": "连续但深度不同的引用按各自深度拆成相邻引用块，不合并成一个容器"
+  },
+  {
+    "number": 252,
+    "section": "Block quotes",
+    "markdown": ">     code\n\n>    not code\n",
+    "expected": [
+      {
+        "type": "quote",
+        "depth": 1,
+        "blocks": [
+          {
+            "type": "code_block",
+            "lang": null,
+            "lines": [
+              "code"
+            ]
+          }
+        ]
+      },
+      {
+        "type": "quote",
+        "depth": 1,
+        "blocks": [
+          {
+            "type": "paragraph",
+            "spans": [
+              {
+                "text": "not code",
+                "styles": [],
+                "link": null
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+]

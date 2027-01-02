@@ -1,0 +1,26 @@
+[
+  {
+    "number": 327,
+    "section": "Inlines",
+    "markdown": "`hi`lo`\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "hi",
+            "styles": [
+              "code"
+            ],
+            "link": null
+          },
+          {
+            "text": "lo`",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  }
+]

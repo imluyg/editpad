@@ -1,0 +1,12 @@
+{
+  "name": "editpad-markdown-conformance-generator",
+  "private": true,
+  "type": "module",
+  "description": "离线生成 Editpad Markdown 规范语义语料；不参与 CI 或产品构建。",
+  "dependencies": {
+    "mdast-util-definitions": "6.0.0",
+    "mdast-util-from-markdown": "2.1.0",
+    "mdast-util-gfm": "3.1.0",
+    "micromark-extension-gfm": "3.0.0"
+  }
+}

@@ -1,0 +1,507 @@
+[
+  {
+    "number": 119,
+    "section": "Fenced code blocks",
+    "markdown": "```\n<\n >\n```\n",
+    "expected": [
+      {
+        "type": "code_block",
+        "lang": null,
+        "lines": [
+          "<",
+          " >"
+        ]
+      }
+    ]
+  },
+  {
+    "number": 120,
+    "section": "Fenced code blocks",
+    "markdown": "~~~\n<\n >\n~~~\n",
+    "expected": [
+      {
+        "type": "code_block",
+        "lang": null,
+        "lines": [
+          "<",
+          " >"
+        ]
+      }
+    ]
+  },
+  {
+    "number": 121,
+    "section": "Fenced code blocks",
+    "markdown": "``\nfoo\n``\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [
+              "code"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 122,
+    "section": "Fenced code blocks",
+    "markdown": "```\naaa\n~~~\n```\n",
+    "expected": [
+      {
+        "type": "code_block",
+        "lang": null,
+        "lines": [
+          "aaa",
+          "~~~"
+        ]
+      }
+    ]
+  },
+  {
+    "number": 123,
+    "section": "Fenced code blocks",
+    "markdown": "~~~\naaa\n```\n~~~\n",
+    "expected": [
+      {
+        "type": "code_block",
+        "lang": null,
+        "lines": [
+          "aaa",
+          "```"
+        ]
+      }
+    ]
+  },
+  {
+    "number": 124,
+    "section": "Fenced code blocks",
+    "markdown": "````\naaa\n```\n``````\n",
+    "expected": [
+      {
+        "type": "code_block",
+        "lang": null,
+        "lines": [
+          "aaa",
+          "```"
+        ]
+      }
+    ]
+  },
+  {
+    "number": 125,
+    "section": "Fenced code blocks",
+    "markdown": "~~~~\naaa\n~~~\n~~~~\n",
+    "expected": [
+      {
+        "type": "code_block",
+        "lang": null,
+        "lines": [
+          "aaa",
+          "~~~"
+        ]
+      }
+    ]
+  },
+  {
+    "number": 126,
+    "section": "Fenced code blocks",
+    "markdown": "```\n",
+    "expected": [
+      {
+        "type": "code_block",
+        "lang": null,
+        "lines": []
+      }
+    ]
+  },
+  {
+    "number": 127,
+    "section": "Fenced code blocks",
+    "markdown": "`````\n\n```\naaa\n",
+    "expected": [
+      {
+        "type": "code_block",
+        "lang": null,
+        "lines": [
+          "",
+          "```",
+          "aaa"
+        ]
+      }
+    ]
+  },
+  {
+    "number": 128,
+    "section": "Fenced code blocks",
+    "markdown": "> ```\n> aaa\n\nbbb\n",
+    "expected": [
+      {
+        "type": "quote",
+        "depth": 1,
+        "blocks": [
+          {
+            "type": "code_block",
+            "lang": null,
+            "lines": [
+              "aaa"
+            ]
+          }
+        ]
+      },
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "bbb",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 129,
+    "section": "Fenced code blocks",
+    "markdown": "```\n\n  \n```\n",
+    "expected": [
+      {
+        "type": "code_block",
+        "lang": null,
+        "lines": [
+          "",
+          "  "
+        ]
+      }
+    ]
+  },
+  {
+    "number": 130,
+    "section": "Fenced code blocks",
+    "markdown": "```\n```\n",
+    "expected": [
+      {
+        "type": "code_block",
+        "lang": null,
+        "lines": []
+      }
+    ]
+  },
+  {
+    "number": 131,
+    "section": "Fenced code blocks",
+    "markdown": " ```\n aaa\naaa\n```\n",
+    "expected": [
+      {
+        "type": "code_block",
+        "lang": null,
+        "lines": [
+          "aaa",
+          "aaa"
+        ]
+      }
+    ]
+  },
+  {
+    "number": 132,
+    "section": "Fenced code blocks",
+    "markdown": "  ```\naaa\n  aaa\naaa\n  ```\n",
+    "expected": [
+      {
+        "type": "code_block",
+        "lang": null,
+        "lines": [
+          "aaa",
+          "aaa",
+          "aaa"
+        ]
+      }
+    ]
+  },
+  {
+    "number": 133,
+    "section": "Fenced code blocks",
+    "markdown": "   ```\n   aaa\n    aaa\n  aaa\n   ```\n",
+    "expected": [
+      {
+        "type": "code_block",
+        "lang": null,
+        "lines": [
+          "aaa",
+          " aaa",
+          "aaa"
+        ]
+      }
+    ]
+  },
+  {
+    "number": 134,
+    "section": "Fenced code blocks",
+    "markdown": "    ```\n    aaa\n    ```\n",
+    "expected": [
+      {
+        "type": "code_block",
+        "lang": null,
+        "lines": [
+          "```",
+          "aaa",
+          "```"
+        ]
+      }
+    ]
+  },
+  {
+    "number": 135,
+    "section": "Fenced code blocks",
+    "markdown": "```\naaa\n  ```\n",
+    "expected": [
+      {
+        "type": "code_block",
+        "lang": null,
+        "lines": [
+          "aaa"
+        ]
+      }
+    ]
+  },
+  {
+    "number": 136,
+    "section": "Fenced code blocks",
+    "markdown": "   ```\naaa\n  ```\n",
+    "expected": [
+      {
+        "type": "code_block",
+        "lang": null,
+        "lines": [
+          "aaa"
+        ]
+      }
+    ]
+  },
+  {
+    "number": 137,
+    "section": "Fenced code blocks",
+    "markdown": "```\naaa\n    ```\n",
+    "expected": [
+      {
+        "type": "code_block",
+        "lang": null,
+        "lines": [
+          "aaa",
+          "    ```"
+        ]
+      }
+    ]
+  },
+  {
+    "number": 138,
+    "section": "Fenced code blocks",
+    "markdown": "``` ```\naaa\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": " ",
+            "styles": [
+              "code"
+            ],
+            "link": null
+          },
+          {
+            "text": " aaa",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 139,
+    "section": "Fenced code blocks",
+    "markdown": "~~~~~~\naaa\n~~~ ~~\n",
+    "expected": [
+      {
+        "type": "code_block",
+        "lang": null,
+        "lines": [
+          "aaa",
+          "~~~ ~~"
+        ]
+      }
+    ]
+  },
+  {
+    "number": 140,
+    "section": "Fenced code blocks",
+    "markdown": "foo\n```\nbar\n```\nbaz\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "code_block",
+        "lang": null,
+        "lines": [
+          "bar"
+        ]
+      },
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "baz",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 141,
+    "section": "Fenced code blocks",
+    "markdown": "foo\n---\n~~~\nbar\n~~~\n# baz\n",
+    "expected": [
+      {
+        "type": "heading",
+        "level": 2,
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "code_block",
+        "lang": null,
+        "lines": [
+          "bar"
+        ]
+      },
+      {
+        "type": "heading",
+        "level": 1,
+        "spans": [
+          {
+            "text": "baz",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 142,
+    "section": "Fenced code blocks",
+    "markdown": "```ruby\ndef foo(x)\n  return 3\nend\n```\n",
+    "expected": [
+      {
+        "type": "code_block",
+        "lang": "ruby",
+        "lines": [
+          "def foo(x)",
+          "  return 3",
+          "end"
+        ]
+      }
+    ]
+  },
+  {
+    "number": 143,
+    "section": "Fenced code blocks",
+    "markdown": "~~~~    ruby startline=3 $%@#$\ndef foo(x)\n  return 3\nend\n~~~~~~~\n",
+    "expected": [
+      {
+        "type": "code_block",
+        "lang": "ruby",
+        "lines": [
+          "def foo(x)",
+          "  return 3",
+          "end"
+        ]
+      }
+    ]
+  },
+  {
+    "number": 144,
+    "section": "Fenced code blocks",
+    "markdown": "````;\n````\n",
+    "expected": [
+      {
+        "type": "code_block",
+        "lang": ";",
+        "lines": []
+      }
+    ]
+  },
+  {
+    "number": 145,
+    "section": "Fenced code blocks",
+    "markdown": "``` aa ```\nfoo\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "aa",
+            "styles": [
+              "code"
+            ],
+            "link": null
+          },
+          {
+            "text": " foo",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 146,
+    "section": "Fenced code blocks",
+    "markdown": "~~~ aa ``` ~~~\nfoo\n~~~\n",
+    "expected": [
+      {
+        "type": "code_block",
+        "lang": "aa",
+        "lines": [
+          "foo"
+        ]
+      }
+    ]
+  },
+  {
+    "number": 147,
+    "section": "Fenced code blocks",
+    "markdown": "```\n``` aaa\n```\n",
+    "expected": [
+      {
+        "type": "code_block",
+        "lang": null,
+        "lines": [
+          "``` aaa"
+        ]
+      }
+    ]
+  }
+]

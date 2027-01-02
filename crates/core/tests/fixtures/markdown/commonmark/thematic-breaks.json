@@ -1,0 +1,358 @@
+[
+  {
+    "number": 43,
+    "section": "Thematic breaks",
+    "markdown": "***\n---\n___\n",
+    "expected": [
+      {
+        "type": "rule"
+      },
+      {
+        "type": "rule"
+      },
+      {
+        "type": "rule"
+      }
+    ]
+  },
+  {
+    "number": 44,
+    "section": "Thematic breaks",
+    "markdown": "+++\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "+++",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 45,
+    "section": "Thematic breaks",
+    "markdown": "===\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "===",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 46,
+    "section": "Thematic breaks",
+    "markdown": "--\n**\n__\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "-- ** __",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 47,
+    "section": "Thematic breaks",
+    "markdown": " ***\n  ***\n   ***\n",
+    "expected": [
+      {
+        "type": "rule"
+      },
+      {
+        "type": "rule"
+      },
+      {
+        "type": "rule"
+      }
+    ]
+  },
+  {
+    "number": 48,
+    "section": "Thematic breaks",
+    "markdown": "    ***\n",
+    "expected": [
+      {
+        "type": "code_block",
+        "lang": null,
+        "lines": [
+          "***"
+        ]
+      }
+    ]
+  },
+  {
+    "number": 49,
+    "section": "Thematic breaks",
+    "markdown": "Foo\n    ***\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "Foo ***",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 50,
+    "section": "Thematic breaks",
+    "markdown": "_____________________________________\n",
+    "expected": [
+      {
+        "type": "rule"
+      }
+    ]
+  },
+  {
+    "number": 51,
+    "section": "Thematic breaks",
+    "markdown": " - - -\n",
+    "expected": [
+      {
+        "type": "rule"
+      }
+    ]
+  },
+  {
+    "number": 52,
+    "section": "Thematic breaks",
+    "markdown": " **  * ** * ** * **\n",
+    "expected": [
+      {
+        "type": "rule"
+      }
+    ]
+  },
+  {
+    "number": 53,
+    "section": "Thematic breaks",
+    "markdown": "-     -      -      -\n",
+    "expected": [
+      {
+        "type": "rule"
+      }
+    ]
+  },
+  {
+    "number": 54,
+    "section": "Thematic breaks",
+    "markdown": "- - - -    \n",
+    "expected": [
+      {
+        "type": "rule"
+      }
+    ]
+  },
+  {
+    "number": 55,
+    "section": "Thematic breaks",
+    "markdown": "_ _ _ _ a\n\na------\n\n---a---\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "_ _ _ _ a",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "a------",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "---a---",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 56,
+    "section": "Thematic breaks",
+    "markdown": " *-*\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "-",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 57,
+    "section": "Thematic breaks",
+    "markdown": "- foo\n***\n- bar\n",
+    "expected": [
+      {
+        "type": "list_item",
+        "order": null,
+        "indent": 0,
+        "task": null,
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "rule"
+      },
+      {
+        "type": "list_item",
+        "order": null,
+        "indent": 0,
+        "task": null,
+        "spans": [
+          {
+            "text": "bar",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 58,
+    "section": "Thematic breaks",
+    "markdown": "Foo\n***\nbar\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "Foo",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "rule"
+      },
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "bar",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 59,
+    "section": "Thematic breaks",
+    "markdown": "Foo\n---\nbar\n",
+    "expected": [
+      {
+        "type": "heading",
+        "level": 2,
+        "spans": [
+          {
+            "text": "Foo",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "bar",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 60,
+    "section": "Thematic breaks",
+    "markdown": "* Foo\n* * *\n* Bar\n",
+    "expected": [
+      {
+        "type": "list_item",
+        "order": null,
+        "indent": 0,
+        "task": null,
+        "spans": [
+          {
+            "text": "Foo",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "rule"
+      },
+      {
+        "type": "list_item",
+        "order": null,
+        "indent": 0,
+        "task": null,
+        "spans": [
+          {
+            "text": "Bar",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 61,
+    "section": "Thematic breaks",
+    "markdown": "- Foo\n- * * *\n",
+    "deviation": "参考 AST 节点 thematicBreak 不在预览承诺范围内"
+  }
+]

@@ -1,0 +1,94 @@
+[
+  {
+    "number": 279,
+    "section": "Task list items (extension)",
+    "markdown": "- [ ] foo\n- [x] bar\n",
+    "expected": [
+      {
+        "type": "list_item",
+        "order": null,
+        "indent": 0,
+        "task": false,
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "list_item",
+        "order": null,
+        "indent": 0,
+        "task": true,
+        "spans": [
+          {
+            "text": "bar",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 280,
+    "section": "Task list items (extension)",
+    "markdown": "- [x] foo\n  - [ ] bar\n  - [x] baz\n- [ ] bim\n",
+    "expected": [
+      {
+        "type": "list_item",
+        "order": null,
+        "indent": 0,
+        "task": true,
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "list_item",
+        "order": null,
+        "indent": 1,
+        "task": false,
+        "spans": [
+          {
+            "text": "bar",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "list_item",
+        "order": null,
+        "indent": 1,
+        "task": true,
+        "spans": [
+          {
+            "text": "baz",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "list_item",
+        "order": null,
+        "indent": 0,
+        "task": false,
+        "spans": [
+          {
+            "text": "bim",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  }
+]

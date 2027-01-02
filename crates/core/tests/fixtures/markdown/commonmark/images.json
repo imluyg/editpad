@@ -1,0 +1,451 @@
+[
+  {
+    "number": 572,
+    "section": "Images",
+    "markdown": "![foo](/url \"title\")\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [
+              "link",
+              "image"
+            ],
+            "link": "/url"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 573,
+    "section": "Images",
+    "markdown": "![foo *bar*]\n\n[foo *bar*]: train.jpg \"train & tracks\"\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo bar",
+            "styles": [
+              "link",
+              "image"
+            ],
+            "link": "train.jpg"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 574,
+    "section": "Images",
+    "markdown": "![foo ![bar](/url)](/url2)\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo bar",
+            "styles": [
+              "link",
+              "image"
+            ],
+            "link": "/url2"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 575,
+    "section": "Images",
+    "markdown": "![foo [bar](/url)](/url2)\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo bar",
+            "styles": [
+              "link",
+              "image"
+            ],
+            "link": "/url2"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 576,
+    "section": "Images",
+    "markdown": "![foo *bar*][]\n\n[foo *bar*]: train.jpg \"train & tracks\"\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo bar",
+            "styles": [
+              "link",
+              "image"
+            ],
+            "link": "train.jpg"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 577,
+    "section": "Images",
+    "markdown": "![foo *bar*][foobar]\n\n[FOOBAR]: train.jpg \"train & tracks\"\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo bar",
+            "styles": [
+              "link",
+              "image"
+            ],
+            "link": "train.jpg"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 578,
+    "section": "Images",
+    "markdown": "![foo](train.jpg)\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [
+              "link",
+              "image"
+            ],
+            "link": "train.jpg"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 579,
+    "section": "Images",
+    "markdown": "My ![foo bar](/path/to/train.jpg  \"title\"   )\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "My ",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "foo bar",
+            "styles": [
+              "link",
+              "image"
+            ],
+            "link": "/path/to/train.jpg"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 580,
+    "section": "Images",
+    "markdown": "![foo](<url>)\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [
+              "link",
+              "image"
+            ],
+            "link": "url"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 581,
+    "section": "Images",
+    "markdown": "![](/url)\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": []
+      }
+    ]
+  },
+  {
+    "number": 582,
+    "section": "Images",
+    "markdown": "![foo][bar]\n\n[bar]: /url\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [
+              "link",
+              "image"
+            ],
+            "link": "/url"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 583,
+    "section": "Images",
+    "markdown": "![foo][bar]\n\n[BAR]: /url\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [
+              "link",
+              "image"
+            ],
+            "link": "/url"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 584,
+    "section": "Images",
+    "markdown": "![foo][]\n\n[foo]: /url \"title\"\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [
+              "link",
+              "image"
+            ],
+            "link": "/url"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 585,
+    "section": "Images",
+    "markdown": "![*foo* bar][]\n\n[*foo* bar]: /url \"title\"\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo bar",
+            "styles": [
+              "link",
+              "image"
+            ],
+            "link": "/url"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 586,
+    "section": "Images",
+    "markdown": "![Foo][]\n\n[foo]: /url \"title\"\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "Foo",
+            "styles": [
+              "link",
+              "image"
+            ],
+            "link": "/url"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 587,
+    "section": "Images",
+    "markdown": "![foo] \n[]\n\n[foo]: /url \"title\"\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [
+              "link",
+              "image"
+            ],
+            "link": "/url"
+          },
+          {
+            "text": " []",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 588,
+    "section": "Images",
+    "markdown": "![foo]\n\n[foo]: /url \"title\"\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [
+              "link",
+              "image"
+            ],
+            "link": "/url"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 589,
+    "section": "Images",
+    "markdown": "![*foo* bar]\n\n[*foo* bar]: /url \"title\"\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo bar",
+            "styles": [
+              "link",
+              "image"
+            ],
+            "link": "/url"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 590,
+    "section": "Images",
+    "markdown": "![[foo]]\n\n[[foo]]: /url \"title\"\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "![[foo]]",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "[[foo]]: /url \"title\"",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 591,
+    "section": "Images",
+    "markdown": "![Foo]\n\n[foo]: /url \"title\"\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "Foo",
+            "styles": [
+              "link",
+              "image"
+            ],
+            "link": "/url"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 592,
+    "section": "Images",
+    "markdown": "!\\[foo]\n\n[foo]: /url \"title\"\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "![foo]",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 593,
+    "section": "Images",
+    "markdown": "\\![foo]\n\n[foo]: /url \"title\"\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "!",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "foo",
+            "styles": [
+              "link"
+            ],
+            "link": "/url"
+          }
+        ]
+      }
+    ]
+  }
+]

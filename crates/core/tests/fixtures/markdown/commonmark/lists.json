@@ -1,0 +1,544 @@
+[
+  {
+    "number": 301,
+    "section": "Lists",
+    "markdown": "- foo\n- bar\n+ baz\n",
+    "expected": [
+      {
+        "type": "list_item",
+        "order": null,
+        "indent": 0,
+        "task": null,
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "list_item",
+        "order": null,
+        "indent": 0,
+        "task": null,
+        "spans": [
+          {
+            "text": "bar",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "list_item",
+        "order": null,
+        "indent": 0,
+        "task": null,
+        "spans": [
+          {
+            "text": "baz",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 302,
+    "section": "Lists",
+    "markdown": "1. foo\n2. bar\n3) baz\n",
+    "expected": [
+      {
+        "type": "list_item",
+        "order": 1,
+        "indent": 0,
+        "task": null,
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "list_item",
+        "order": 2,
+        "indent": 0,
+        "task": null,
+        "spans": [
+          {
+            "text": "bar",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "list_item",
+        "order": 3,
+        "indent": 0,
+        "task": null,
+        "spans": [
+          {
+            "text": "baz",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 303,
+    "section": "Lists",
+    "markdown": "Foo\n- bar\n- baz\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "Foo",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "list_item",
+        "order": null,
+        "indent": 0,
+        "task": null,
+        "spans": [
+          {
+            "text": "bar",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "list_item",
+        "order": null,
+        "indent": 0,
+        "task": null,
+        "spans": [
+          {
+            "text": "baz",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 304,
+    "section": "Lists",
+    "markdown": "The number of windows in my house is\n14.  The number of doors is 6.\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "The number of windows in my house is 14.  The number of doors is 6.",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 305,
+    "section": "Lists",
+    "markdown": "The number of windows in my house is\n1.  The number of doors is 6.\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "The number of windows in my house is",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "list_item",
+        "order": 1,
+        "indent": 0,
+        "task": null,
+        "spans": [
+          {
+            "text": "The number of doors is 6.",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 306,
+    "section": "Lists",
+    "markdown": "- foo\n\n- bar\n\n\n- baz\n",
+    "expected": [
+      {
+        "type": "list_item",
+        "order": null,
+        "indent": 0,
+        "task": null,
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "list_item",
+        "order": null,
+        "indent": 0,
+        "task": null,
+        "spans": [
+          {
+            "text": "bar",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "list_item",
+        "order": null,
+        "indent": 0,
+        "task": null,
+        "spans": [
+          {
+            "text": "baz",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 307,
+    "section": "Lists",
+    "markdown": "- foo\n  - bar\n    - baz\n\n\n      bim\n",
+    "deviation": "单个列表项含多个段落，超出预览的单行内列表项模型"
+  },
+  {
+    "number": 308,
+    "section": "Lists",
+    "markdown": "- foo\n- bar\n\n<!-- -->\n\n- baz\n- bim\n",
+    "deviation": "原始 HTML 不进入预览"
+  },
+  {
+    "number": 309,
+    "section": "Lists",
+    "markdown": "-   foo\n\n    notcode\n\n-   foo\n\n<!-- -->\n\n    code\n",
+    "deviation": "单个列表项含多个段落，超出预览的单行内列表项模型"
+  },
+  {
+    "number": 310,
+    "section": "Lists",
+    "markdown": "- a\n - b\n  - c\n   - d\n  - e\n - f\n- g\n",
+    "deviation": "列表缩进按源码列宽分档，不按参考 AST 的容器层级重算；只比较视觉列宽口径"
+  },
+  {
+    "number": 311,
+    "section": "Lists",
+    "markdown": "1. a\n\n  2. b\n\n   3. c\n",
+    "deviation": "列表缩进按源码列宽分档，不按参考 AST 的容器层级重算；只比较视觉列宽口径"
+  },
+  {
+    "number": 312,
+    "section": "Lists",
+    "markdown": "- a\n - b\n  - c\n   - d\n    - e\n",
+    "deviation": "列表缩进按源码列宽分档，不按参考 AST 的容器层级重算；只比较视觉列宽口径"
+  },
+  {
+    "number": 313,
+    "section": "Lists",
+    "markdown": "1. a\n\n  2. b\n\n    3. c\n",
+    "deviation": "列表缩进按源码列宽分档，4 空格的续行仍归入更深一档列表而不按缩进代码处理"
+  },
+  {
+    "number": 314,
+    "section": "Lists",
+    "markdown": "- a\n- b\n\n- c\n",
+    "expected": [
+      {
+        "type": "list_item",
+        "order": null,
+        "indent": 0,
+        "task": null,
+        "spans": [
+          {
+            "text": "a",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "list_item",
+        "order": null,
+        "indent": 0,
+        "task": null,
+        "spans": [
+          {
+            "text": "b",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "list_item",
+        "order": null,
+        "indent": 0,
+        "task": null,
+        "spans": [
+          {
+            "text": "c",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 315,
+    "section": "Lists",
+    "markdown": "* a\n*\n\n* c\n",
+    "expected": [
+      {
+        "type": "list_item",
+        "order": null,
+        "indent": 0,
+        "task": null,
+        "spans": [
+          {
+            "text": "a",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "list_item",
+        "order": null,
+        "indent": 0,
+        "task": null,
+        "spans": []
+      },
+      {
+        "type": "list_item",
+        "order": null,
+        "indent": 0,
+        "task": null,
+        "spans": [
+          {
+            "text": "c",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 316,
+    "section": "Lists",
+    "markdown": "- a\n- b\n\n  c\n- d\n",
+    "deviation": "单个列表项含多个段落，超出预览的单行内列表项模型"
+  },
+  {
+    "number": 317,
+    "section": "Lists",
+    "markdown": "- a\n- b\n\n  [ref]: /url\n- d\n",
+    "deviation": "参考 AST 节点 definition 不在预览承诺范围内"
+  },
+  {
+    "number": 318,
+    "section": "Lists",
+    "markdown": "- a\n- ```\n  b\n\n\n  ```\n- c\n",
+    "deviation": "参考 AST 节点 code 不在预览承诺范围内"
+  },
+  {
+    "number": 319,
+    "section": "Lists",
+    "markdown": "- a\n  - b\n\n    c\n- d\n",
+    "deviation": "单个列表项含多个段落，超出预览的单行内列表项模型"
+  },
+  {
+    "number": 320,
+    "section": "Lists",
+    "markdown": "* a\n  > b\n  >\n* c\n",
+    "deviation": "参考 AST 节点 blockquote 不在预览承诺范围内"
+  },
+  {
+    "number": 321,
+    "section": "Lists",
+    "markdown": "- a\n  > b\n  ```\n  c\n  ```\n- d\n",
+    "deviation": "参考 AST 节点 blockquote 不在预览承诺范围内"
+  },
+  {
+    "number": 322,
+    "section": "Lists",
+    "markdown": "- a\n",
+    "expected": [
+      {
+        "type": "list_item",
+        "order": null,
+        "indent": 0,
+        "task": null,
+        "spans": [
+          {
+            "text": "a",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 323,
+    "section": "Lists",
+    "markdown": "- a\n  - b\n",
+    "expected": [
+      {
+        "type": "list_item",
+        "order": null,
+        "indent": 0,
+        "task": null,
+        "spans": [
+          {
+            "text": "a",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "list_item",
+        "order": null,
+        "indent": 1,
+        "task": null,
+        "spans": [
+          {
+            "text": "b",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 324,
+    "section": "Lists",
+    "markdown": "1. ```\n   foo\n   ```\n\n   bar\n",
+    "deviation": "参考 AST 节点 code 不在预览承诺范围内"
+  },
+  {
+    "number": 325,
+    "section": "Lists",
+    "markdown": "* foo\n  * bar\n\n  baz\n",
+    "deviation": "单个列表项含多个段落，超出预览的单行内列表项模型"
+  },
+  {
+    "number": 326,
+    "section": "Lists",
+    "markdown": "- a\n  - b\n  - c\n\n- d\n  - e\n  - f\n",
+    "expected": [
+      {
+        "type": "list_item",
+        "order": null,
+        "indent": 0,
+        "task": null,
+        "spans": [
+          {
+            "text": "a",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "list_item",
+        "order": null,
+        "indent": 1,
+        "task": null,
+        "spans": [
+          {
+            "text": "b",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "list_item",
+        "order": null,
+        "indent": 1,
+        "task": null,
+        "spans": [
+          {
+            "text": "c",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "list_item",
+        "order": null,
+        "indent": 0,
+        "task": null,
+        "spans": [
+          {
+            "text": "d",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "list_item",
+        "order": null,
+        "indent": 1,
+        "task": null,
+        "spans": [
+          {
+            "text": "e",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "list_item",
+        "order": null,
+        "indent": 1,
+        "task": null,
+        "spans": [
+          {
+            "text": "f",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  }
+]

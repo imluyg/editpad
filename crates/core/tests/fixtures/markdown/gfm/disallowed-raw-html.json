@@ -1,0 +1,8 @@
+[
+  {
+    "number": 657,
+    "section": "Disallowed Raw HTML (extension)",
+    "markdown": "<strong> <title> <style> <em>\n\n<blockquote>\n  <xmp> is disallowed.  <XMP> is also disallowed.\n</blockquote>\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  }
+]

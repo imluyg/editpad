@@ -1,0 +1,245 @@
+[
+  {
+    "number": 633,
+    "section": "Hard line breaks",
+    "markdown": "foo  \nbaz\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo\nbaz",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 634,
+    "section": "Hard line breaks",
+    "markdown": "foo\\\nbaz\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo\nbaz",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 635,
+    "section": "Hard line breaks",
+    "markdown": "foo       \nbaz\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo\nbaz",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 636,
+    "section": "Hard line breaks",
+    "markdown": "foo  \n     bar\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo\nbar",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 637,
+    "section": "Hard line breaks",
+    "markdown": "foo\\\n     bar\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo\nbar",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 638,
+    "section": "Hard line breaks",
+    "markdown": "*foo  \nbar*\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo\nbar",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 639,
+    "section": "Hard line breaks",
+    "markdown": "*foo\\\nbar*\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo\nbar",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 640,
+    "section": "Hard line breaks",
+    "markdown": "`code  \nspan`\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "code   span",
+            "styles": [
+              "code"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 641,
+    "section": "Hard line breaks",
+    "markdown": "`code\\\nspan`\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "code\\ span",
+            "styles": [
+              "code"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 642,
+    "section": "Hard line breaks",
+    "markdown": "<a href=\"foo  \nbar\">\n",
+    "deviation": "原始 HTML 不进入预览"
+  },
+  {
+    "number": 643,
+    "section": "Hard line breaks",
+    "markdown": "<a href=\"foo\\\nbar\">\n",
+    "deviation": "原始 HTML 不进入预览"
+  },
+  {
+    "number": 644,
+    "section": "Hard line breaks",
+    "markdown": "foo\\\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo\\",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 645,
+    "section": "Hard line breaks",
+    "markdown": "foo  \n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 646,
+    "section": "Hard line breaks",
+    "markdown": "### foo\\\n",
+    "expected": [
+      {
+        "type": "heading",
+        "level": 3,
+        "spans": [
+          {
+            "text": "foo\\",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 647,
+    "section": "Hard line breaks",
+    "markdown": "### foo  \n",
+    "expected": [
+      {
+        "type": "heading",
+        "level": 3,
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  }
+]

@@ -1,0 +1,753 @@
+[
+  {
+    "number": 253,
+    "section": "List items",
+    "markdown": "A paragraph\nwith two lines.\n\n    indented code\n\n> A block quote.\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "A paragraph with two lines.",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "code_block",
+        "lang": null,
+        "lines": [
+          "indented code"
+        ]
+      },
+      {
+        "type": "quote",
+        "depth": 1,
+        "blocks": [
+          {
+            "type": "paragraph",
+            "spans": [
+              {
+                "text": "A block quote.",
+                "styles": [],
+                "link": null
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 254,
+    "section": "List items",
+    "markdown": "1.  A paragraph\n    with two lines.\n\n        indented code\n\n    > A block quote.\n",
+    "deviation": "参考 AST 节点 code 不在预览承诺范围内"
+  },
+  {
+    "number": 255,
+    "section": "List items",
+    "markdown": "- one\n\n two\n",
+    "expected": [
+      {
+        "type": "list_item",
+        "order": null,
+        "indent": 0,
+        "task": null,
+        "spans": [
+          {
+            "text": "one",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "two",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 256,
+    "section": "List items",
+    "markdown": "- one\n\n  two\n",
+    "deviation": "单个列表项含多个段落，超出预览的单行内列表项模型"
+  },
+  {
+    "number": 257,
+    "section": "List items",
+    "markdown": " -    one\n\n     two\n",
+    "expected": [
+      {
+        "type": "list_item",
+        "order": null,
+        "indent": 0,
+        "task": null,
+        "spans": [
+          {
+            "text": "one",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "code_block",
+        "lang": null,
+        "lines": [
+          " two"
+        ]
+      }
+    ]
+  },
+  {
+    "number": 258,
+    "section": "List items",
+    "markdown": " -    one\n\n      two\n",
+    "deviation": "单个列表项含多个段落，超出预览的单行内列表项模型"
+  },
+  {
+    "number": 259,
+    "section": "List items",
+    "markdown": "   > > 1.  one\n>>\n>>     two\n",
+    "deviation": "单个列表项含多个段落，超出预览的单行内列表项模型"
+  },
+  {
+    "number": 260,
+    "section": "List items",
+    "markdown": ">>- one\n>>\n  >  > two\n",
+    "deviation": "引用内的列表随引用深度拆块；混深引用不合并成一个容器"
+  },
+  {
+    "number": 261,
+    "section": "List items",
+    "markdown": "-one\n\n2.two\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "-one",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "2.two",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 262,
+    "section": "List items",
+    "markdown": "- foo\n\n\n  bar\n",
+    "deviation": "单个列表项含多个段落，超出预览的单行内列表项模型"
+  },
+  {
+    "number": 263,
+    "section": "List items",
+    "markdown": "1.  foo\n\n    ```\n    bar\n    ```\n\n    baz\n\n    > bam\n",
+    "deviation": "参考 AST 节点 code 不在预览承诺范围内"
+  },
+  {
+    "number": 264,
+    "section": "List items",
+    "markdown": "- Foo\n\n      bar\n\n\n      baz\n",
+    "deviation": "参考 AST 节点 code 不在预览承诺范围内"
+  },
+  {
+    "number": 265,
+    "section": "List items",
+    "markdown": "123456789. ok\n",
+    "expected": [
+      {
+        "type": "list_item",
+        "order": 123456789,
+        "indent": 0,
+        "task": null,
+        "spans": [
+          {
+            "text": "ok",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 266,
+    "section": "List items",
+    "markdown": "1234567890. not ok\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "1234567890. not ok",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 267,
+    "section": "List items",
+    "markdown": "0. ok\n",
+    "expected": [
+      {
+        "type": "list_item",
+        "order": 0,
+        "indent": 0,
+        "task": null,
+        "spans": [
+          {
+            "text": "ok",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 268,
+    "section": "List items",
+    "markdown": "003. ok\n",
+    "expected": [
+      {
+        "type": "list_item",
+        "order": 3,
+        "indent": 0,
+        "task": null,
+        "spans": [
+          {
+            "text": "ok",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 269,
+    "section": "List items",
+    "markdown": "-1. not ok\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "-1. not ok",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 270,
+    "section": "List items",
+    "markdown": "- foo\n\n      bar\n",
+    "deviation": "参考 AST 节点 code 不在预览承诺范围内"
+  },
+  {
+    "number": 271,
+    "section": "List items",
+    "markdown": "  10.  foo\n\n           bar\n",
+    "deviation": "参考 AST 节点 code 不在预览承诺范围内"
+  },
+  {
+    "number": 272,
+    "section": "List items",
+    "markdown": "    indented code\n\nparagraph\n\n    more code\n",
+    "expected": [
+      {
+        "type": "code_block",
+        "lang": null,
+        "lines": [
+          "indented code"
+        ]
+      },
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "paragraph",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "code_block",
+        "lang": null,
+        "lines": [
+          "more code"
+        ]
+      }
+    ]
+  },
+  {
+    "number": 273,
+    "section": "List items",
+    "markdown": "1.     indented code\n\n   paragraph\n\n       more code\n",
+    "deviation": "参考 AST 节点 code 不在预览承诺范围内"
+  },
+  {
+    "number": 274,
+    "section": "List items",
+    "markdown": "1.      indented code\n\n   paragraph\n\n       more code\n",
+    "deviation": "参考 AST 节点 code 不在预览承诺范围内"
+  },
+  {
+    "number": 275,
+    "section": "List items",
+    "markdown": "   foo\n\nbar\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "bar",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 276,
+    "section": "List items",
+    "markdown": "-    foo\n\n  bar\n",
+    "expected": [
+      {
+        "type": "list_item",
+        "order": null,
+        "indent": 0,
+        "task": null,
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "bar",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 277,
+    "section": "List items",
+    "markdown": "-  foo\n\n   bar\n",
+    "deviation": "单个列表项含多个段落，超出预览的单行内列表项模型"
+  },
+  {
+    "number": 278,
+    "section": "List items",
+    "markdown": "-\n  foo\n-\n  ```\n  bar\n  ```\n-\n      baz\n",
+    "deviation": "参考 AST 节点 code 不在预览承诺范围内"
+  },
+  {
+    "number": 279,
+    "section": "List items",
+    "markdown": "-   \n  foo\n",
+    "expected": [
+      {
+        "type": "list_item",
+        "order": null,
+        "indent": 0,
+        "task": null,
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 280,
+    "section": "List items",
+    "markdown": "-\n\n  foo\n",
+    "expected": [
+      {
+        "type": "list_item",
+        "order": null,
+        "indent": 0,
+        "task": null,
+        "spans": []
+      },
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 281,
+    "section": "List items",
+    "markdown": "- foo\n-\n- bar\n",
+    "expected": [
+      {
+        "type": "list_item",
+        "order": null,
+        "indent": 0,
+        "task": null,
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "list_item",
+        "order": null,
+        "indent": 0,
+        "task": null,
+        "spans": []
+      },
+      {
+        "type": "list_item",
+        "order": null,
+        "indent": 0,
+        "task": null,
+        "spans": [
+          {
+            "text": "bar",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 282,
+    "section": "List items",
+    "markdown": "- foo\n-   \n- bar\n",
+    "expected": [
+      {
+        "type": "list_item",
+        "order": null,
+        "indent": 0,
+        "task": null,
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "list_item",
+        "order": null,
+        "indent": 0,
+        "task": null,
+        "spans": []
+      },
+      {
+        "type": "list_item",
+        "order": null,
+        "indent": 0,
+        "task": null,
+        "spans": [
+          {
+            "text": "bar",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 283,
+    "section": "List items",
+    "markdown": "1. foo\n2.\n3. bar\n",
+    "expected": [
+      {
+        "type": "list_item",
+        "order": 1,
+        "indent": 0,
+        "task": null,
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "list_item",
+        "order": 2,
+        "indent": 0,
+        "task": null,
+        "spans": []
+      },
+      {
+        "type": "list_item",
+        "order": 3,
+        "indent": 0,
+        "task": null,
+        "spans": [
+          {
+            "text": "bar",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 284,
+    "section": "List items",
+    "markdown": "*\n",
+    "expected": [
+      {
+        "type": "list_item",
+        "order": null,
+        "indent": 0,
+        "task": null,
+        "spans": []
+      }
+    ]
+  },
+  {
+    "number": 285,
+    "section": "List items",
+    "markdown": "foo\n*\n\nfoo\n1.\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo *",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo 1.",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 286,
+    "section": "List items",
+    "markdown": " 1.  A paragraph\n     with two lines.\n\n         indented code\n\n     > A block quote.\n",
+    "deviation": "参考 AST 节点 code 不在预览承诺范围内"
+  },
+  {
+    "number": 287,
+    "section": "List items",
+    "markdown": "  1.  A paragraph\n      with two lines.\n\n          indented code\n\n      > A block quote.\n",
+    "deviation": "参考 AST 节点 code 不在预览承诺范围内"
+  },
+  {
+    "number": 288,
+    "section": "List items",
+    "markdown": "   1.  A paragraph\n       with two lines.\n\n           indented code\n\n       > A block quote.\n",
+    "deviation": "参考 AST 节点 code 不在预览承诺范围内"
+  },
+  {
+    "number": 289,
+    "section": "List items",
+    "markdown": "    1.  A paragraph\n        with two lines.\n\n            indented code\n\n        > A block quote.\n",
+    "expected": [
+      {
+        "type": "code_block",
+        "lang": null,
+        "lines": [
+          "1.  A paragraph",
+          "    with two lines.",
+          "",
+          "        indented code",
+          "",
+          "    > A block quote."
+        ]
+      }
+    ]
+  },
+  {
+    "number": 290,
+    "section": "List items",
+    "markdown": "  1.  A paragraph\nwith two lines.\n\n          indented code\n\n      > A block quote.\n",
+    "deviation": "参考 AST 节点 code 不在预览承诺范围内"
+  },
+  {
+    "number": 291,
+    "section": "List items",
+    "markdown": "  1.  A paragraph\n    with two lines.\n",
+    "deviation": "列表缩进按源码列宽分档，不按参考 AST 的容器层级重算；只比较视觉列宽口径"
+  },
+  {
+    "number": 292,
+    "section": "List items",
+    "markdown": "> 1. > Blockquote\ncontinued here.\n",
+    "deviation": "参考 AST 节点 blockquote 不在预览承诺范围内"
+  },
+  {
+    "number": 293,
+    "section": "List items",
+    "markdown": "> 1. > Blockquote\n> continued here.\n",
+    "deviation": "参考 AST 节点 blockquote 不在预览承诺范围内"
+  },
+  {
+    "number": 294,
+    "section": "List items",
+    "markdown": "- foo\n  - bar\n    - baz\n      - boo\n",
+    "expected": [
+      {
+        "type": "list_item",
+        "order": null,
+        "indent": 0,
+        "task": null,
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "list_item",
+        "order": null,
+        "indent": 1,
+        "task": null,
+        "spans": [
+          {
+            "text": "bar",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "list_item",
+        "order": null,
+        "indent": 2,
+        "task": null,
+        "spans": [
+          {
+            "text": "baz",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "list_item",
+        "order": null,
+        "indent": 3,
+        "task": null,
+        "spans": [
+          {
+            "text": "boo",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 295,
+    "section": "List items",
+    "markdown": "- foo\n - bar\n  - baz\n   - boo\n",
+    "deviation": "列表缩进按源码列宽分档，不按参考 AST 的容器层级重算；只比较视觉列宽口径"
+  },
+  {
+    "number": 296,
+    "section": "List items",
+    "markdown": "10) foo\n    - bar\n",
+    "deviation": "列表缩进按源码列宽分档，不按参考 AST 的容器层级重算；只比较视觉列宽口径"
+  },
+  {
+    "number": 297,
+    "section": "List items",
+    "markdown": "10) foo\n   - bar\n",
+    "deviation": "列表缩进按源码列宽分档，不按参考 AST 的容器层级重算；只比较视觉列宽口径"
+  },
+  {
+    "number": 298,
+    "section": "List items",
+    "markdown": "- - foo\n",
+    "deviation": "相同行上的连续列表标记不展开为嵌套列表；嵌套只由行首缩进决定"
+  },
+  {
+    "number": 299,
+    "section": "List items",
+    "markdown": "1. - 2. foo\n",
+    "deviation": "相同行上的连续列表标记不展开为嵌套列表；嵌套只由行首缩进决定"
+  },
+  {
+    "number": 300,
+    "section": "List items",
+    "markdown": "- # Foo\n- Bar\n  ---\n  baz\n",
+    "deviation": "参考 AST 节点 heading 不在预览承诺范围内"
+  }
+]

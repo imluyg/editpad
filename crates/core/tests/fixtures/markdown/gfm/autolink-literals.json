@@ -1,0 +1,121 @@
+[
+  {
+    "number": 622,
+    "section": "Autolinks (extension)",
+    "markdown": "www.commonmark.org\n",
+    "deviation": "www 字面量补 https 目标，避免在预览里点开明文 http"
+  },
+  {
+    "number": 623,
+    "section": "Autolinks (extension)",
+    "markdown": "Visit www.commonmark.org/help for more information.\n",
+    "deviation": "www 字面量补 https 目标，避免在预览里点开明文 http"
+  },
+  {
+    "number": 624,
+    "section": "Autolinks (extension)",
+    "markdown": "Visit www.commonmark.org.\n\nVisit www.commonmark.org/a.b.\n",
+    "deviation": "www 字面量补 https 目标，避免在预览里点开明文 http"
+  },
+  {
+    "number": 625,
+    "section": "Autolinks (extension)",
+    "markdown": "www.google.com/search?q=Markup+(business)\n\nwww.google.com/search?q=Markup+(business)))\n\n(www.google.com/search?q=Markup+(business))\n\n(www.google.com/search?q=Markup+(business)\n",
+    "deviation": "www 字面量补 https 目标，避免在预览里点开明文 http"
+  },
+  {
+    "number": 626,
+    "section": "Autolinks (extension)",
+    "markdown": "www.google.com/search?q=(business))+ok\n",
+    "deviation": "www 字面量补 https 目标，避免在预览里点开明文 http"
+  },
+  {
+    "number": 627,
+    "section": "Autolinks (extension)",
+    "markdown": "www.google.com/search?q=commonmark&hl=en\n\nwww.google.com/search?q=commonmark&hl;\n",
+    "deviation": "www 字面量补 https 目标，避免在预览里点开明文 http"
+  },
+  {
+    "number": 628,
+    "section": "Autolinks (extension)",
+    "markdown": "www.commonmark.org/he<lp\n",
+    "deviation": "www 字面量补 https 目标，避免在预览里点开明文 http"
+  },
+  {
+    "number": 629,
+    "section": "Autolinks (extension)",
+    "markdown": "http://commonmark.org\n\n(Visit https://encrypted.google.com/search?q=Markup+(business))\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "http://commonmark.org",
+            "styles": [
+              "link"
+            ],
+            "link": "http://commonmark.org"
+          }
+        ]
+      },
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "(Visit ",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "https://encrypted.google.com/search?q=Markup+(business)",
+            "styles": [
+              "link"
+            ],
+            "link": "https://encrypted.google.com/search?q=Markup+(business)"
+          },
+          {
+            "text": ")",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 630,
+    "section": "Autolinks (extension)",
+    "markdown": "foo@bar.baz\n",
+    "deviation": "预览不自动识别邮件地址"
+  },
+  {
+    "number": 631,
+    "section": "Autolinks (extension)",
+    "markdown": "hello@mail+xyz.example isn't valid, but hello+xyz@mail.example is.\n",
+    "deviation": "预览不自动识别邮件地址"
+  },
+  {
+    "number": 632,
+    "section": "Autolinks (extension)",
+    "markdown": "a.b-c_d@a.b\n\na.b-c_d@a.b.\n\na.b-c_d@a.b-\n\na.b-c_d@a.b_\n",
+    "deviation": "预览不自动识别邮件地址"
+  },
+  {
+    "number": 633,
+    "section": "Autolinks (extension)",
+    "markdown": "mailto:foo@bar.baz\n\nmailto:a.b-c_d@a.b\n\nmailto:a.b-c_d@a.b.\n\nmailto:a.b-c_d@a.b/\n\nmailto:a.b-c_d@a.b-\n\nmailto:a.b-c_d@a.b_\n\nxmpp:foo@bar.baz\n\nxmpp:foo@bar.baz.\n",
+    "deviation": "预览不自动识别邮件地址"
+  },
+  {
+    "number": 634,
+    "section": "Autolinks (extension)",
+    "markdown": "xmpp:foo@bar.baz/txt\n\nxmpp:foo@bar.baz/txt@bin\n\nxmpp:foo@bar.baz/txt@bin.com\n",
+    "deviation": "预览不自动识别邮件地址"
+  },
+  {
+    "number": 635,
+    "section": "Autolinks (extension)",
+    "markdown": "xmpp:foo@bar.baz/txt/bin\n",
+    "deviation": "预览不自动识别邮件地址"
+  }
+]

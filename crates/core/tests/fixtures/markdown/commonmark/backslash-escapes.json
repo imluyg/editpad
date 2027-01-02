@@ -1,0 +1,218 @@
+[
+  {
+    "number": 12,
+    "section": "Backslash escapes",
+    "markdown": "\\!\\\"\\#\\$\\%\\&\\'\\(\\)\\*\\+\\,\\-\\.\\/\\:\\;\\<\\=\\>\\?\\@\\[\\\\\\]\\^\\_\\`\\{\\|\\}\\~\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 13,
+    "section": "Backslash escapes",
+    "markdown": "\\\t\\A\\a\\ \\3\\φ\\«\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "\\\t\\A\\a\\ \\3\\φ\\«",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 14,
+    "section": "Backslash escapes",
+    "markdown": "\\*not emphasized*\n\\<br/> not a tag\n\\[not a link](/foo)\n\\`not code`\n1\\. not a list\n\\* not a list\n\\# not a heading\n\\[foo]: /url \"not a reference\"\n\\&ouml; not a character entity\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "*not emphasized* <br/> not a tag [not a link](/foo) `not code` 1. not a list * not a list # not a heading [foo]: /url \"not a reference\" &ouml; not a character entity",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 15,
+    "section": "Backslash escapes",
+    "markdown": "\\\\*emphasis*\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "\\",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "emphasis",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 16,
+    "section": "Backslash escapes",
+    "markdown": "foo\\\nbar\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo\nbar",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 17,
+    "section": "Backslash escapes",
+    "markdown": "`` \\[\\` ``\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "\\[\\`",
+            "styles": [
+              "code"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 18,
+    "section": "Backslash escapes",
+    "markdown": "    \\[\\]\n",
+    "expected": [
+      {
+        "type": "code_block",
+        "lang": null,
+        "lines": [
+          "\\[\\]"
+        ]
+      }
+    ]
+  },
+  {
+    "number": 19,
+    "section": "Backslash escapes",
+    "markdown": "~~~\n\\[\\]\n~~~\n",
+    "expected": [
+      {
+        "type": "code_block",
+        "lang": null,
+        "lines": [
+          "\\[\\]"
+        ]
+      }
+    ]
+  },
+  {
+    "number": 20,
+    "section": "Backslash escapes",
+    "markdown": "<https://example.com?find=\\*>\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "https://example.com?find=\\*",
+            "styles": [
+              "link"
+            ],
+            "link": "https://example.com?find=\\*"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 21,
+    "section": "Backslash escapes",
+    "markdown": "<a href=\"/bar\\/)\">\n",
+    "deviation": "原始 HTML 不进入预览"
+  },
+  {
+    "number": 22,
+    "section": "Backslash escapes",
+    "markdown": "[foo](/bar\\* \"ti\\*tle\")\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [
+              "link"
+            ],
+            "link": "/bar*"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 23,
+    "section": "Backslash escapes",
+    "markdown": "[foo]\n\n[foo]: /bar\\* \"ti\\*tle\"\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [
+              "link"
+            ],
+            "link": "/bar*"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 24,
+    "section": "Backslash escapes",
+    "markdown": "``` foo\\+bar\nfoo\n```\n",
+    "expected": [
+      {
+        "type": "code_block",
+        "lang": "foo+bar",
+        "lines": [
+          "foo"
+        ]
+      }
+    ]
+  }
+]

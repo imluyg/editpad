@@ -1,0 +1,82 @@
+[
+  {
+    "number": 491,
+    "section": "Strikethrough (extension)",
+    "markdown": "~~Hi~~ Hello, ~there~ world!\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "Hi",
+            "styles": [
+              "strike"
+            ],
+            "link": null
+          },
+          {
+            "text": " Hello, ",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "there",
+            "styles": [
+              "strike"
+            ],
+            "link": null
+          },
+          {
+            "text": " world!",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 492,
+    "section": "Strikethrough (extension)",
+    "markdown": "This ~~has a\n\nnew paragraph~~.\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "This ~~has a",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "new paragraph~~.",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 493,
+    "section": "Strikethrough (extension)",
+    "markdown": "This will ~~~not~~~ strike.\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "This will ~~~not~~~ strike.",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  }
+]

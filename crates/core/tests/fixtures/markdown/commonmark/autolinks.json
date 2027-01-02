@@ -1,0 +1,201 @@
+[
+  {
+    "number": 594,
+    "section": "Autolinks",
+    "markdown": "<http://foo.bar.baz>\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "http://foo.bar.baz",
+            "styles": [
+              "link"
+            ],
+            "link": "http://foo.bar.baz"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 595,
+    "section": "Autolinks",
+    "markdown": "<https://foo.bar.baz/test?q=hello&id=22&boolean>\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "https://foo.bar.baz/test?q=hello&id=22&boolean",
+            "styles": [
+              "link"
+            ],
+            "link": "https://foo.bar.baz/test?q=hello&id=22&boolean"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 596,
+    "section": "Autolinks",
+    "markdown": "<irc://foo.bar:2233/baz>\n",
+    "deviation": "只把 http(s) 视为可点击的 URL；其他 URI scheme 保持字面量"
+  },
+  {
+    "number": 597,
+    "section": "Autolinks",
+    "markdown": "<MAILTO:FOO@BAR.BAZ>\n",
+    "deviation": "只把 http(s) 视为可点击的 URL；非 http(s) 的 scheme 保持字面量"
+  },
+  {
+    "number": 598,
+    "section": "Autolinks",
+    "markdown": "<a+b+c:d>\n",
+    "deviation": "只把 http(s) 视为可点击的 URL；非 http(s) 的 scheme 保持字面量"
+  },
+  {
+    "number": 599,
+    "section": "Autolinks",
+    "markdown": "<made-up-scheme://foo,bar>\n",
+    "deviation": "只把 http(s) 视为可点击的 URL；未知 scheme 保持字面量"
+  },
+  {
+    "number": 600,
+    "section": "Autolinks",
+    "markdown": "<https://../>\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "https://../",
+            "styles": [
+              "link"
+            ],
+            "link": "https://../"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 601,
+    "section": "Autolinks",
+    "markdown": "<localhost:5001/foo>\n",
+    "deviation": "只把 http(s) 视为可点击的 URL；不以双斜杠开头的 scheme 保持字面量"
+  },
+  {
+    "number": 602,
+    "section": "Autolinks",
+    "markdown": "<https://foo.bar/baz bim>\n",
+    "deviation": "预览始终启用 GFM 扩展；本样例的 CommonMark 基线会被扩展语义改写"
+  },
+  {
+    "number": 603,
+    "section": "Autolinks",
+    "markdown": "<https://example.com/\\[\\>\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "https://example.com/\\[\\",
+            "styles": [
+              "link"
+            ],
+            "link": "https://example.com/\\[\\"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 604,
+    "section": "Autolinks",
+    "markdown": "<foo@bar.example.com>\n",
+    "deviation": "预览不自动识别邮件地址"
+  },
+  {
+    "number": 605,
+    "section": "Autolinks",
+    "markdown": "<foo+special@Bar.baz-bar0.com>\n",
+    "deviation": "预览不自动识别邮件地址"
+  },
+  {
+    "number": 606,
+    "section": "Autolinks",
+    "markdown": "<foo\\+@bar.example.com>\n",
+    "deviation": "预览始终启用 GFM 扩展；本样例的 CommonMark 基线会被扩展语义改写"
+  },
+  {
+    "number": 607,
+    "section": "Autolinks",
+    "markdown": "<>\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "<>",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 608,
+    "section": "Autolinks",
+    "markdown": "< https://foo.bar >\n",
+    "deviation": "预览始终启用 GFM 扩展；本样例的 CommonMark 基线会被扩展语义改写"
+  },
+  {
+    "number": 609,
+    "section": "Autolinks",
+    "markdown": "<m:abc>\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "<m:abc>",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 610,
+    "section": "Autolinks",
+    "markdown": "<foo.bar.baz>\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "<foo.bar.baz>",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 611,
+    "section": "Autolinks",
+    "markdown": "https://example.com\n",
+    "deviation": "预览始终启用 GFM 扩展；本样例的 CommonMark 基线会被扩展语义改写"
+  },
+  {
+    "number": 612,
+    "section": "Autolinks",
+    "markdown": "foo@bar.example.com\n",
+    "deviation": "预览始终启用 GFM 扩展；本样例的 CommonMark 基线会被扩展语义改写"
+  }
+]

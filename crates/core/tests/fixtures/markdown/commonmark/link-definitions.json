@@ -1,0 +1,584 @@
+[
+  {
+    "number": 192,
+    "section": "Link reference definitions",
+    "markdown": "[foo]: /url \"title\"\n\n[foo]\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [
+              "link"
+            ],
+            "link": "/url"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 193,
+    "section": "Link reference definitions",
+    "markdown": "   [foo]: \n      /url  \n           'the title'  \n\n[foo]\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [
+              "link"
+            ],
+            "link": "/url"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 194,
+    "section": "Link reference definitions",
+    "markdown": "[Foo*bar\\]]:my_(url) 'title (with parens)'\n\n[Foo*bar\\]]\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "Foo*bar]",
+            "styles": [
+              "link"
+            ],
+            "link": "my_(url)"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 195,
+    "section": "Link reference definitions",
+    "markdown": "[Foo bar]:\n<my url>\n'title'\n\n[Foo bar]\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "Foo bar",
+            "styles": [
+              "link"
+            ],
+            "link": "my url"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 196,
+    "section": "Link reference definitions",
+    "markdown": "[foo]: /url '\ntitle\nline1\nline2\n'\n\n[foo]\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [
+              "link"
+            ],
+            "link": "/url"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 197,
+    "section": "Link reference definitions",
+    "markdown": "[foo]: /url 'title\n\nwith blank line'\n\n[foo]\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "[foo]: /url 'title",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "with blank line'",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "[foo]",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 198,
+    "section": "Link reference definitions",
+    "markdown": "[foo]:\n/url\n\n[foo]\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [
+              "link"
+            ],
+            "link": "/url"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 199,
+    "section": "Link reference definitions",
+    "markdown": "[foo]:\n\n[foo]\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "[foo]:",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "[foo]",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 200,
+    "section": "Link reference definitions",
+    "markdown": "[foo]: <>\n\n[foo]\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [
+              "link"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 201,
+    "section": "Link reference definitions",
+    "markdown": "[foo]: <bar>(baz)\n\n[foo]\n",
+    "deviation": "原始 HTML 不进入预览"
+  },
+  {
+    "number": 202,
+    "section": "Link reference definitions",
+    "markdown": "[foo]: /url\\bar\\*baz \"foo\\\"bar\\baz\"\n\n[foo]\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [
+              "link"
+            ],
+            "link": "/url\\bar*baz"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 203,
+    "section": "Link reference definitions",
+    "markdown": "[foo]\n\n[foo]: url\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [
+              "link"
+            ],
+            "link": "url"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 204,
+    "section": "Link reference definitions",
+    "markdown": "[foo]\n\n[foo]: first\n[foo]: second\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [
+              "link"
+            ],
+            "link": "first"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 205,
+    "section": "Link reference definitions",
+    "markdown": "[FOO]: /url\n\n[Foo]\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "Foo",
+            "styles": [
+              "link"
+            ],
+            "link": "/url"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 206,
+    "section": "Link reference definitions",
+    "markdown": "[ΑΓΩ]: /φου\n\n[αγω]\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "αγω",
+            "styles": [
+              "link"
+            ],
+            "link": "/φου"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 207,
+    "section": "Link reference definitions",
+    "markdown": "[foo]: /url\n",
+    "expected": []
+  },
+  {
+    "number": 208,
+    "section": "Link reference definitions",
+    "markdown": "[\nfoo\n]: /url\nbar\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "bar",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 209,
+    "section": "Link reference definitions",
+    "markdown": "[foo]: /url \"title\" ok\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "[foo]: /url \"title\" ok",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 210,
+    "section": "Link reference definitions",
+    "markdown": "[foo]: /url\n\"title\" ok\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "\"title\" ok",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 211,
+    "section": "Link reference definitions",
+    "markdown": "    [foo]: /url \"title\"\n\n[foo]\n",
+    "expected": [
+      {
+        "type": "code_block",
+        "lang": null,
+        "lines": [
+          "[foo]: /url \"title\""
+        ]
+      },
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "[foo]",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 212,
+    "section": "Link reference definitions",
+    "markdown": "```\n[foo]: /url\n```\n\n[foo]\n",
+    "expected": [
+      {
+        "type": "code_block",
+        "lang": null,
+        "lines": [
+          "[foo]: /url"
+        ]
+      },
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "[foo]",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 213,
+    "section": "Link reference definitions",
+    "markdown": "Foo\n[bar]: /baz\n\n[bar]\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "Foo [bar]: /baz",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "[bar]",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 214,
+    "section": "Link reference definitions",
+    "markdown": "# [Foo]\n[foo]: /url\n> bar\n",
+    "expected": [
+      {
+        "type": "heading",
+        "level": 1,
+        "spans": [
+          {
+            "text": "Foo",
+            "styles": [
+              "link"
+            ],
+            "link": "/url"
+          }
+        ]
+      },
+      {
+        "type": "quote",
+        "depth": 1,
+        "blocks": [
+          {
+            "type": "paragraph",
+            "spans": [
+              {
+                "text": "bar",
+                "styles": [],
+                "link": null
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 215,
+    "section": "Link reference definitions",
+    "markdown": "[foo]: /url\nbar\n===\n[foo]\n",
+    "expected": [
+      {
+        "type": "heading",
+        "level": 1,
+        "spans": [
+          {
+            "text": "bar",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [
+              "link"
+            ],
+            "link": "/url"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 216,
+    "section": "Link reference definitions",
+    "markdown": "[foo]: /url\n===\n[foo]\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "=== ",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "foo",
+            "styles": [
+              "link"
+            ],
+            "link": "/url"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 217,
+    "section": "Link reference definitions",
+    "markdown": "[foo]: /foo-url \"foo\"\n[bar]: /bar-url\n  \"bar\"\n[baz]: /baz-url\n\n[foo],\n[bar],\n[baz]\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [
+              "link"
+            ],
+            "link": "/foo-url"
+          },
+          {
+            "text": ", ",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "bar",
+            "styles": [
+              "link"
+            ],
+            "link": "/bar-url"
+          },
+          {
+            "text": ", ",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "baz",
+            "styles": [
+              "link"
+            ],
+            "link": "/baz-url"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 218,
+    "section": "Link reference definitions",
+    "markdown": "[foo]\n\n> [foo]: /url\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [
+              "link"
+            ],
+            "link": "/url"
+          }
+        ]
+      }
+    ]
+  }
+]

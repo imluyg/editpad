@@ -1,0 +1,455 @@
+[
+  {
+    "number": 328,
+    "section": "Code spans",
+    "markdown": "`foo`\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [
+              "code"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 329,
+    "section": "Code spans",
+    "markdown": "`` foo ` bar ``\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo ` bar",
+            "styles": [
+              "code"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 330,
+    "section": "Code spans",
+    "markdown": "` `` `\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "``",
+            "styles": [
+              "code"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 331,
+    "section": "Code spans",
+    "markdown": "`  ``  `\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": " `` ",
+            "styles": [
+              "code"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 332,
+    "section": "Code spans",
+    "markdown": "` a`\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": " a",
+            "styles": [
+              "code"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 333,
+    "section": "Code spans",
+    "markdown": "` b `\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": " b ",
+            "styles": [
+              "code"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 334,
+    "section": "Code spans",
+    "markdown": "` `\n`  `\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": " ",
+            "styles": [
+              "code"
+            ],
+            "link": null
+          },
+          {
+            "text": " ",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "  ",
+            "styles": [
+              "code"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 335,
+    "section": "Code spans",
+    "markdown": "``\nfoo\nbar  \nbaz\n``\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo bar   baz",
+            "styles": [
+              "code"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 336,
+    "section": "Code spans",
+    "markdown": "``\nfoo \n``\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo ",
+            "styles": [
+              "code"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 337,
+    "section": "Code spans",
+    "markdown": "`foo   bar \nbaz`\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo   bar  baz",
+            "styles": [
+              "code"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 338,
+    "section": "Code spans",
+    "markdown": "`foo\\`bar`\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo\\",
+            "styles": [
+              "code"
+            ],
+            "link": null
+          },
+          {
+            "text": "bar`",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 339,
+    "section": "Code spans",
+    "markdown": "``foo`bar``\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo`bar",
+            "styles": [
+              "code"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 340,
+    "section": "Code spans",
+    "markdown": "` foo `` bar `\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo `` bar",
+            "styles": [
+              "code"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 341,
+    "section": "Code spans",
+    "markdown": "*foo`*`\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "*foo",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "*",
+            "styles": [
+              "code"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 342,
+    "section": "Code spans",
+    "markdown": "[not a `link](/foo`)\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "[not a ",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "link](/foo",
+            "styles": [
+              "code"
+            ],
+            "link": null
+          },
+          {
+            "text": ")",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 343,
+    "section": "Code spans",
+    "markdown": "`<a href=\"`\">`\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "<a href=\"",
+            "styles": [
+              "code"
+            ],
+            "link": null
+          },
+          {
+            "text": "\">`",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 344,
+    "section": "Code spans",
+    "markdown": "<a href=\"`\">`\n",
+    "deviation": "原始 HTML 不进入预览"
+  },
+  {
+    "number": 345,
+    "section": "Code spans",
+    "markdown": "`<https://foo.bar.`baz>`\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "<https://foo.bar.",
+            "styles": [
+              "code"
+            ],
+            "link": null
+          },
+          {
+            "text": "baz>`",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 346,
+    "section": "Code spans",
+    "markdown": "<https://foo.bar.`baz>`\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "https://foo.bar.`baz",
+            "styles": [
+              "link"
+            ],
+            "link": "https://foo.bar.`baz"
+          },
+          {
+            "text": "`",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 347,
+    "section": "Code spans",
+    "markdown": "```foo``\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "```foo``",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 348,
+    "section": "Code spans",
+    "markdown": "`foo\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "`foo",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 349,
+    "section": "Code spans",
+    "markdown": "`foo``bar``\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "`foo",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "bar",
+            "styles": [
+              "code"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  }
+]

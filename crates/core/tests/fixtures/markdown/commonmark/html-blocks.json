@@ -1,0 +1,266 @@
+[
+  {
+    "number": 148,
+    "section": "HTML blocks",
+    "markdown": "<table><tr><td>\n<pre>\n**Hello**,\n\n_world_.\n</pre>\n</td></tr></table>\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  },
+  {
+    "number": 149,
+    "section": "HTML blocks",
+    "markdown": "<table>\n  <tr>\n    <td>\n           hi\n    </td>\n  </tr>\n</table>\n\nokay.\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  },
+  {
+    "number": 150,
+    "section": "HTML blocks",
+    "markdown": " <div>\n  *hello*\n         <foo><a>\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  },
+  {
+    "number": 151,
+    "section": "HTML blocks",
+    "markdown": "</div>\n*foo*\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  },
+  {
+    "number": 152,
+    "section": "HTML blocks",
+    "markdown": "<DIV CLASS=\"foo\">\n\n*Markdown*\n\n</DIV>\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  },
+  {
+    "number": 153,
+    "section": "HTML blocks",
+    "markdown": "<div id=\"foo\"\n  class=\"bar\">\n</div>\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  },
+  {
+    "number": 154,
+    "section": "HTML blocks",
+    "markdown": "<div id=\"foo\" class=\"bar\n  baz\">\n</div>\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  },
+  {
+    "number": 155,
+    "section": "HTML blocks",
+    "markdown": "<div>\n*foo*\n\n*bar*\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  },
+  {
+    "number": 156,
+    "section": "HTML blocks",
+    "markdown": "<div id=\"foo\"\n*hi*\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  },
+  {
+    "number": 157,
+    "section": "HTML blocks",
+    "markdown": "<div class\nfoo\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  },
+  {
+    "number": 158,
+    "section": "HTML blocks",
+    "markdown": "<div *???-&&&-<---\n*foo*\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  },
+  {
+    "number": 159,
+    "section": "HTML blocks",
+    "markdown": "<div><a href=\"bar\">*foo*</a></div>\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  },
+  {
+    "number": 160,
+    "section": "HTML blocks",
+    "markdown": "<table><tr><td>\nfoo\n</td></tr></table>\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  },
+  {
+    "number": 161,
+    "section": "HTML blocks",
+    "markdown": "<div></div>\n``` c\nint x = 33;\n```\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  },
+  {
+    "number": 162,
+    "section": "HTML blocks",
+    "markdown": "<a href=\"foo\">\n*bar*\n</a>\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  },
+  {
+    "number": 163,
+    "section": "HTML blocks",
+    "markdown": "<Warning>\n*bar*\n</Warning>\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  },
+  {
+    "number": 164,
+    "section": "HTML blocks",
+    "markdown": "<i class=\"foo\">\n*bar*\n</i>\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  },
+  {
+    "number": 165,
+    "section": "HTML blocks",
+    "markdown": "</ins>\n*bar*\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  },
+  {
+    "number": 166,
+    "section": "HTML blocks",
+    "markdown": "<del>\n*foo*\n</del>\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  },
+  {
+    "number": 167,
+    "section": "HTML blocks",
+    "markdown": "<del>\n\n*foo*\n\n</del>\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  },
+  {
+    "number": 168,
+    "section": "HTML blocks",
+    "markdown": "<del>*foo*</del>\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  },
+  {
+    "number": 169,
+    "section": "HTML blocks",
+    "markdown": "<pre language=\"haskell\"><code>\nimport Text.HTML.TagSoup\n\nmain :: IO ()\nmain = print $ parseTags tags\n</code></pre>\nokay\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  },
+  {
+    "number": 170,
+    "section": "HTML blocks",
+    "markdown": "<script type=\"text/javascript\">\n// JavaScript example\n\ndocument.getElementById(\"demo\").innerHTML = \"Hello JavaScript!\";\n</script>\nokay\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  },
+  {
+    "number": 171,
+    "section": "HTML blocks",
+    "markdown": "<textarea>\n\n*foo*\n\n_bar_\n\n</textarea>\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  },
+  {
+    "number": 172,
+    "section": "HTML blocks",
+    "markdown": "<style\n  type=\"text/css\">\nh1 {color:red;}\n\np {color:blue;}\n</style>\nokay\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  },
+  {
+    "number": 173,
+    "section": "HTML blocks",
+    "markdown": "<style\n  type=\"text/css\">\n\nfoo\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  },
+  {
+    "number": 174,
+    "section": "HTML blocks",
+    "markdown": "> <div>\n> foo\n\nbar\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  },
+  {
+    "number": 175,
+    "section": "HTML blocks",
+    "markdown": "- <div>\n- foo\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  },
+  {
+    "number": 176,
+    "section": "HTML blocks",
+    "markdown": "<style>p{color:red;}</style>\n*foo*\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  },
+  {
+    "number": 177,
+    "section": "HTML blocks",
+    "markdown": "<!-- foo -->*bar*\n*baz*\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  },
+  {
+    "number": 178,
+    "section": "HTML blocks",
+    "markdown": "<script>\nfoo\n</script>1. *bar*\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  },
+  {
+    "number": 179,
+    "section": "HTML blocks",
+    "markdown": "<!-- Foo\n\nbar\n   baz -->\nokay\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  },
+  {
+    "number": 180,
+    "section": "HTML blocks",
+    "markdown": "<?php\n\n  echo '>';\n\n?>\nokay\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  },
+  {
+    "number": 181,
+    "section": "HTML blocks",
+    "markdown": "<!DOCTYPE html>\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  },
+  {
+    "number": 182,
+    "section": "HTML blocks",
+    "markdown": "<![CDATA[\nfunction matchwo(a,b)\n{\n  if (a < b && a < 0) then {\n    return 1;\n\n  } else {\n\n    return 0;\n  }\n}\n]]>\nokay\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  },
+  {
+    "number": 183,
+    "section": "HTML blocks",
+    "markdown": "  <!-- foo -->\n\n    <!-- foo -->\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  },
+  {
+    "number": 184,
+    "section": "HTML blocks",
+    "markdown": "  <div>\n\n    <div>\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  },
+  {
+    "number": 185,
+    "section": "HTML blocks",
+    "markdown": "Foo\n<div>\nbar\n</div>\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  },
+  {
+    "number": 186,
+    "section": "HTML blocks",
+    "markdown": "<div>\nbar\n</div>\n*foo*\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  },
+  {
+    "number": 187,
+    "section": "HTML blocks",
+    "markdown": "Foo\n<a href=\"bar\">\nbaz\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  },
+  {
+    "number": 188,
+    "section": "HTML blocks",
+    "markdown": "<div>\n\n*Emphasized* text.\n\n</div>\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  },
+  {
+    "number": 189,
+    "section": "HTML blocks",
+    "markdown": "<div>\n*Emphasized* text.\n</div>\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  },
+  {
+    "number": 190,
+    "section": "HTML blocks",
+    "markdown": "<table>\n\n<tr>\n\n<td>\nHi\n</td>\n\n</tr>\n\n</table>\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  },
+  {
+    "number": 191,
+    "section": "HTML blocks",
+    "markdown": "<table>\n\n  <tr>\n\n    <td>\n      Hi\n    </td>\n\n  </tr>\n\n</table>\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  }
+]

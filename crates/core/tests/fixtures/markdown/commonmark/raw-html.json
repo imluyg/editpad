@@ -1,0 +1,122 @@
+[
+  {
+    "number": 613,
+    "section": "Raw HTML",
+    "markdown": "<a><bab><c2c>\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  },
+  {
+    "number": 614,
+    "section": "Raw HTML",
+    "markdown": "<a/><b2/>\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  },
+  {
+    "number": 615,
+    "section": "Raw HTML",
+    "markdown": "<a  /><b2\ndata=\"foo\" >\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  },
+  {
+    "number": 616,
+    "section": "Raw HTML",
+    "markdown": "<a foo=\"bar\" bam = 'baz <em>\"</em>'\n_boolean zoop:33=zoop:33 />\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  },
+  {
+    "number": 617,
+    "section": "Raw HTML",
+    "markdown": "Foo <responsive-image src=\"foo.jpg\" />\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  },
+  {
+    "number": 618,
+    "section": "Raw HTML",
+    "markdown": "<33> <__>\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  },
+  {
+    "number": 619,
+    "section": "Raw HTML",
+    "markdown": "<a h*#ref=\"hi\">\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  },
+  {
+    "number": 620,
+    "section": "Raw HTML",
+    "markdown": "<a href=\"hi'> <a href=hi'>\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  },
+  {
+    "number": 621,
+    "section": "Raw HTML",
+    "markdown": "< a><\nfoo><bar/ >\n<foo bar=baz\nbim!bop />\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  },
+  {
+    "number": 622,
+    "section": "Raw HTML",
+    "markdown": "<a href='bar'title=title>\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  },
+  {
+    "number": 623,
+    "section": "Raw HTML",
+    "markdown": "</a></foo >\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  },
+  {
+    "number": 624,
+    "section": "Raw HTML",
+    "markdown": "</a href=\"foo\">\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  },
+  {
+    "number": 625,
+    "section": "Raw HTML",
+    "markdown": "foo <!-- this is a --\ncomment - with hyphens -->\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  },
+  {
+    "number": 626,
+    "section": "Raw HTML",
+    "markdown": "foo <!--> foo -->\n\nfoo <!---> foo -->\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  },
+  {
+    "number": 627,
+    "section": "Raw HTML",
+    "markdown": "foo <?php echo $a; ?>\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  },
+  {
+    "number": 628,
+    "section": "Raw HTML",
+    "markdown": "foo <!ELEMENT br EMPTY>\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  },
+  {
+    "number": 629,
+    "section": "Raw HTML",
+    "markdown": "foo <![CDATA[>&<]]>\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  },
+  {
+    "number": 630,
+    "section": "Raw HTML",
+    "markdown": "foo <a href=\"&ouml;\">\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  },
+  {
+    "number": 631,
+    "section": "Raw HTML",
+    "markdown": "foo <a href=\"\\*\">\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  },
+  {
+    "number": 632,
+    "section": "Raw HTML",
+    "markdown": "<a href=\"\\\"\">\n",
+    "deviation": "原始 HTML 不在预览渲染范围"
+  }
+]

@@ -1,0 +1,35 @@
+[
+  {
+    "number": 42,
+    "section": "Precedence",
+    "markdown": "- `one\n- two`\n",
+    "expected": [
+      {
+        "type": "list_item",
+        "order": null,
+        "indent": 0,
+        "task": null,
+        "spans": [
+          {
+            "text": "`one",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "list_item",
+        "order": null,
+        "indent": 0,
+        "task": null,
+        "spans": [
+          {
+            "text": "two`",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  }
+]

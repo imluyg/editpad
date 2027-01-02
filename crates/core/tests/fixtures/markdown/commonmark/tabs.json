@@ -1,0 +1,172 @@
+[
+  {
+    "number": 1,
+    "section": "Tabs",
+    "markdown": "\tfoo\tbaz\t\tbim\n",
+    "expected": [
+      {
+        "type": "code_block",
+        "lang": null,
+        "lines": [
+          "foo\tbaz\t\tbim"
+        ]
+      }
+    ]
+  },
+  {
+    "number": 2,
+    "section": "Tabs",
+    "markdown": "  \tfoo\tbaz\t\tbim\n",
+    "expected": [
+      {
+        "type": "code_block",
+        "lang": null,
+        "lines": [
+          "foo\tbaz\t\tbim"
+        ]
+      }
+    ]
+  },
+  {
+    "number": 3,
+    "section": "Tabs",
+    "markdown": "    a\ta\n    ὐ\ta\n",
+    "expected": [
+      {
+        "type": "code_block",
+        "lang": null,
+        "lines": [
+          "a\ta",
+          "ὐ\ta"
+        ]
+      }
+    ]
+  },
+  {
+    "number": 4,
+    "section": "Tabs",
+    "markdown": "  - foo\n\n\tbar\n",
+    "deviation": "单个列表项含多个段落，超出预览的单行内列表项模型"
+  },
+  {
+    "number": 5,
+    "section": "Tabs",
+    "markdown": "- foo\n\n\t\tbar\n",
+    "deviation": "参考 AST 节点 code 不在预览承诺范围内"
+  },
+  {
+    "number": 6,
+    "section": "Tabs",
+    "markdown": ">\t\tfoo\n",
+    "expected": [
+      {
+        "type": "quote",
+        "depth": 1,
+        "blocks": [
+          {
+            "type": "code_block",
+            "lang": null,
+            "lines": [
+              "  foo"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 7,
+    "section": "Tabs",
+    "markdown": "-\t\tfoo\n",
+    "deviation": "参考 AST 节点 code 不在预览承诺范围内"
+  },
+  {
+    "number": 8,
+    "section": "Tabs",
+    "markdown": "    foo\n\tbar\n",
+    "expected": [
+      {
+        "type": "code_block",
+        "lang": null,
+        "lines": [
+          "foo",
+          "bar"
+        ]
+      }
+    ]
+  },
+  {
+    "number": 9,
+    "section": "Tabs",
+    "markdown": " - foo\n   - bar\n\t - baz\n",
+    "expected": [
+      {
+        "type": "list_item",
+        "order": null,
+        "indent": 0,
+        "task": null,
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "list_item",
+        "order": null,
+        "indent": 1,
+        "task": null,
+        "spans": [
+          {
+            "text": "bar",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "list_item",
+        "order": null,
+        "indent": 2,
+        "task": null,
+        "spans": [
+          {
+            "text": "baz",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 10,
+    "section": "Tabs",
+    "markdown": "#\tFoo\n",
+    "expected": [
+      {
+        "type": "heading",
+        "level": 1,
+        "spans": [
+          {
+            "text": "Foo",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 11,
+    "section": "Tabs",
+    "markdown": "*\t*\t*\t\n",
+    "expected": [
+      {
+        "type": "rule"
+      }
+    ]
+  }
+]

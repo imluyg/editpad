@@ -1,0 +1,300 @@
+[
+  {
+    "number": 25,
+    "section": "Entity and numeric character references",
+    "markdown": "&nbsp; &amp; &copy; &AElig; &Dcaron;\n&frac34; &HilbertSpace; &DifferentialD;\n&ClockwiseContourIntegral; &ngE;\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "  & © Æ Ď ¾ ℋ ⅆ ∲ ≧̸",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 26,
+    "section": "Entity and numeric character references",
+    "markdown": "&#35; &#1234; &#992; &#0;\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "# Ӓ Ϡ �",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 27,
+    "section": "Entity and numeric character references",
+    "markdown": "&#X22; &#XD06; &#xcab;\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "\" ആ ಫ",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 28,
+    "section": "Entity and numeric character references",
+    "markdown": "&nbsp &x; &#; &#x;\n&#87654321;\n&#abcdef0;\n&ThisIsNotDefined; &hi?;\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "&nbsp &x; &#; &#x; &#87654321; &#abcdef0; &ThisIsNotDefined; &hi?;",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 29,
+    "section": "Entity and numeric character references",
+    "markdown": "&copy\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "&copy",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 30,
+    "section": "Entity and numeric character references",
+    "markdown": "&MadeUpEntity;\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "&MadeUpEntity;",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 31,
+    "section": "Entity and numeric character references",
+    "markdown": "<a href=\"&ouml;&ouml;.html\">\n",
+    "deviation": "原始 HTML 不进入预览"
+  },
+  {
+    "number": 32,
+    "section": "Entity and numeric character references",
+    "markdown": "[foo](/f&ouml;&ouml; \"f&ouml;&ouml;\")\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [
+              "link"
+            ],
+            "link": "/föö"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 33,
+    "section": "Entity and numeric character references",
+    "markdown": "[foo]\n\n[foo]: /f&ouml;&ouml; \"f&ouml;&ouml;\"\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [
+              "link"
+            ],
+            "link": "/föö"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 34,
+    "section": "Entity and numeric character references",
+    "markdown": "``` f&ouml;&ouml;\nfoo\n```\n",
+    "expected": [
+      {
+        "type": "code_block",
+        "lang": "föö",
+        "lines": [
+          "foo"
+        ]
+      }
+    ]
+  },
+  {
+    "number": 35,
+    "section": "Entity and numeric character references",
+    "markdown": "`f&ouml;&ouml;`\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "f&ouml;&ouml;",
+            "styles": [
+              "code"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 36,
+    "section": "Entity and numeric character references",
+    "markdown": "    f&ouml;f&ouml;\n",
+    "expected": [
+      {
+        "type": "code_block",
+        "lang": null,
+        "lines": [
+          "f&ouml;f&ouml;"
+        ]
+      }
+    ]
+  },
+  {
+    "number": 37,
+    "section": "Entity and numeric character references",
+    "markdown": "&#42;foo&#42;\n*foo*\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "*foo* ",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "foo",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 38,
+    "section": "Entity and numeric character references",
+    "markdown": "&#42; foo\n\n* foo\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "* foo",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "list_item",
+        "order": null,
+        "indent": 0,
+        "task": null,
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 39,
+    "section": "Entity and numeric character references",
+    "markdown": "foo&#10;&#10;bar\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo  bar",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 40,
+    "section": "Entity and numeric character references",
+    "markdown": "&#9;foo\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "\tfoo",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 41,
+    "section": "Entity and numeric character references",
+    "markdown": "[a](url &quot;tit&quot;)\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "[a](url \"tit\")",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  }
+]

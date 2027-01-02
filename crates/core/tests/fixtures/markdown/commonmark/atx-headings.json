@@ -1,0 +1,491 @@
+[
+  {
+    "number": 62,
+    "section": "ATX headings",
+    "markdown": "# foo\n## foo\n### foo\n#### foo\n##### foo\n###### foo\n",
+    "expected": [
+      {
+        "type": "heading",
+        "level": 1,
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "heading",
+        "level": 2,
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "heading",
+        "level": 3,
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "heading",
+        "level": 4,
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "heading",
+        "level": 5,
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "heading",
+        "level": 6,
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 63,
+    "section": "ATX headings",
+    "markdown": "####### foo\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "####### foo",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 64,
+    "section": "ATX headings",
+    "markdown": "#5 bolt\n\n#hashtag\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "#5 bolt",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "#hashtag",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 65,
+    "section": "ATX headings",
+    "markdown": "\\## foo\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "## foo",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 66,
+    "section": "ATX headings",
+    "markdown": "# foo *bar* \\*baz\\*\n",
+    "expected": [
+      {
+        "type": "heading",
+        "level": 1,
+        "spans": [
+          {
+            "text": "foo ",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "bar",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          },
+          {
+            "text": " *baz*",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 67,
+    "section": "ATX headings",
+    "markdown": "#                  foo                     \n",
+    "expected": [
+      {
+        "type": "heading",
+        "level": 1,
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 68,
+    "section": "ATX headings",
+    "markdown": " ### foo\n  ## foo\n   # foo\n",
+    "expected": [
+      {
+        "type": "heading",
+        "level": 3,
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "heading",
+        "level": 2,
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "heading",
+        "level": 1,
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 69,
+    "section": "ATX headings",
+    "markdown": "    # foo\n",
+    "expected": [
+      {
+        "type": "code_block",
+        "lang": null,
+        "lines": [
+          "# foo"
+        ]
+      }
+    ]
+  },
+  {
+    "number": 70,
+    "section": "ATX headings",
+    "markdown": "foo\n    # bar\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo # bar",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 71,
+    "section": "ATX headings",
+    "markdown": "## foo ##\n  ###   bar    ###\n",
+    "expected": [
+      {
+        "type": "heading",
+        "level": 2,
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "heading",
+        "level": 3,
+        "spans": [
+          {
+            "text": "bar",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 72,
+    "section": "ATX headings",
+    "markdown": "# foo ##################################\n##### foo ##\n",
+    "expected": [
+      {
+        "type": "heading",
+        "level": 1,
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "heading",
+        "level": 5,
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 73,
+    "section": "ATX headings",
+    "markdown": "### foo ###     \n",
+    "expected": [
+      {
+        "type": "heading",
+        "level": 3,
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 74,
+    "section": "ATX headings",
+    "markdown": "### foo ### b\n",
+    "expected": [
+      {
+        "type": "heading",
+        "level": 3,
+        "spans": [
+          {
+            "text": "foo ### b",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 75,
+    "section": "ATX headings",
+    "markdown": "# foo#\n",
+    "expected": [
+      {
+        "type": "heading",
+        "level": 1,
+        "spans": [
+          {
+            "text": "foo#",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 76,
+    "section": "ATX headings",
+    "markdown": "### foo \\###\n## foo #\\##\n# foo \\#\n",
+    "expected": [
+      {
+        "type": "heading",
+        "level": 3,
+        "spans": [
+          {
+            "text": "foo ###",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "heading",
+        "level": 2,
+        "spans": [
+          {
+            "text": "foo ###",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "heading",
+        "level": 1,
+        "spans": [
+          {
+            "text": "foo #",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 77,
+    "section": "ATX headings",
+    "markdown": "****\n## foo\n****\n",
+    "expected": [
+      {
+        "type": "rule"
+      },
+      {
+        "type": "heading",
+        "level": 2,
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "rule"
+      }
+    ]
+  },
+  {
+    "number": 78,
+    "section": "ATX headings",
+    "markdown": "Foo bar\n# baz\nBar foo\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "Foo bar",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "heading",
+        "level": 1,
+        "spans": [
+          {
+            "text": "baz",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "Bar foo",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 79,
+    "section": "ATX headings",
+    "markdown": "## \n#\n### ###\n",
+    "expected": [
+      {
+        "type": "heading",
+        "level": 2,
+        "spans": []
+      },
+      {
+        "type": "heading",
+        "level": 1,
+        "spans": []
+      },
+      {
+        "type": "heading",
+        "level": 3,
+        "spans": []
+      }
+    ]
+  }
+]

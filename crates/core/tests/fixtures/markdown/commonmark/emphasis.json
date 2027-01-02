@@ -1,0 +1,2918 @@
+[
+  {
+    "number": 350,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "*foo bar*\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo bar",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 351,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "a * foo bar*\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "a * foo bar*",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 352,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "a*\"foo\"*\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "a*\"foo\"*",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 353,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "* a *\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "* a *",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 354,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "*$*alpha.\n\n*£*bravo.\n\n*€*charlie.\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "*$*alpha.",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "*£*bravo.",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "*€*charlie.",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 355,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "foo*bar*\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "bar",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 356,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "5*6*78\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "5",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "6",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          },
+          {
+            "text": "78",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 357,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "_foo bar_\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo bar",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 358,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "_ foo bar_\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "_ foo bar_",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 359,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "a_\"foo\"_\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "a_\"foo\"_",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 360,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "foo_bar_\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo_bar_",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 361,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "5_6_78\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "5_6_78",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 362,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "пристаням_стремятся_\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "пристаням_стремятся_",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 363,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "aa_\"bb\"_cc\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "aa_\"bb\"_cc",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 364,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "foo-_(bar)_\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo-",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "(bar)",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 365,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "_foo*\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "_foo*",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 366,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "*foo bar *\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "*foo bar *",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 367,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "*foo bar\n*\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "*foo bar *",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 368,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "*(*foo)\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "*(*foo)",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 369,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "*(*foo*)*\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "(foo)",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 370,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "*foo*bar\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          },
+          {
+            "text": "bar",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 371,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "_foo bar _\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "_foo bar _",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 372,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "_(_foo)\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "_(_foo)",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 373,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "_(_foo_)_\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "(foo)",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 374,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "_foo_bar\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "_foo_bar",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 375,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "_пристаням_стремятся\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "_пристаням_стремятся",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 376,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "_foo_bar_baz_\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo_bar_baz",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 377,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "_(bar)_.\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "(bar)",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          },
+          {
+            "text": ".",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 378,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "**foo bar**\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo bar",
+            "styles": [
+              "bold"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 379,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "** foo bar**\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "** foo bar**",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 380,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "a**\"foo\"**\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "a**\"foo\"**",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 381,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "foo**bar**\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "bar",
+            "styles": [
+              "bold"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 382,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "__foo bar__\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo bar",
+            "styles": [
+              "bold"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 383,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "__ foo bar__\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "__ foo bar__",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 384,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "__\nfoo bar__\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "__ foo bar__",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 385,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "a__\"foo\"__\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "a__\"foo\"__",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 386,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "foo__bar__\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo__bar__",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 387,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "5__6__78\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "5__6__78",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 388,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "пристаням__стремятся__\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "пристаням__стремятся__",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 389,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "__foo, __bar__, baz__\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo, bar, baz",
+            "styles": [
+              "bold"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 390,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "foo-__(bar)__\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo-",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "(bar)",
+            "styles": [
+              "bold"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 391,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "**foo bar **\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "**foo bar **",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 392,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "**(**foo)\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "**(**foo)",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 393,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "*(**foo**)*\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "(",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          },
+          {
+            "text": "foo",
+            "styles": [
+              "bold",
+              "italic"
+            ],
+            "link": null
+          },
+          {
+            "text": ")",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 394,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "**Gomphocarpus (*Gomphocarpus physocarpus*, syn.\n*Asclepias physocarpa*)**\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "Gomphocarpus (",
+            "styles": [
+              "bold"
+            ],
+            "link": null
+          },
+          {
+            "text": "Gomphocarpus physocarpus",
+            "styles": [
+              "bold",
+              "italic"
+            ],
+            "link": null
+          },
+          {
+            "text": ", syn. ",
+            "styles": [
+              "bold"
+            ],
+            "link": null
+          },
+          {
+            "text": "Asclepias physocarpa",
+            "styles": [
+              "bold",
+              "italic"
+            ],
+            "link": null
+          },
+          {
+            "text": ")",
+            "styles": [
+              "bold"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 395,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "**foo \"*bar*\" foo**\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo \"",
+            "styles": [
+              "bold"
+            ],
+            "link": null
+          },
+          {
+            "text": "bar",
+            "styles": [
+              "bold",
+              "italic"
+            ],
+            "link": null
+          },
+          {
+            "text": "\" foo",
+            "styles": [
+              "bold"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 396,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "**foo**bar\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [
+              "bold"
+            ],
+            "link": null
+          },
+          {
+            "text": "bar",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 397,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "__foo bar __\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "__foo bar __",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 398,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "__(__foo)\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "__(__foo)",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 399,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "_(__foo__)_\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "(",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          },
+          {
+            "text": "foo",
+            "styles": [
+              "bold",
+              "italic"
+            ],
+            "link": null
+          },
+          {
+            "text": ")",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 400,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "__foo__bar\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "__foo__bar",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 401,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "__пристаням__стремятся\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "__пристаням__стремятся",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 402,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "__foo__bar__baz__\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo__bar__baz",
+            "styles": [
+              "bold"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 403,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "__(bar)__.\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "(bar)",
+            "styles": [
+              "bold"
+            ],
+            "link": null
+          },
+          {
+            "text": ".",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 404,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "*foo [bar](/url)*\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo ",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          },
+          {
+            "text": "bar",
+            "styles": [
+              "italic",
+              "link"
+            ],
+            "link": "/url"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 405,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "*foo\nbar*\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo bar",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 406,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "_foo __bar__ baz_\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo ",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          },
+          {
+            "text": "bar",
+            "styles": [
+              "bold",
+              "italic"
+            ],
+            "link": null
+          },
+          {
+            "text": " baz",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 407,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "_foo _bar_ baz_\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo bar baz",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 408,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "__foo_ bar_\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo bar",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 409,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "*foo *bar**\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo bar",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 410,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "*foo **bar** baz*\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo ",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          },
+          {
+            "text": "bar",
+            "styles": [
+              "bold",
+              "italic"
+            ],
+            "link": null
+          },
+          {
+            "text": " baz",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 411,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "*foo**bar**baz*\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          },
+          {
+            "text": "bar",
+            "styles": [
+              "bold",
+              "italic"
+            ],
+            "link": null
+          },
+          {
+            "text": "baz",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 412,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "*foo**bar*\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo**bar",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 413,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "***foo** bar*\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [
+              "bold",
+              "italic"
+            ],
+            "link": null
+          },
+          {
+            "text": " bar",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 414,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "*foo **bar***\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo ",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          },
+          {
+            "text": "bar",
+            "styles": [
+              "bold",
+              "italic"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 415,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "*foo**bar***\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          },
+          {
+            "text": "bar",
+            "styles": [
+              "bold",
+              "italic"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 416,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "foo***bar***baz\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "bar",
+            "styles": [
+              "bold",
+              "italic"
+            ],
+            "link": null
+          },
+          {
+            "text": "baz",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 417,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "foo******bar*********baz\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "bar",
+            "styles": [
+              "bold"
+            ],
+            "link": null
+          },
+          {
+            "text": "***baz",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 418,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "*foo **bar *baz* bim** bop*\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo ",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          },
+          {
+            "text": "bar baz bim",
+            "styles": [
+              "bold",
+              "italic"
+            ],
+            "link": null
+          },
+          {
+            "text": " bop",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 419,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "*foo [*bar*](/url)*\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo ",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          },
+          {
+            "text": "bar",
+            "styles": [
+              "italic",
+              "link"
+            ],
+            "link": "/url"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 420,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "** is not an empty emphasis\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "** is not an empty emphasis",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 421,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "**** is not an empty strong emphasis\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "**** is not an empty strong emphasis",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 422,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "**foo [bar](/url)**\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo ",
+            "styles": [
+              "bold"
+            ],
+            "link": null
+          },
+          {
+            "text": "bar",
+            "styles": [
+              "bold",
+              "link"
+            ],
+            "link": "/url"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 423,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "**foo\nbar**\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo bar",
+            "styles": [
+              "bold"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 424,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "__foo _bar_ baz__\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo ",
+            "styles": [
+              "bold"
+            ],
+            "link": null
+          },
+          {
+            "text": "bar",
+            "styles": [
+              "bold",
+              "italic"
+            ],
+            "link": null
+          },
+          {
+            "text": " baz",
+            "styles": [
+              "bold"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 425,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "__foo __bar__ baz__\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo bar baz",
+            "styles": [
+              "bold"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 426,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "____foo__ bar__\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo bar",
+            "styles": [
+              "bold"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 427,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "**foo **bar****\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo bar",
+            "styles": [
+              "bold"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 428,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "**foo *bar* baz**\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo ",
+            "styles": [
+              "bold"
+            ],
+            "link": null
+          },
+          {
+            "text": "bar",
+            "styles": [
+              "bold",
+              "italic"
+            ],
+            "link": null
+          },
+          {
+            "text": " baz",
+            "styles": [
+              "bold"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 429,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "**foo*bar*baz**\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [
+              "bold"
+            ],
+            "link": null
+          },
+          {
+            "text": "bar",
+            "styles": [
+              "bold",
+              "italic"
+            ],
+            "link": null
+          },
+          {
+            "text": "baz",
+            "styles": [
+              "bold"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 430,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "***foo* bar**\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [
+              "bold",
+              "italic"
+            ],
+            "link": null
+          },
+          {
+            "text": " bar",
+            "styles": [
+              "bold"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 431,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "**foo *bar***\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo ",
+            "styles": [
+              "bold"
+            ],
+            "link": null
+          },
+          {
+            "text": "bar",
+            "styles": [
+              "bold",
+              "italic"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 432,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "**foo *bar **baz**\nbim* bop**\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo ",
+            "styles": [
+              "bold"
+            ],
+            "link": null
+          },
+          {
+            "text": "bar baz bim",
+            "styles": [
+              "bold",
+              "italic"
+            ],
+            "link": null
+          },
+          {
+            "text": " bop",
+            "styles": [
+              "bold"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 433,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "**foo [*bar*](/url)**\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo ",
+            "styles": [
+              "bold"
+            ],
+            "link": null
+          },
+          {
+            "text": "bar",
+            "styles": [
+              "bold",
+              "italic",
+              "link"
+            ],
+            "link": "/url"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 434,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "__ is not an empty emphasis\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "__ is not an empty emphasis",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 435,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "____ is not an empty strong emphasis\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "____ is not an empty strong emphasis",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 436,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "foo ***\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo ***",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 437,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "foo *\\**\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo ",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "*",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 438,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "foo *_*\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo ",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "_",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 439,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "foo *****\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo *****",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 440,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "foo **\\***\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo ",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "*",
+            "styles": [
+              "bold"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 441,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "foo **_**\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo ",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "_",
+            "styles": [
+              "bold"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 442,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "**foo*\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "*",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "foo",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 443,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "*foo**\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          },
+          {
+            "text": "*",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 444,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "***foo**\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "*",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "foo",
+            "styles": [
+              "bold"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 445,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "****foo*\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "***",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "foo",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 446,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "**foo***\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [
+              "bold"
+            ],
+            "link": null
+          },
+          {
+            "text": "*",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 447,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "*foo****\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          },
+          {
+            "text": "***",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 448,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "foo ___\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo ___",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 449,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "foo _\\__\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo ",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "_",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 450,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "foo _*_\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo ",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "*",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 451,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "foo _____\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo _____",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 452,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "foo __\\___\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo ",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "_",
+            "styles": [
+              "bold"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 453,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "foo __*__\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo ",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "*",
+            "styles": [
+              "bold"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 454,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "__foo_\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "_",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "foo",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 455,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "_foo__\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          },
+          {
+            "text": "_",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 456,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "___foo__\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "_",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "foo",
+            "styles": [
+              "bold"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 457,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "____foo_\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "___",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "foo",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 458,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "__foo___\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [
+              "bold"
+            ],
+            "link": null
+          },
+          {
+            "text": "_",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 459,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "_foo____\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          },
+          {
+            "text": "___",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 460,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "**foo**\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [
+              "bold"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 461,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "*_foo_*\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 462,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "__foo__\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [
+              "bold"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 463,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "_*foo*_\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 464,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "****foo****\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [
+              "bold"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 465,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "____foo____\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [
+              "bold"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 466,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "******foo******\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [
+              "bold"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 467,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "***foo***\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [
+              "bold",
+              "italic"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 468,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "_____foo_____\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo",
+            "styles": [
+              "bold",
+              "italic"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 469,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "*foo _bar* baz_\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo _bar",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          },
+          {
+            "text": " baz_",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 470,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "*foo __bar *baz bim__ bam*\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "foo ",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          },
+          {
+            "text": "bar *baz bim",
+            "styles": [
+              "bold",
+              "italic"
+            ],
+            "link": null
+          },
+          {
+            "text": " bam",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 471,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "**foo **bar baz**\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "**foo ",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "bar baz",
+            "styles": [
+              "bold"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 472,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "*foo *bar baz*\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "*foo ",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "bar baz",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 473,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "*[bar*](/url)\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "*",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "bar*",
+            "styles": [
+              "link"
+            ],
+            "link": "/url"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 474,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "_foo [bar_](/url)\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "_foo ",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "bar_",
+            "styles": [
+              "link"
+            ],
+            "link": "/url"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 475,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "*<img src=\"foo\" title=\"*\"/>\n",
+    "deviation": "原始 HTML 不进入预览"
+  },
+  {
+    "number": 476,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "**<a href=\"**\">\n",
+    "deviation": "原始 HTML 不进入预览"
+  },
+  {
+    "number": 477,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "__<a href=\"__\">\n",
+    "deviation": "原始 HTML 不进入预览"
+  },
+  {
+    "number": 478,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "*a `*`*\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "a ",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          },
+          {
+            "text": "*",
+            "styles": [
+              "italic",
+              "code"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 479,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "_a `_`_\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "a ",
+            "styles": [
+              "italic"
+            ],
+            "link": null
+          },
+          {
+            "text": "_",
+            "styles": [
+              "italic",
+              "code"
+            ],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 480,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "**a<https://foo.bar/?q=**>\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "**a",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "https://foo.bar/?q=**",
+            "styles": [
+              "link"
+            ],
+            "link": "https://foo.bar/?q=**"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 481,
+    "section": "Emphasis and strong emphasis",
+    "markdown": "__a<https://foo.bar/?q=__>\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "__a",
+            "styles": [],
+            "link": null
+          },
+          {
+            "text": "https://foo.bar/?q=__",
+            "styles": [
+              "link"
+            ],
+            "link": "https://foo.bar/?q=__"
+          }
+        ]
+      }
+    ]
+  }
+]

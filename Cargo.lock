@@ -644,6 +644,7 @@ dependencies = [
  "regex-syntax",
  "ropey",
  "serde",
+ "serde_json",
  "syntect",
  "thiserror 2.0.20",
  "toml",

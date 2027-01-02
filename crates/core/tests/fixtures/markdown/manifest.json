@@ -1,0 +1,19 @@
+{
+  "commonmark": {
+    "version": "0.31.2",
+    "url": "https://spec.commonmark.org/0.31.2/",
+    "examples": 652
+  },
+  "gfm": {
+    "version": "2026-12-30 fetched",
+    "url": "https://github.github.com/gfm/",
+    "examples": 28
+  },
+  "generator": "tools/markdown-conformance/generate.mjs",
+  "reference": "mdast-util-from-markdown 2.1.0 / micromark-extension-gfm 3.0.0 / mdast-util-gfm 3.1.0",
+  "counts": {
+    "total": 680,
+    "expected": 526,
+    "deviations": 154
+  }
+}

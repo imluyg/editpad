@@ -1,0 +1,402 @@
+[
+  {
+    "number": 198,
+    "section": "Tables (extension)",
+    "markdown": "| foo | bar |\n| --- | --- |\n| baz | bim |\n",
+    "expected": [
+      {
+        "type": "table",
+        "align": [
+          "left",
+          "left"
+        ],
+        "header": [
+          [
+            {
+              "text": "foo",
+              "styles": [],
+              "link": null
+            }
+          ],
+          [
+            {
+              "text": "bar",
+              "styles": [],
+              "link": null
+            }
+          ]
+        ],
+        "rows": [
+          [
+            [
+              {
+                "text": "baz",
+                "styles": [],
+                "link": null
+              }
+            ],
+            [
+              {
+                "text": "bim",
+                "styles": [],
+                "link": null
+              }
+            ]
+          ]
+        ]
+      }
+    ]
+  },
+  {
+    "number": 199,
+    "section": "Tables (extension)",
+    "markdown": "| abc | defghi |\n:-: | -----------:\nbar | baz\n",
+    "expected": [
+      {
+        "type": "table",
+        "align": [
+          "center",
+          "right"
+        ],
+        "header": [
+          [
+            {
+              "text": "abc",
+              "styles": [],
+              "link": null
+            }
+          ],
+          [
+            {
+              "text": "defghi",
+              "styles": [],
+              "link": null
+            }
+          ]
+        ],
+        "rows": [
+          [
+            [
+              {
+                "text": "bar",
+                "styles": [],
+                "link": null
+              }
+            ],
+            [
+              {
+                "text": "baz",
+                "styles": [],
+                "link": null
+              }
+            ]
+          ]
+        ]
+      }
+    ]
+  },
+  {
+    "number": 200,
+    "section": "Tables (extension)",
+    "markdown": "| f\\|oo  |\n| ------ |\n| b `\\|` az |\n| b **\\|** im |\n",
+    "expected": [
+      {
+        "type": "table",
+        "align": [
+          "left"
+        ],
+        "header": [
+          [
+            {
+              "text": "f|oo",
+              "styles": [],
+              "link": null
+            }
+          ]
+        ],
+        "rows": [
+          [
+            [
+              {
+                "text": "b ",
+                "styles": [],
+                "link": null
+              },
+              {
+                "text": "|",
+                "styles": [
+                  "code"
+                ],
+                "link": null
+              },
+              {
+                "text": " az",
+                "styles": [],
+                "link": null
+              }
+            ]
+          ],
+          [
+            [
+              {
+                "text": "b ",
+                "styles": [],
+                "link": null
+              },
+              {
+                "text": "|",
+                "styles": [
+                  "bold"
+                ],
+                "link": null
+              },
+              {
+                "text": " im",
+                "styles": [],
+                "link": null
+              }
+            ]
+          ]
+        ]
+      }
+    ]
+  },
+  {
+    "number": 201,
+    "section": "Tables (extension)",
+    "markdown": "| abc | def |\n| --- | --- |\n| bar | baz |\n> bar\n",
+    "expected": [
+      {
+        "type": "table",
+        "align": [
+          "left",
+          "left"
+        ],
+        "header": [
+          [
+            {
+              "text": "abc",
+              "styles": [],
+              "link": null
+            }
+          ],
+          [
+            {
+              "text": "def",
+              "styles": [],
+              "link": null
+            }
+          ]
+        ],
+        "rows": [
+          [
+            [
+              {
+                "text": "bar",
+                "styles": [],
+                "link": null
+              }
+            ],
+            [
+              {
+                "text": "baz",
+                "styles": [],
+                "link": null
+              }
+            ]
+          ]
+        ]
+      },
+      {
+        "type": "quote",
+        "depth": 1,
+        "blocks": [
+          {
+            "type": "paragraph",
+            "spans": [
+              {
+                "text": "bar",
+                "styles": [],
+                "link": null
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 202,
+    "section": "Tables (extension)",
+    "markdown": "| abc | def |\n| --- | --- |\n| bar | baz |\nbar\n\nbar\n",
+    "expected": [
+      {
+        "type": "table",
+        "align": [
+          "left",
+          "left"
+        ],
+        "header": [
+          [
+            {
+              "text": "abc",
+              "styles": [],
+              "link": null
+            }
+          ],
+          [
+            {
+              "text": "def",
+              "styles": [],
+              "link": null
+            }
+          ]
+        ],
+        "rows": [
+          [
+            [
+              {
+                "text": "bar",
+                "styles": [],
+                "link": null
+              }
+            ],
+            [
+              {
+                "text": "baz",
+                "styles": [],
+                "link": null
+              }
+            ]
+          ],
+          [
+            [
+              {
+                "text": "bar",
+                "styles": [],
+                "link": null
+              }
+            ],
+            []
+          ]
+        ]
+      },
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "bar",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 203,
+    "section": "Tables (extension)",
+    "markdown": "| abc | def |\n| --- |\n| bar |\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "| abc | def | | --- | | bar |",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 204,
+    "section": "Tables (extension)",
+    "markdown": "| abc | def |\n| --- | --- |\n| bar |\n| bar | baz | boo |\n",
+    "expected": [
+      {
+        "type": "table",
+        "align": [
+          "left",
+          "left"
+        ],
+        "header": [
+          [
+            {
+              "text": "abc",
+              "styles": [],
+              "link": null
+            }
+          ],
+          [
+            {
+              "text": "def",
+              "styles": [],
+              "link": null
+            }
+          ]
+        ],
+        "rows": [
+          [
+            [
+              {
+                "text": "bar",
+                "styles": [],
+                "link": null
+              }
+            ],
+            []
+          ],
+          [
+            [
+              {
+                "text": "bar",
+                "styles": [],
+                "link": null
+              }
+            ],
+            [
+              {
+                "text": "baz",
+                "styles": [],
+                "link": null
+              }
+            ]
+          ]
+        ]
+      }
+    ]
+  },
+  {
+    "number": 205,
+    "section": "Tables (extension)",
+    "markdown": "| abc | def |\n| --- | --- |\n",
+    "expected": [
+      {
+        "type": "table",
+        "align": [
+          "left",
+          "left"
+        ],
+        "header": [
+          [
+            {
+              "text": "abc",
+              "styles": [],
+              "link": null
+            }
+          ],
+          [
+            {
+              "text": "def",
+              "styles": [],
+              "link": null
+            }
+          ]
+        ],
+        "rows": []
+      }
+    ]
+  }
+]

@@ -1,0 +1,30 @@
+[
+  {
+    "number": 227,
+    "section": "Blank lines",
+    "markdown": "  \n\naaa\n  \n\n# aaa\n\n  \n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "aaa",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "heading",
+        "level": 1,
+        "spans": [
+          {
+            "text": "aaa",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  }
+]

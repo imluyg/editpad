@@ -1,0 +1,212 @@
+[
+  {
+    "number": 107,
+    "section": "Indented code blocks",
+    "markdown": "    a simple\n      indented code block\n",
+    "expected": [
+      {
+        "type": "code_block",
+        "lang": null,
+        "lines": [
+          "a simple",
+          "  indented code block"
+        ]
+      }
+    ]
+  },
+  {
+    "number": 108,
+    "section": "Indented code blocks",
+    "markdown": "  - foo\n\n    bar\n",
+    "deviation": "单个列表项含多个段落，超出预览的单行内列表项模型"
+  },
+  {
+    "number": 109,
+    "section": "Indented code blocks",
+    "markdown": "1.  foo\n\n    - bar\n",
+    "deviation": "列表缩进按源码列宽分档，不按参考 AST 的容器层级重算；只比较视觉列宽口径"
+  },
+  {
+    "number": 110,
+    "section": "Indented code blocks",
+    "markdown": "    <a/>\n    *hi*\n\n    - one\n",
+    "expected": [
+      {
+        "type": "code_block",
+        "lang": null,
+        "lines": [
+          "<a/>",
+          "*hi*",
+          "",
+          "- one"
+        ]
+      }
+    ]
+  },
+  {
+    "number": 111,
+    "section": "Indented code blocks",
+    "markdown": "    chunk1\n\n    chunk2\n  \n \n \n    chunk3\n",
+    "expected": [
+      {
+        "type": "code_block",
+        "lang": null,
+        "lines": [
+          "chunk1",
+          "",
+          "chunk2",
+          "",
+          "",
+          "",
+          "chunk3"
+        ]
+      }
+    ]
+  },
+  {
+    "number": 112,
+    "section": "Indented code blocks",
+    "markdown": "    chunk1\n      \n      chunk2\n",
+    "expected": [
+      {
+        "type": "code_block",
+        "lang": null,
+        "lines": [
+          "chunk1",
+          "  ",
+          "  chunk2"
+        ]
+      }
+    ]
+  },
+  {
+    "number": 113,
+    "section": "Indented code blocks",
+    "markdown": "Foo\n    bar\n\n",
+    "expected": [
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "Foo bar",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 114,
+    "section": "Indented code blocks",
+    "markdown": "    foo\nbar\n",
+    "expected": [
+      {
+        "type": "code_block",
+        "lang": null,
+        "lines": [
+          "foo"
+        ]
+      },
+      {
+        "type": "paragraph",
+        "spans": [
+          {
+            "text": "bar",
+            "styles": [],
+            "link": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "number": 115,
+    "section": "Indented code blocks",
+    "markdown": "# Heading\n    foo\nHeading\n------\n    foo\n----\n",
+    "expected": [
+      {
+        "type": "heading",
+        "level": 1,
+        "spans": [
+          {
+            "text": "Heading",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "code_block",
+        "lang": null,
+        "lines": [
+          "foo"
+        ]
+      },
+      {
+        "type": "heading",
+        "level": 2,
+        "spans": [
+          {
+            "text": "Heading",
+            "styles": [],
+            "link": null
+          }
+        ]
+      },
+      {
+        "type": "code_block",
+        "lang": null,
+        "lines": [
+          "foo"
+        ]
+      },
+      {
+        "type": "rule"
+      }
+    ]
+  },
+  {
+    "number": 116,
+    "section": "Indented code blocks",
+    "markdown": "        foo\n    bar\n",
+    "expected": [
+      {
+        "type": "code_block",
+        "lang": null,
+        "lines": [
+          "    foo",
+          "bar"
+        ]
+      }
+    ]
+  },
+  {
+    "number": 117,
+    "section": "Indented code blocks",
+    "markdown": "\n    \n    foo\n    \n\n",
+    "expected": [
+      {
+        "type": "code_block",
+        "lang": null,
+        "lines": [
+          "foo"
+        ]
+      }
+    ]
+  },
+  {
+    "number": 118,
+    "section": "Indented code blocks",
+    "markdown": "    foo  \n",
+    "expected": [
+      {
+        "type": "code_block",
+        "lang": null,
+        "lines": [
+          "foo  "
+        ]
+      }
+    ]
+  }
+]
