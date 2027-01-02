@@ -1806,6 +1806,100 @@ fn inline_with(text: &str, defs: &LinkDefs) -> Vec<MdSpan> {
     spans
 }
 
+/// 主循环在 `text[i..]` 识别到的一个完整行内锚点构造。
+struct LinkHit<'a> {
+    /// 构造之后的下标（主循环从这里继续）。
+    end: usize,
+    /// 标签原文；脚注是去掉 `^` 并 trim 后的标签。
+    label: &'a str,
+    /// 链接/图片目标；脚注没有目标。
+    dest: Option<String>,
+    /// `![…]` 图片。
+    is_image: bool,
+    /// 查到定义的 `[^…]` 脚注引用。
+    is_footnote: bool,
+}
+
+/// 识别 `[标签](目标)`、`![替代](地址)`、引用式 `[标签][ref]`／`[标签][]`／`[标签]`，
+/// 以及已确认定义存在的脚注引用 `[^标签]`；不是构造则 `None`。
+///
+/// 主循环与强调闭栏的前瞻扫描**共用这一份判据**：链接优先于强调，前瞻遇到完整
+/// 构造就整段跳过，标签或目标里的记号不能关闭外层的强调。
+fn match_link_at<'a>(text: &'a str, i: usize, defs: &LinkDefs) -> Option<LinkHit<'a>> {
+    let c = text[i..].chars().next()?;
+    let is_image = c == '!';
+    if !(c == '[' || (is_image && text[i + 1..].starts_with('['))) {
+        return None;
+    }
+    let label_at = i + if is_image { 2 } else { 1 };
+    let close = find_bracket(&text[label_at..])?;
+    let label = &text[label_at..label_at + close];
+    // 脚注引用 `[^标签]`：查到定义才接管，查不到就原样留着（与"不给断链"同口径）
+    if !is_image {
+        if let Some(raw) = label.strip_prefix('^') {
+            if defs.has_note(&normalize_label(raw)) {
+                return Some(LinkHit {
+                    end: label_at + close + 1,
+                    label: raw.trim(),
+                    dest: None,
+                    is_image: false,
+                    is_footnote: true,
+                });
+            }
+        }
+    }
+    let after = &text[label_at + close + 1..];
+    if let Some(dest_end) = after.strip_prefix('(').and_then(find_paren) {
+        // dest_end 是**剥掉 `(` 之后**串内的偏移
+        let raw_dest = &after[1..1 + dest_end];
+        if let Some(dest) = link_dest(raw_dest) {
+            return Some(LinkHit {
+                end: label_at + close + 2 + dest_end + 1,
+                label,
+                dest: Some(dest),
+                is_image,
+                is_footnote: false,
+            });
+        }
+    }
+    if !label.trim().is_empty() {
+        if let Some((dest, extra)) = reference_dest(after, label, defs) {
+            return Some(LinkHit {
+                end: label_at + close + 1 + extra,
+                label,
+                dest: Some(dest),
+                is_image,
+                is_footnote: false,
+            });
+        }
+    }
+    None
+}
+
+/// `<br>` 的大小写、空白与自闭合写法。
+fn is_br_tag(inner: &str) -> bool {
+    let body = inner.trim();
+    !body.is_empty()
+        && body
+            .trim_end_matches(|c: char| c == '/' || c.is_whitespace())
+            .eq_ignore_ascii_case("br")
+}
+
+/// 主循环会整体消费的尖括号构造：自动链接 `<scheme:…>` 或换行 `<br>`。
+/// 是则返回（内部文本，`>` 之后的下标）；其余尖括号内容按普通字面量逐字符处理。
+fn angle_at(text: &str, i: usize) -> Option<(&str, usize)> {
+    if !text[i..].starts_with('<') {
+        return None;
+    }
+    let end = text[i + 1..].find('>')?;
+    let inner = &text[i + 1..i + 1 + end];
+    if is_urlish(inner) || is_br_tag(inner) {
+        Some((inner, i + 1 + end + 1))
+    } else {
+        None
+    }
+}
+
 /// 一层行内扫描：`base` 继承自外层标记（嵌套样式），`link` 是所在链接的目标。
 fn parse_inline(text: &str, base: u8, link: Option<&str>, out: &mut Vec<MdSpan>, defs: &LinkDefs) {
     let mut lit = String::new();
@@ -1883,54 +1977,33 @@ fn parse_inline(text: &str, base: u8, link: Option<&str>, out: &mut Vec<MdSpan>,
         // 链接 / 图片：`[标签](目标)`、`![替代](地址)`，以及引用式
         // `[标签][ref]`／`[标签][]`／`[标签]`（目标查定义表）
         if c == '[' || (c == '!' && text[i + 1..].starts_with('[')) {
-            let is_image = c == '!';
-            let label_at = i + if is_image { 2 } else { 1 };
-            if let Some(close) = find_bracket(&text[label_at..]) {
-                let label = &text[label_at..label_at + close];
-                // 脚注引用 `[^标签]`：查到定义才接管，查不到就原样留着（与"不给断链"同口径）
-                if !is_image {
-                    if let Some(raw) = label.strip_prefix('^') {
-                        if defs.has_note(&normalize_label(raw)) {
-                            flush!();
-                            out.push(MdSpan {
-                                // 先放标签：编号要按全篇**首次引用**顺序发，收尾时统一换算
-                                text: raw.trim().to_owned(),
-                                style: base | MD_FOOTNOTE,
-                                link: None,
-                            });
-                            i = label_at + close + 1;
-                            continue;
-                        }
-                    }
+            if let Some(hit) = match_link_at(text, i, defs) {
+                flush!();
+                if hit.is_footnote {
+                    out.push(MdSpan {
+                        // 先放标签：编号要按全篇**首次引用**顺序发，收尾时统一换算
+                        text: hit.label.to_owned(),
+                        style: base | MD_FOOTNOTE,
+                        link: None,
+                    });
+                } else {
+                    let style = base | MD_LINK | if hit.is_image { MD_IMAGE } else { 0 };
+                    parse_inline(
+                        hit.label,
+                        style,
+                        Some(hit.dest.as_deref().unwrap_or_default()),
+                        out,
+                        defs,
+                    );
                 }
-                let after = &text[label_at + close + 1..];
-                if let Some(dest_end) = after.strip_prefix('(').and_then(find_paren) {
-                    // dest_end 是**剥掉 `(` 之后**串内的偏移
-                    let raw_dest = &after[1..1 + dest_end];
-                    if let Some(dest) = link_dest(raw_dest) {
-                        flush!();
-                        let style = base | MD_LINK | if is_image { MD_IMAGE } else { 0 };
-                        parse_inline(label, style, Some(dest.as_str()), out, defs);
-                        i = label_at + close + 2 + dest_end + 1;
-                        continue;
-                    }
-                }
-                if !label.trim().is_empty() {
-                    if let Some((dest, extra)) = reference_dest(after, label, defs) {
-                        flush!();
-                        let style = base | MD_LINK | if is_image { MD_IMAGE } else { 0 };
-                        parse_inline(label, style, Some(dest.as_str()), out, defs);
-                        i = label_at + close + 1 + extra;
-                        continue;
-                    }
-                }
+                i = hit.end;
+                continue;
             }
         }
 
         // 自动链接 `<https://…>`（HTML 标签按字面量，不吞），但 `<br>` 这一个是换行
         if c == '<' {
-            if let Some(end) = text[i + 1..].find('>') {
-                let inner = &text[i + 1..i + 1 + end];
+            if let Some((inner, end)) = angle_at(text, i) {
                 if is_urlish(inner) {
                     flush!();
                     out.push(MdSpan {
@@ -1938,21 +2011,13 @@ fn parse_inline(text: &str, base: u8, link: Option<&str>, out: &mut Vec<MdSpan>,
                         style: base | MD_LINK,
                         link: Some(inner.to_owned()),
                     });
-                    i += 1 + end + 1;
-                    continue;
-                }
-                // 从 Word／Confluence／各种导出工具里最常漏出来的一个标签：
-                // 它不是样式，是**换行**，按字面量显示等于把用户的意思吃掉
-                let body = inner.trim();
-                if !body.is_empty()
-                    && body
-                        .trim_end_matches(|c: char| c == '/' || c.is_whitespace())
-                        .eq_ignore_ascii_case("br")
-                {
+                } else {
+                    // 从 Word／Confluence／各种导出工具里最常漏出来的一个标签：
+                    // 它不是样式，是**换行**，按字面量显示等于把用户的意思吃掉
                     lit.push('\n');
-                    i += 1 + end + 1;
-                    continue;
                 }
+                i = end;
+                continue;
             }
         }
 
@@ -1985,8 +2050,7 @@ fn parse_inline(text: &str, base: u8, link: Option<&str>, out: &mut Vec<MdSpan>,
                 // 里那串前面跟着空格的 `**` 当不了闭栏，就直接放弃整对——哪怕后面明明还有
                 // 一对能配上（CommonMark 的配对是跳过不合格的位置继续找）
                 let mut search = i + len;
-                while let Some((rel, rl)) = next_emphasis_run(&text[search..], c, len) {
-                    let abs_close = search + rel;
+                while let Some((abs_close, rl)) = next_emphasis_run(text, search, c, len, defs) {
                     search = abs_close + rl;
                     if abs_close == i + len {
                         continue; // 空内容不成段
@@ -2106,40 +2170,61 @@ fn run_len(s: &str, c: char) -> usize {
     s.chars().take_while(|&x| x == c).count()
 }
 
-/// 强调用的"下一个候选闭栏"：返回（串内字节偏移，这一串的长度）。
+/// 强调用的"下一个候选闭栏"：返回（在 `text` 里的绝对字节偏移，这一串的长度）。
 /// 与 [`find_exact_run`] 的差别就是要**带出串长**，好让调用方跳过不合格的候选继续往后找。
 ///
-/// 前瞻扫描复用行内解析对"哪些字节不是分隔符"的同一套判据：反斜杠转义吞掉紧跟
-/// 的一个字符（`\*`/`\_`/`\~` 是字面标点），行内代码段整段跳过（反引号串按
-/// `run_len`/`find_exact_run` 配对，未配对的串按字面量只跳过反引号本身）。
-fn next_emphasis_run(s: &str, c: char, min: usize) -> Option<(usize, usize)> {
-    let mut offset = 0usize;
-    while offset < s.len() {
-        let ch = s[offset..].chars().next()?;
+/// 前瞻扫描复用主循环对"哪些字节不是分隔符"的同一套判据：反斜杠转义吞掉紧跟
+/// 的一个字符（`\*`/`\_`/`\~` 是字面标点）；行内代码段整段跳过（反引号串按
+/// `run_len`/`find_exact_run` 配对，未配对的串按字面量只跳过反引号本身）；链接、图片、
+/// 脚注与自动链接等整体构造也整段跳过——链接优先于强调，构造里的记号不能关闭外层。
+fn next_emphasis_run(
+    text: &str,
+    from: usize,
+    c: char,
+    min: usize,
+    defs: &LinkDefs,
+) -> Option<(usize, usize)> {
+    let mut pos = from;
+    while pos < text.len() {
+        let ch = text[pos..].chars().next()?;
         match ch {
             '\\' => {
-                offset += ch.len_utf8();
-                if offset < s.len() {
-                    let escaped = s[offset..].chars().next()?;
-                    offset += escaped.len_utf8();
+                pos += ch.len_utf8();
+                if pos < text.len() {
+                    let escaped = text[pos..].chars().next()?;
+                    pos += escaped.len_utf8();
                 }
             }
             '`' => {
-                let run = run_len(&s[offset..], '`');
-                if let Some(close) = find_exact_run(&s[offset + run..], '`', run) {
-                    offset += run + close + run;
+                let run = run_len(&text[pos..], '`');
+                if let Some(close) = find_exact_run(&text[pos + run..], '`', run) {
+                    pos += run + close + run;
                 } else {
-                    offset += run;
+                    pos += run;
+                }
+            }
+            '[' | '!' => {
+                if let Some(hit) = match_link_at(text, pos, defs) {
+                    pos = hit.end;
+                } else {
+                    pos += ch.len_utf8();
+                }
+            }
+            '<' => {
+                if let Some((_, end)) = angle_at(text, pos) {
+                    pos = end;
+                } else {
+                    pos += ch.len_utf8();
                 }
             }
             _ if ch == c => {
-                let run = run_len(&s[offset..], c);
+                let run = run_len(&text[pos..], c);
                 if run >= min {
-                    return Some((offset, run));
+                    return Some((pos, run));
                 }
-                offset += run * ch.len_utf8();
+                pos += run * ch.len_utf8();
             }
-            _ => offset += ch.len_utf8(),
+            _ => pos += ch.len_utf8(),
         }
     }
     None
@@ -3933,6 +4018,111 @@ mod tests {
         assert_eq!(inline("\\*a*"), vec![MdSpan::plain("*a*")]);
     }
 
+    /// 链接（含图片、引用式、自动链接）优先于强调：链接构造里的记号属于标签内容，
+    /// 不能关闭构造外层的强调；前瞻遇到完整构造要整段跳过。旧实现从开栏处逐字节找
+    /// 同种记号 ⇒ `*foo [bar*](/url)` 在标签里提前收口，把 `[bar*]` 拆成斜体文字加
+    /// 裸尾巴 `](/url)`，整条链接消失。
+    #[test]
+    fn links_take_precedence_over_outer_emphasis_markers() {
+        let link = |text: &str, dest: &str| MdSpan {
+            text: text.into(),
+            style: MD_LINK,
+            link: Some(dest.into()),
+        };
+        assert_eq!(
+            inline("*foo [bar*](/url)"),
+            vec![MdSpan::plain("*foo "), link("bar*", "/url")],
+            "标签里的 * 不能关闭外层的 *，外层没有闭栏就保持字面量"
+        );
+        assert_eq!(
+            inline("_foo [bar_](/url)"),
+            vec![MdSpan::plain("_foo "), link("bar_", "/url")],
+            "下划线同口径"
+        );
+        assert_eq!(
+            inline("*[foo*](/url)"),
+            vec![MdSpan::plain("*"), link("foo*", "/url")],
+            "整条链接优先于强调"
+        );
+        assert_eq!(
+            inline("**foo [bar**](/url)"),
+            vec![MdSpan::plain("**foo "), link("bar**", "/url")],
+            "粗体开栏同样不能跨链接配对"
+        );
+        // 链接整体被跳过之后，外层的闭栏在链接后面 ⇒ 链接本身仍被外层强调包住。
+        assert_eq!(
+            inline("*foo [bar* baz](/url) x*"),
+            vec![
+                styled("foo ", MD_ITALIC),
+                MdSpan {
+                    text: "bar* baz".into(),
+                    style: MD_ITALIC | MD_LINK,
+                    link: Some("/url".into()),
+                },
+                styled(" x", MD_ITALIC),
+            ],
+            "构造内的标签记号不配对，构造外的真闭栏照常配对"
+        );
+        // 对照：标签里没有记号时，外层强调自然跨过链接。
+        assert_eq!(
+            inline("*foo [bar](/url) baz*"),
+            vec![
+                styled("foo ", MD_ITALIC),
+                MdSpan {
+                    text: "bar".into(),
+                    style: MD_ITALIC | MD_LINK,
+                    link: Some("/url".into()),
+                },
+                styled(" baz", MD_ITALIC),
+            ]
+        );
+        // 图片也是优先构造。
+        assert_eq!(
+            inline("*foo ![bar*](img.png) baz*"),
+            vec![
+                styled("foo ", MD_ITALIC),
+                MdSpan {
+                    text: "bar*".into(),
+                    style: MD_ITALIC | MD_LINK | MD_IMAGE,
+                    link: Some("img.png".into()),
+                },
+                styled(" baz", MD_ITALIC),
+            ]
+        );
+        // 自动链接整体优先：URL 里的 * 不关闭外层的 *。
+        assert_eq!(
+            inline("*a <https://x.com/a*b> c*"),
+            vec![
+                styled("a ", MD_ITALIC),
+                MdSpan {
+                    text: "https://x.com/a*b".into(),
+                    style: MD_ITALIC | MD_LINK,
+                    link: Some("https://x.com/a*b".into()),
+                },
+                styled(" c", MD_ITALIC),
+            ]
+        );
+        // 对照：没配对的方括号不是链接，里面的 * 仍可作闭栏。
+        assert_eq!(
+            inline("*a [b* c"),
+            vec![styled("a [b", MD_ITALIC), MdSpan::plain(" c")]
+        );
+        // 引用式链接（带 [ref] 与 shortcut）同样优先。
+        let paragraph_spans = |src: &str| match parse_markdown(src).remove(0) {
+            MdBlock::Paragraph { spans } => spans,
+            other => panic!("期望段落：{other:?}"),
+        };
+        assert_eq!(
+            paragraph_spans("*foo [bar*][ref]\n\n[ref]: /url"),
+            vec![MdSpan::plain("*foo "), link("bar*", "/url")],
+            "引用式链接的标签记号不能关闭外层强调"
+        );
+        assert_eq!(
+            paragraph_spans("*foo [bar*]\n\n[bar*]: /url"),
+            vec![MdSpan::plain("*foo "), link("bar*", "/url")],
+            "shortcut 引用式链接同口径"
+        );
+    }
     /// HTML 标签**除了 `<br>`** 都按字面量（本解析器不渲 HTML）。`<br>` 单独立出来
     /// 是因为它是「换行」而不是一种样式，见 `br_tags_become_line_breaks`。
     #[test]
