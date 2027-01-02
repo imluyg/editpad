@@ -340,7 +340,7 @@ fn parse_lines(
             // 段落分支——项目符号后面接的话被顶到列表外面另起一段，列表看着断了。
             // 项首行行尾的空白是硬换行标记（见 `line_break_kind`），不是正文——与段落
             // 分支同一口径，先摘掉再拼接
-            let mut body = String::from(item.content.trim_end());
+            let mut body = String::from(item.content);
             let mut prev_raw = lines[i];
             let mut blanks = 0usize;
             let mut k = i + 1;
@@ -359,32 +359,38 @@ fn parse_lines(
                 if !belongs {
                     break;
                 }
-                let (sep, drop_backslash) = line_break_kind(prev_raw);
-                if drop_backslash {
-                    // 行尾那个 `\` 是换行标记本身，不进正文文本
-                    body.pop();
-                }
                 if !body.is_empty() {
-                    // 空过行＝另起一段：用 `\n` 断在项内，比并成一行更像原来的写法
-                    body.push(if blanks > 0 { '\n' } else { sep });
+                    if blanks > 0 {
+                        // 空过行＝另起一段：用 `\n` 断在项内，比并成一行更像原来的写法
+                        let keep = body.trim_end_matches([' ', '\t']).len();
+                        body.truncate(keep);
+                        body.push('\n');
+                    } else {
+                        body.push(line_break_kind(prev_raw));
+                    }
                 }
-                body.push_str(t);
+                // 只摘行首空白（缩进）；行尾空白留给行内解析——普通正文会摘掉它，
+                // 行内代码段要原样保留。
+                body.push_str(raw.trim_start());
                 blanks = 0;
                 prev_raw = raw;
                 k += 1;
             }
+            let body = body.trim_end();
             blocks.push(MdBlock::ListItem {
                 order: item.order,
                 indent: item.indent,
                 task: item.task,
-                spans: inline_with(&body, defs),
+                spans: inline_with(body, defs),
                 source_line: item.task.map(|_| orig[i]),
             });
             i = k;
             continue;
         }
 
-        let mut paragraph = String::from(trimmed);
+        // 行尾空白/反斜杠交给行内解析（普通正文摘掉标记、行内代码段原样保留），
+        // 这里只摘行首空白；段落末尾的空白最后统一 trim_end（旧实现逐行 trim）。
+        let mut paragraph = String::from(lines[i].trim_start());
         let mut prev_raw = lines[i];
         i += 1;
         let mut setext: Option<usize> = None;
@@ -392,7 +398,7 @@ fn parse_lines(
             let next = lines[i].trim();
             // 下划线优先于分隔线：`正文\n---` 是二级标题，不是「段落＋横线」
             if let Some(level) = setext_level(next) {
-                if !paragraph.contains('\n') {
+                if !paragraph.contains(HARD_BREAK) {
                     setext = Some(level);
                     i += 1;
                     break;
@@ -401,17 +407,13 @@ fn parse_lines(
             if next.is_empty() || starts_new_block(lines, i, is_def) {
                 break;
             }
-            let (sep, drop_backslash) = line_break_kind(prev_raw);
-            if drop_backslash {
-                // 行尾那个 `\` 是换行标记本身，不进正文文本
-                paragraph.pop();
-            }
-            paragraph.push(sep);
-            paragraph.push_str(next);
+            paragraph.push(line_break_kind(prev_raw));
+            paragraph.push_str(lines[i].trim_start());
             prev_raw = lines[i];
             i += 1;
         }
-        let spans = inline_with(&paragraph, defs);
+        let paragraph = paragraph.trim_end();
+        let spans = inline_with(paragraph, defs);
         blocks.push(match setext {
             Some(level) => MdBlock::Heading { level, spans },
             None => MdBlock::Paragraph { spans },
@@ -611,32 +613,29 @@ fn split_lines(text: &str) -> Vec<&str> {
     lines
 }
 
-/// 软换行的内部哨兵：源文本里的行界在 `split_lines` 时已被切掉，而 `line_break_kind`
-/// 既要把软换行输出成空格（与浏览器折叠软换行的观感一致），又得让行内解析器分得清
-/// “源里真是空格”和“源里是换行”——CommonMark 的尖括号目标不许含换行、裸目标遇换行
-/// 即止，但允许普通空格出现在尖括号目标里。U+000B 是 `search::LINE_BREAK_CHARS` 之一，
-/// 单个源行里不可能出现它，所以拿它当哨兵不会和用户正文冲突；输出前统一换回空格。
+/// 行尾的两种内部哨兵：源文本里的行界在 `split_lines` 时已被切掉，而段落需要既保留
+/// “源里是换行、行尾还有空白/反斜杠”这一事实，又让行内解析器分得清换行与空格——
+/// CommonMark 的尖括号目标不许含换行、裸目标遇换行即止，行内代码段则要把行尾原样
+/// 保留并把换行换成空格。U+000B（软换行）与 U+000C（硬换行）都属于
+/// `search::LINE_BREAK_CHARS`，单个源行里不可能出现，拿它们当哨兵不会和用户正文
+/// 冲突；普通正文在行内解析时按规则换回空格/`\n`，代码段里都换成空格。
 const SOFT_BREAK: char = '\u{000B}';
+const HARD_BREAK: char = '\u{000C}';
 
-/// 段落里两行正文之间的分隔符 ⇒（写进文本的分隔字符，是否吃掉行尾那个反斜杠）。
-///
-/// CommonMark 的两种硬换行写法：行尾 **≥2 个空格**，或行尾一个**落单的 `\`**。
+/// 段落里两行正文之间的分隔：CommonMark 的两种硬换行写法（行尾 **≥2 个空格**，或行尾
+/// 一个**落单的 `\`**）返回 [`HARD_BREAK`]，其余返回 [`SOFT_BREAK`]。
 /// 落单＝行尾反斜杠的个数是奇数——`foo\\` 里第二个 `\` 被第一个转义掉，那仍是软换行。
-/// 硬换行写成 `\n` 交给渲染层折行；软换行写内部哨兵 [`SOFT_BREAK`]，行内解析时
-/// 当换行处理、正文输出换成空格（与浏览器折叠软换行的观感一致）。
-fn line_break_kind(line: &str) -> (char, bool) {
+/// 只返回哨兵、不在这里摘行尾：行尾空白和反斜杠要留给行内解析，因为它得区分
+/// 普通正文（摘掉标记）与行内代码段（原样保留成内容）。
+fn line_break_kind(line: &str) -> char {
     if line.ends_with('\\') {
         let run = line.chars().rev().take_while(|&c| c == '\\').count();
-        return if run % 2 == 1 {
-            ('\n', true)
-        } else {
-            (SOFT_BREAK, false)
-        };
+        return if run % 2 == 1 { HARD_BREAK } else { SOFT_BREAK };
     }
     if line.ends_with("  ") {
-        return ('\n', false);
+        return HARD_BREAK;
     }
-    (SOFT_BREAK, false)
+    SOFT_BREAK
 }
 
 /// 段落下划线式的标题（setext）：整行都是 `=` ⇒ 一级，整行都是 `-` ⇒ 二级。
@@ -1702,7 +1701,7 @@ impl LinkDefs {
 /// 引用式链接的标签匹配**只认这三条**（`[Foo  Bar]` 与 `[foo bar]` 是同一个）。
 ///
 /// 空白只认 CommonMark 规范写的"spaces, tabs, and line endings"＝空格、Tab、LF、CR，
-/// 再加上内部软换行哨兵 [`SOFT_BREAK`]（它代表源里的行尾，输出前会换回空格）：
+/// 再加上内部行尾哨兵 [`SOFT_BREAK`]/[`HARD_BREAK`]（它们代表源里的行尾，输出前会换回空格）：
 /// 与 cmark-gfm 的 `cmark_isspace` 表一致，NBSP、全角空格、em space、FF 都不是
 /// 这里的空白，原样留在标签里参与比较。旧实现用 `trim()`＋`is_whitespace()`，
 /// 把 `[a\u{A0}b]` 折成 `[a b]`、`[a\u{3000}]` 裁成 `[a]`，误匹配了不同的标签。
@@ -1713,7 +1712,7 @@ impl LinkDefs {
 /// `İ` → `I`+组合点。与 commonmark.js 的标签规范化一致；仅 U+0131（无点 ı）
 /// 保留原字，因为 Unicode 默认折叠不把它并入 `i`/`I`（commonmark.js 的大写化会）。
 fn normalize_label(s: &str) -> String {
-    let is_ws = |c: char| matches!(c, ' ' | '\t' | '\n' | '\r' | SOFT_BREAK);
+    let is_ws = |c: char| matches!(c, ' ' | '\t' | '\n' | '\r' | SOFT_BREAK | HARD_BREAK);
     let mut out = String::new();
     let mut prev_ws = false;
     for c in s.trim_matches(is_ws).chars() {
@@ -2126,9 +2125,17 @@ fn parse_inline(text: &str, base: u8, link: Option<&str>, out: &mut Vec<MdSpan>,
         let c = text[i..].chars().next().unwrap();
         let c_len = c.len_utf8();
 
-        // 软换行哨兵：正文里输出成空格（与浏览器折叠软换行一致）
-        if c == SOFT_BREAK {
-            lit.push(' ');
+        // 行尾哨兵：普通正文里摘掉换行标记（行尾空格，或硬换行的那一个反斜杠），
+        // 软换行输出空格、硬换行输出 `\n`；行内代码段不走这里，保留行尾原文。
+        if c == SOFT_BREAK || c == HARD_BREAK {
+            if c == HARD_BREAK && text[..i].ends_with('\\') {
+                lit.pop();
+            } else {
+                while lit.ends_with(' ') {
+                    lit.pop();
+                }
+            }
+            lit.push(if c == HARD_BREAK { '\n' } else { ' ' });
             i += c_len;
             continue;
         }
@@ -2174,8 +2181,8 @@ fn parse_inline(text: &str, base: u8, link: Option<&str>, out: &mut Vec<MdSpan>,
             let run = run_len(&text[i..], '`');
             if let Some(close) = find_exact_run(&text[i + run..], '`', run) {
                 flush!();
-                // 代码段里的软换行同样换成空格（行尾不保留成 U+000B）
-                let raw = text[i + run..i + run + close].replace(SOFT_BREAK, " ");
+                // 代码段里行尾空白/反斜杠是内容（不摘标记），软/硬换行都换成空格
+                let raw = text[i + run..i + run + close].replace([SOFT_BREAK, HARD_BREAK], " ");
                 out.push(MdSpan {
                     text: trim_code_backticks(&raw).to_owned(),
                     style: base | MD_CODE,
@@ -2585,10 +2592,10 @@ fn find_bracket(s: &str) -> Option<usize> {
     None
 }
 
-/// 行内链接语法里的“空白”：空格、Tab、行尾（LF/CR 与内部软换行哨兵）。CommonMark 的
+/// 行内链接语法里的“空白”：空格、Tab、行尾（LF/CR 与内部软/硬换行哨兵）。CommonMark 的
 /// 分隔只认这些；NBSP、全角空格不是空白，属于裸目标内容或普通文字。
 fn is_link_ws(c: char) -> bool {
-    matches!(c, ' ' | '\t' | '\n' | '\r' | SOFT_BREAK)
+    matches!(c, ' ' | '\t' | '\n' | '\r' | SOFT_BREAK | HARD_BREAK)
 }
 
 /// `(` 已剥掉之后，找配对的 `)`，返回其字节偏移。
@@ -2759,7 +2766,7 @@ fn find_angle_close(s: &str) -> Option<usize> {
             }
             '<' => return None,
             '>' => return Some(i),
-            '\n' | '\r' | SOFT_BREAK => return None,
+            '\n' | '\r' | SOFT_BREAK | HARD_BREAK => return None,
             _ => i += c.len_utf8(),
         }
     }
@@ -2803,7 +2810,7 @@ fn decode_destination(text: &str) -> String {
 /// 目标里的转义与实体都要解开：`?a=1&amp;b=2` 是真 `&`，`foo\)\:` 是真 `foo):`；
 /// 不解开点出去的是错地址或带反斜杠的坏路径。
 ///
-/// 分隔与裁剪只认链接空白 [`is_link_ws`]（空格/Tab/行尾/软换行哨兵），不认 NBSP、
+/// 分隔与裁剪只认链接空白 [`is_link_ws`]（空格/Tab/行尾/软硬换行哨兵），不认 NBSP、
 /// 全角空格——它们在裸目标里是普通字符（`[x](a\u{00A0}b)` 的目标整段含 NBSP）。
 fn link_dest(raw: &str) -> Option<String> {
     let t = raw.trim_matches(is_link_ws);
@@ -2998,9 +3005,15 @@ fn is_ascii_punct(c: char) -> bool {
     )
 }
 
-/// 代码段内容：CommonMark 规定首尾各一个空白时先剥掉（`` ` x ` `` → `x`）。
+/// 代码段内容：CommonMark 规定首尾都是空格且内容**不全由空格组成**时，首尾各剥一个
+/// 空格（`` ` x ` `` → `x`，`` `   ` `` 三个空格原样保留）。旧实现只看 len>2 与首尾空格，
+/// 三个及以上全空格的代码段被误剥成少两个空格。
 fn trim_code_backticks(body: &str) -> &str {
-    if body.len() > 2 && body.starts_with(' ') && body.ends_with(' ') {
+    if body.len() >= 2
+        && body.starts_with(' ')
+        && body.ends_with(' ')
+        && body.chars().any(|c| c != ' ')
+    {
         &body[1..body.len() - 1]
     } else {
         body
@@ -3941,6 +3954,67 @@ mod tests {
         );
     }
 
+    /// 行内代码段里的行尾：行尾空格、Tab、反斜杠都是内容（不按硬换行/转义处理），
+    /// 换行统一折成空格；正文则要摘掉行尾空格和硬换行反斜杠。旧实现在段落组装时
+    /// 逐行 trim 并把行尾反斜杠摘掉、硬换行在文本里留下真实换行符，导致代码段
+    /// 的行尾内容丢失/换行符残留；另外全空格代码段（3 个及以上空格）也被
+    /// trim_code_backticks 误剥。
+    #[test]
+    fn code_spans_keep_line_end_tails_and_fold_line_endings() {
+        let code_text = |src: &str| -> String {
+            let blocks = parse_markdown(src);
+            let mut out = String::new();
+            for b in blocks {
+                let spans = match b {
+                    MdBlock::Paragraph { spans } => spans,
+                    MdBlock::ListItem { spans, .. } => spans,
+                    _ => Vec::new(),
+                };
+                for s in spans {
+                    if s.style & MD_CODE != 0 {
+                        out.push_str(&s.text);
+                    }
+                }
+            }
+            out
+        };
+        let plain = |src: &str| -> String {
+            let blocks = parse_markdown(src);
+            let spans = match &blocks[0] {
+                MdBlock::Paragraph { spans } => spans,
+                other => panic!("期望一个段落：{other:?}"),
+            };
+            spans.iter().map(|s| s.text.as_str()).collect()
+        };
+        // 软换行折成空格；行尾空格与 Tab 在代码段里原样保留。
+        assert_eq!(code_text("`a\nb`"), "a b");
+        assert_eq!(code_text("`a \nb`"), "a  b");
+        assert_eq!(code_text("`a\t\nb`"), "a\t b");
+        // 硬换行（行尾两个空格或反斜杠）在代码段里也只是内容：空格保留、反斜杠保留，
+        // 换行折成空格；三空格也是内容。
+        assert_eq!(code_text("`a  \nb`"), "a   b");
+        assert_eq!(code_text("`a   \nb`"), "a    b");
+        assert_eq!(code_text("`a\\\nb`"), "a\\ b");
+        assert_eq!(code_text("`a\\  \nb`"), "a\\   b");
+        // 续行行首缩进仍是块级空白，代码段里也不保留；首尾空格按规则裁剪。
+        assert_eq!(code_text("`a\n  b`"), "a b");
+        assert_eq!(code_text("` a\nb `"), "a b");
+        assert_eq!(code_text("` a\nb`"), " a b");
+        // 全空格代码段不裁剪（首尾都是空格但不是“不全由空格组成”）。
+        assert_eq!(code_text("`   `"), "   ");
+        assert_eq!(code_text("`  `"), "  ");
+        assert_eq!(code_text("` `"), " ");
+        assert_eq!(code_text("` \n `"), "  ");
+        // 列表项里同样保留行尾内容。
+        assert_eq!(code_text("- `a  \nb`"), "a   b");
+        // 普通正文对照：硬换行摘标记、软换行折成空格，Tab 不摘。
+        assert_eq!(plain("x  \ny"), "x\ny");
+        assert_eq!(plain("x\\\ny"), "x\ny");
+        assert_eq!(plain("x \ny"), "x y");
+        assert_eq!(plain("x\t\ny"), "x\t y");
+        assert_eq!(plain("x  \t\ny"), "x  \t y");
+        assert_eq!(plain("a\\  \nb"), "a\\\nb");
+    }
     #[test]
     fn inline_styles_toggle_and_merge() {
         let spans = inline("**粗**斜*体*普通`code`");
