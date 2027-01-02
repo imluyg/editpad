@@ -611,24 +611,32 @@ fn split_lines(text: &str) -> Vec<&str> {
     lines
 }
 
+/// 软换行的内部哨兵：源文本里的行界在 `split_lines` 时已被切掉，而 `line_break_kind`
+/// 既要把软换行输出成空格（与浏览器折叠软换行的观感一致），又得让行内解析器分得清
+/// “源里真是空格”和“源里是换行”——CommonMark 的尖括号目标不许含换行、裸目标遇换行
+/// 即止，但允许普通空格出现在尖括号目标里。U+000B 是 `search::LINE_BREAK_CHARS` 之一，
+/// 单个源行里不可能出现它，所以拿它当哨兵不会和用户正文冲突；输出前统一换回空格。
+const SOFT_BREAK: char = '\u{000B}';
+
 /// 段落里两行正文之间的分隔符 ⇒（写进文本的分隔字符，是否吃掉行尾那个反斜杠）。
 ///
 /// CommonMark 的两种硬换行写法：行尾 **≥2 个空格**，或行尾一个**落单的 `\`**。
 /// 落单＝行尾反斜杠的个数是奇数——`foo\\` 里第二个 `\` 被第一个转义掉，那仍是软换行。
-/// 硬换行写成 `\n` 交给渲染层折行；其余情况写空格，与浏览器折叠软换行的观感一致。
+/// 硬换行写成 `\n` 交给渲染层折行；软换行写内部哨兵 [`SOFT_BREAK`]，行内解析时
+/// 当换行处理、正文输出换成空格（与浏览器折叠软换行的观感一致）。
 fn line_break_kind(line: &str) -> (char, bool) {
     if line.ends_with('\\') {
         let run = line.chars().rev().take_while(|&c| c == '\\').count();
         return if run % 2 == 1 {
             ('\n', true)
         } else {
-            (' ', false)
+            (SOFT_BREAK, false)
         };
     }
     if line.ends_with("  ") {
         return ('\n', false);
     }
-    (' ', false)
+    (SOFT_BREAK, false)
 }
 
 /// 段落下划线式的标题（setext）：整行都是 `=` ⇒ 一级，整行都是 `-` ⇒ 二级。
@@ -1693,9 +1701,10 @@ impl LinkDefs {
 /// 标签规范化：去首尾空白、内部连续空白并成一格、**Unicode 大小写折叠**。
 /// 引用式链接的标签匹配**只认这三条**（`[Foo  Bar]` 与 `[foo bar]` 是同一个）。
 ///
-/// 空白只认 CommonMark 规范写的"spaces, tabs, and line endings"＝空格、Tab、LF、CR
-/// （与 cmark-gfm 的 `cmark_isspace` 表一致：NBSP、全角空格、em space、VT、FF 都
-/// 不是这里的空白，原样留在标签里参与比较）。旧实现用 `trim()`＋`is_whitespace()`，
+/// 空白只认 CommonMark 规范写的"spaces, tabs, and line endings"＝空格、Tab、LF、CR，
+/// 再加上内部软换行哨兵 [`SOFT_BREAK`]（它代表源里的行尾，输出前会换回空格）：
+/// 与 cmark-gfm 的 `cmark_isspace` 表一致，NBSP、全角空格、em space、FF 都不是
+/// 这里的空白，原样留在标签里参与比较。旧实现用 `trim()`＋`is_whitespace()`，
 /// 把 `[a\u{A0}b]` 折成 `[a b]`、`[a\u{3000}]` 裁成 `[a]`，误匹配了不同的标签。
 ///
 /// 折叠按 CommonMark 口径（规范例 540：`[ẞ]` 匹配 `[SS]`），不是逐字符
@@ -1704,7 +1713,7 @@ impl LinkDefs {
 /// `İ` → `I`+组合点。与 commonmark.js 的标签规范化一致；仅 U+0131（无点 ı）
 /// 保留原字，因为 Unicode 默认折叠不把它并入 `i`/`I`（commonmark.js 的大写化会）。
 fn normalize_label(s: &str) -> String {
-    let is_ws = |c: char| matches!(c, ' ' | '\t' | '\n' | '\r');
+    let is_ws = |c: char| matches!(c, ' ' | '\t' | '\n' | '\r' | SOFT_BREAK);
     let mut out = String::new();
     let mut prev_ws = false;
     for c in s.trim_matches(is_ws).chars() {
@@ -2117,6 +2126,13 @@ fn parse_inline(text: &str, base: u8, link: Option<&str>, out: &mut Vec<MdSpan>,
         let c = text[i..].chars().next().unwrap();
         let c_len = c.len_utf8();
 
+        // 软换行哨兵：正文里输出成空格（与浏览器折叠软换行一致）
+        if c == SOFT_BREAK {
+            lit.push(' ');
+            i += c_len;
+            continue;
+        }
+
         // 转义：`\` + 标点 ⇒ 字面量标点
         if c == '\\' {
             if let Some(next) = text[i + c_len..].chars().next() {
@@ -2158,8 +2174,10 @@ fn parse_inline(text: &str, base: u8, link: Option<&str>, out: &mut Vec<MdSpan>,
             let run = run_len(&text[i..], '`');
             if let Some(close) = find_exact_run(&text[i + run..], '`', run) {
                 flush!();
+                // 代码段里的软换行同样换成空格（行尾不保留成 U+000B）
+                let raw = text[i + run..i + run + close].replace(SOFT_BREAK, " ");
                 out.push(MdSpan {
-                    text: trim_code_backticks(&text[i + run..i + run + close]).to_owned(),
+                    text: trim_code_backticks(&raw).to_owned(),
                     style: base | MD_CODE,
                     link: link.map(str::to_owned),
                 });
@@ -2567,6 +2585,12 @@ fn find_bracket(s: &str) -> Option<usize> {
     None
 }
 
+/// 行内链接语法里的“空白”：空格、Tab、行尾（LF/CR 与内部软换行哨兵）。CommonMark 的
+/// 分隔只认这些；NBSP、全角空格不是空白，属于裸目标内容或普通文字。
+fn is_link_ws(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\r' | SOFT_BREAK)
+}
+
 /// `(` 已剥掉之后，找配对的 `)`，返回其字节偏移。
 ///
 /// 先按 CommonMark 的形状取出目标与可选标题，再找链接自己的收口：
@@ -2575,12 +2599,17 @@ fn find_bracket(s: &str) -> Option<usize> {
 /// 内容的字面标点，不算层级也不收口，`\>` 在尖括号目标里同样不是收口。
 /// 标题必须与目标用空白分隔（`<a b>"t"` 不是链接）；括号标题里不允许未转义的
 /// `(`（`(ti(t)le)` 整条不成链，`(ti\)tle)` 合法）。
+/// 裸目标到空格或 ASCII 控制字符（含行尾与软换行哨兵）即止，且括号必须平衡——
+/// 空格出现在平衡括号内部也算非法（`a(b c)` 不成链、`a(b\u{A0}c)` 合法）；
+/// 尖括号目标不能含行尾（`<a\nb>` 不成链）。分隔只认 [`is_link_ws`]，不认 NBSP。
 /// 旧实现把所有 `)` 一律当层级，于是带 `)` 的本地路径整条不成链、带 `)` 的标题
 /// 让链接提前收口并留下 `")` 尾巴；`a\)b` 更是把目标截成 `a\` 并泄漏 `b)`。
+/// 改前还按 `char::is_whitespace()` 裁空白、在括号深度里吞空格、不拒控制字符，
+/// 把 NBSP/全角空格误当分隔、`a(b c)` 吞成半截目标 `a(b`、`a\x01b` 放行成链。
 fn find_paren(s: &str) -> Option<usize> {
     let mut i = 0usize;
     while let Some(c) = s[i..].chars().next() {
-        if !c.is_whitespace() {
+        if !is_link_ws(c) {
             break;
         }
         i += c.len_utf8();
@@ -2612,7 +2641,9 @@ fn find_paren(s: &str) -> Option<usize> {
                     return Some(i);
                 }
                 depth -= 1;
-            } else if c.is_whitespace() && depth == 0 {
+            } else if c == ' ' || c.is_ascii_control() {
+                // 裸目标不能含空格或 ASCII 控制字符（含行尾与软换行哨兵）；遇之即止，
+                // 后面只能接空白/标题；若此时括号还没闭合，整条链接非法。
                 break;
             }
             i += c.len_utf8();
@@ -2623,7 +2654,7 @@ fn find_paren(s: &str) -> Option<usize> {
     }
     let mut separated = false;
     while let Some(c) = s[i..].chars().next() {
-        if !c.is_whitespace() {
+        if !is_link_ws(c) {
             break;
         }
         separated = true;
@@ -2661,7 +2692,7 @@ fn find_paren(s: &str) -> Option<usize> {
                 return None;
             }
             while let Some(w) = s[i..].chars().next() {
-                if !w.is_whitespace() {
+                if !is_link_ws(w) {
                     break;
                 }
                 i += w.len_utf8();
@@ -2691,7 +2722,7 @@ fn find_paren(s: &str) -> Option<usize> {
                     ')' => {
                         i += ch.len_utf8();
                         while let Some(w) = s[i..].chars().next() {
-                            if !w.is_whitespace() {
+                            if !is_link_ws(w) {
                                 break;
                             }
                             i += w.len_utf8();
@@ -2711,8 +2742,8 @@ fn find_paren(s: &str) -> Option<usize> {
 }
 
 /// 在尖括号目标的 `<` 之后找收口的 `>`（返回其字节偏移）：`\>` 是被转义的目标
-/// 内容不是收口；未转义的 `<` 使尖括号目标非法（CommonMark 不允许里面出现未转义
-/// 的尖括号），整条链接退回字面量。
+/// 内容不是收口；未转义的 `<` 或行尾（LF/CR/软换行哨兵）都使尖括号目标非法
+/// （CommonMark 不允许里面出现未转义尖括号或换行），整条链接退回字面量。
 fn find_angle_close(s: &str) -> Option<usize> {
     let mut i = 0usize;
     while i < s.len() {
@@ -2728,6 +2759,7 @@ fn find_angle_close(s: &str) -> Option<usize> {
             }
             '<' => return None,
             '>' => return Some(i),
+            '\n' | '\r' | SOFT_BREAK => return None,
             _ => i += c.len_utf8(),
         }
     }
@@ -2770,8 +2802,11 @@ fn decode_destination(text: &str) -> String {
 ///
 /// 目标里的转义与实体都要解开：`?a=1&amp;b=2` 是真 `&`，`foo\)\:` 是真 `foo):`；
 /// 不解开点出去的是错地址或带反斜杠的坏路径。
+///
+/// 分隔与裁剪只认链接空白 [`is_link_ws`]（空格/Tab/行尾/软换行哨兵），不认 NBSP、
+/// 全角空格——它们在裸目标里是普通字符（`[x](a\u{00A0}b)` 的目标整段含 NBSP）。
 fn link_dest(raw: &str) -> Option<String> {
-    let t = raw.trim();
+    let t = raw.trim_matches(is_link_ws);
     if let Some(inner) = t.strip_prefix('<') {
         // 尖括号目标到第一个未转义的 `>` 收口：里面允许空白（带空格的本地路径
         // 很常见）与括号，不能按空白切首段。`>` 之后只能是可选标题，本解析器
@@ -2783,7 +2818,10 @@ fn link_dest(raw: &str) -> Option<String> {
         }
         return Some(decode_destination(dest));
     }
-    let head = t.split_whitespace().next().unwrap_or("");
+    let head = t
+        .split(|c: char| c == ' ' || c.is_ascii_control())
+        .next()
+        .unwrap_or("");
     if head.is_empty() {
         return None;
     }
@@ -4066,6 +4104,92 @@ mod tests {
         assert_eq!(inline("[空](<>)"), vec![MdSpan::plain("[空](<>)")]);
     }
 
+    /// 链接目标的字符集与分隔按 CommonMark：裸目标不能含空格或 ASCII 控制字符
+    /// （U+0000–1F、U+007F，含行尾与软换行），遇之即止且括号须平衡——空格在平衡
+    /// 括号内也算非法（`a(b c)` 不成链，`a(b\u{A0}c)` 合法，因为 NBSP 不是空白）；
+    /// 尖括号目标不能含行尾（LF/CR/软换行），但可含其它控制字符与空白；
+    /// 链接分隔只认空格/Tab/行尾，NBSP、全角空格是裸目标内容。
+    /// 旧实现用 `char::is_whitespace()` 裁空白、在括号深度里吞空格、不拒控制字符，
+    /// 还因软换行折叠成空格而分不清 `<a\nb>` 与 `<a b>`。
+    #[test]
+    fn link_destinations_enforce_control_and_whitespace_rules() {
+        let lined = |src: &str| -> Vec<(String, String)> {
+            parse_markdown(src)
+                .into_iter()
+                .flat_map(|b| match b {
+                    MdBlock::Paragraph { spans } => spans,
+                    _ => Vec::new(),
+                })
+                .filter(|s| s.is_link())
+                .map(|s| (s.text, s.link.unwrap_or_default()))
+                .collect()
+        };
+        let u = |s: &str| s.to_owned();
+        // 裸目标含非空白控制字符（0x00/0x01/0x1F/0x7F，含平衡括号内）⇒ 不成链。
+        for src in [
+            "[x](a\u{0000}b)",
+            "[x](a\u{0001}b)",
+            "[x](a\u{001F}b)",
+            "[x](a\u{007F}b)",
+            "[x](a(b\u{0001})c)",
+        ] {
+            assert_eq!(lined(src), Vec::<(String, String)>::new(), "{src:?}");
+        }
+        // 平衡括号内的空格/Tab/换行都不合法；裸目标括号必须平衡，遇空白即止。
+        for src in [
+            "[x](a(b c))",
+            "[x](a(b\tc))",
+            "[x](a(b\nc))",
+            "[x](a(b)c d)",
+        ] {
+            assert_eq!(lined(src), Vec::<(String, String)>::new(), "{src:?}");
+        }
+        // 尖括号目标不许含行尾（软换行、硬换行两种、CR），但可含 Tab/控制字符/NBSP。
+        for src in [
+            "[x](<a\nb>)",
+            "[x](<a  \nb>)",
+            "[x](<a\\\nb>)",
+            "[x](<a\rb>)",
+        ] {
+            assert_eq!(lined(src), Vec::<(String, String)>::new(), "{src:?}");
+        }
+        assert_eq!(lined("[x](<a\tb>)"), vec![(u("x"), u("a\tb"))]);
+        assert_eq!(lined("[x](<a\u{0001}b>)"), vec![(u("x"), u("a\u{0001}b"))]);
+        assert_eq!(lined("[x](<a\u{00A0}b>)"), vec![(u("x"), u("a\u{00A0}b"))]);
+        // 裸目标里的 NBSP/全角空格不是空白：整段留在目标里，不被当分隔或裁掉。
+        assert_eq!(lined("[x](a\u{00A0}b)"), vec![(u("x"), u("a\u{00A0}b"))]);
+        assert_eq!(lined("[x](a\u{3000}b)"), vec![(u("x"), u("a\u{3000}b"))]);
+        assert_eq!(
+            lined("[x](a(b\u{00A0}c))"),
+            vec![(u("x"), u("a(b\u{00A0}c)"))]
+        );
+        assert_eq!(
+            lined("[x](\u{00A0}/url)"),
+            vec![(u("x"), u("\u{00A0}/url"))]
+        );
+        assert_eq!(
+            lined("[x](/url\u{00A0}\"title\")"),
+            vec![(u("x"), u("/url\u{00A0}\"title\""))]
+        );
+        assert_eq!(
+            lined("[x](/url\u{00A0})"),
+            vec![(u("x"), u("/url\u{00A0}"))]
+        );
+        // 换行作为组件分隔合法；裸目标遇换行即止，其后可接标题；裸目标内含换行不成链。
+        assert_eq!(lined("[x](\n/url)"), vec![(u("x"), u("/url"))]);
+        assert_eq!(lined("[x](/url\n)"), vec![(u("x"), u("/url"))]);
+        assert_eq!(lined("[x](/url\n\"t\")"), vec![(u("x"), u("/url"))]);
+        assert_eq!(lined("[x](a\nb)"), Vec::<(String, String)>::new());
+        // 软换行在引用标签里规范化为空格（`[foo\nbar]` 匹配 `[foo bar]: /url`）。
+        assert_eq!(
+            lined("[foo\nbar]\n\n[foo bar]: /url"),
+            vec![(u("foo bar"), u("/url"))]
+        );
+        assert_eq!(
+            lined("[x][foo\nbar]\n\n[foo bar]: /url"),
+            vec![(u("x"), u("/url"))]
+        );
+    }
     /// 找链接的闭合 `)` 不能把「目标里的括号」和「标题里的括号」都当层级：
     /// 尖括号目标中的 `)` 是目标内容，引号标题里的 `)` 是标题内容。旧 find_paren
     /// 无条件计数所有括号 ⇒ `<C:/Docs/1) 引言.md>` 提前收口且无闭合 `>`（整条不成链），
