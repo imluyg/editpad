@@ -1682,16 +1682,22 @@ impl LinkDefs {
 /// 标签规范化：去首尾空白、内部连续空白并成一格、**Unicode 大小写折叠**。
 /// 引用式链接的标签匹配**只认这三条**（`[Foo  Bar]` 与 `[foo bar]` 是同一个）。
 ///
+/// 空白只认 CommonMark 规范写的"spaces, tabs, and line endings"＝空格、Tab、LF、CR
+/// （与 cmark-gfm 的 `cmark_isspace` 表一致：NBSP、全角空格、em space、VT、FF 都
+/// 不是这里的空白，原样留在标签里参与比较）。旧实现用 `trim()`＋`is_whitespace()`，
+/// 把 `[a\u{A0}b]` 折成 `[a b]`、`[a\u{3000}]` 裁成 `[a]`，误匹配了不同的标签。
+///
 /// 折叠按 CommonMark 口径（规范例 540：`[ẞ]` 匹配 `[SS]`），不是逐字符
 /// `to_lowercase`：先做完整小写映射，再逐字符取完整大写作为比较键——
 /// `ß`/`ẞ` → `SS`、`ς` → `Σ`、`ſ` → `S`、`µ` → `Μ`、`ﬀ` → `FF`、`ǰ` → `J̌`、
 /// `İ` → `I`+组合点。与 commonmark.js 的标签规范化一致；仅 U+0131（无点 ı）
 /// 保留原字，因为 Unicode 默认折叠不把它并入 `i`/`I`（commonmark.js 的大写化会）。
 fn normalize_label(s: &str) -> String {
+    let is_ws = |c: char| matches!(c, ' ' | '\t' | '\n' | '\r');
     let mut out = String::new();
     let mut prev_ws = false;
-    for c in s.trim().chars() {
-        if c.is_whitespace() {
+    for c in s.trim_matches(is_ws).chars() {
+        if is_ws(c) {
             if !prev_ws {
                 out.push(' ');
             }
@@ -4636,6 +4642,57 @@ mod tests {
                 u("www.commonmark.org/he"),
                 u("https://www.commonmark.org/he")
             )]
+        );
+    }
+    /// 引用标签的空白规范化只认 CommonMark 写的“空格、Tab、行尾”（cmark-gfm 的
+    /// `cmark_isspace` 表：0x20/0x09/0x0A/0x0D）；NBSP、全角空格、em space 不是空白，
+    /// 原样参与比较。旧 normalize_label 用 trim() + is_whitespace()，把
+    /// `[a\u{A0}b]` 折成 `[a b]`、`[a\u{3000}]` 裁成 `[a]`，误配了不同标签。
+    #[test]
+    fn reference_label_whitespace_is_only_space_tab_and_line_endings() {
+        let links = |src: &str| -> Vec<(String, String)> {
+            parse_markdown(src)
+                .into_iter()
+                .flat_map(|b| match b {
+                    MdBlock::Paragraph { spans } => spans,
+                    _ => Vec::new(),
+                })
+                .filter(|s| s.is_link())
+                .map(|s| (s.text, s.link.unwrap_or_default()))
+                .collect()
+        };
+        let u = |s: &str| s.to_owned();
+        // 不折叠、不裁剪的非 ASCII 空白：都不该匹配普通空格的标签。
+        for (cite, def) in [
+            ("[a\u{00A0}b]", "[a b]"),
+            ("[\u{00A0}a\u{00A0}]", "[a]"),
+            ("[a\u{3000}]", "[a]"),
+            ("[\u{2003}a\u{2003}]", "[a]"),
+            ("[a\u{2009}b]", "[a b]"),
+            ("[a\u{202F}b]", "[a b]"),
+        ] {
+            assert!(
+                links(&format!("{cite}\n\n{def}: /url")).is_empty(),
+                "{cite} 不应匹配 {def}"
+            );
+        }
+        // 同字符原样出现时照常匹配。
+        assert_eq!(
+            links("[a\u{00A0}b]\n\n[a\u{00A0}b]: /url"),
+            vec![(u("a\u{00A0}b"), u("/url"))]
+        );
+        assert_eq!(
+            links("[a\u{3000}]\n\n[a\u{3000}]: /url"),
+            vec![(u("a\u{3000}"), u("/url"))]
+        );
+        // 正面对照：空格、Tab、换行仍按规范裁剪与折叠。
+        assert_eq!(links("[a\tb]\n\n[a b]: /url"), vec![(u("a\tb"), u("/url"))]);
+        assert_eq!(links("[\ta\t]\n\n[a]: /url"), vec![(u("\ta\t"), u("/url"))]);
+        assert_eq!(links("[a  b]\n\n[a b]: /url"), vec![(u("a  b"), u("/url"))]);
+        assert_eq!(
+            links("[a\nb]\n\n[a b]: /url"),
+            vec![(u("a b"), u("/url"))],
+            "标签跨行时换行按空白折叠，段落合并后显示为空格"
         );
     }
     /// HTML 标签**除了 `<br>`** 都按字面量（本解析器不渲 HTML）。`<br>` 单独立出来
