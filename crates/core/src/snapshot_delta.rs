@@ -387,9 +387,20 @@ pub fn diff_documents(base: &Document, current: &Document) -> DeltaOp {
     let b: Vec<&str> = current.chunks().collect();
     let a_len = base.text_len_bytes();
     let b_len = current.text_len_bytes();
-    let prefix = common_prefix_bytes(&a, &b);
+    // 不同码点的 UTF-8 编码可能共享前导字节或尾随续字节；纯字节比较得到的
+    // 前缀/后缀因此可能停在码点中间。两者都必须回退到字符边界，否则既会
+    // 产出无法通过 apply_delta 校验的偏移，也会让 collect_bytes 在非边界切片。
+    let mut prefix = common_prefix_bytes(&a, &b);
+    while prefix > 0 && !(base.is_char_boundary(prefix) && current.is_char_boundary(prefix)) {
+        prefix -= 1;
+    }
     let limit = a_len.min(b_len) - prefix;
-    let suffix = common_suffix_bytes(&a, &b, limit);
+    let mut suffix = common_suffix_bytes(&a, &b, limit);
+    while suffix > 0
+        && !(base.is_char_boundary(a_len - suffix) && current.is_char_boundary(b_len - suffix))
+    {
+        suffix -= 1;
+    }
     let insert = collect_bytes(&b, prefix, b_len - suffix);
     DeltaOp {
         offset: prefix as u64,

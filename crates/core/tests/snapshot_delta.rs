@@ -54,6 +54,37 @@ fn known_edits_roundtrip_through_diff_and_segment() {
 }
 
 #[test]
+fn diff_roundtrips_when_codepoints_share_utf8_leading_or_trailing_bytes() {
+    // 不同字符的 UTF-8 编码可以共享前导字节或尾随续字节。diff 的公共前缀/后缀
+    // 必须退到字符边界，不能把偏移或插入切片落在码点中间。
+    let cases = [
+        ("中", "一"),       // E4 B8 AD / E4 B8 80：共享前导 E4 B8
+        ("é", "è"),         // C3 A9 / C3 A8：共享前导 C3
+        ("中", "\u{4e6d}"), // E4 B8 AD / E4 B9 AD：同时共享首尾字节
+        ("中", "\u{00ad}"), // E4 B8 AD / C2 AD：只共享尾随 AD
+        ("a中b", "a一b"),
+        ("a中b", "a\u{00ad}b"),
+    ];
+    for (from, to) in cases {
+        let base = doc(from);
+        let current = doc(to);
+        let op = diff_documents(&base, &current);
+        let base_text = base.to_text();
+        assert!(
+            base_text.is_char_boundary(op.offset as usize),
+            "{from:?} -> {to:?}: offset={} 落在字符中间",
+            op.offset
+        );
+        let end = op.offset + op.remove;
+        assert!(
+            base_text.is_char_boundary(end as usize),
+            "{from:?} -> {to:?}: end={end} 落在字符中间"
+        );
+        assert_roundtrip(&base, &current);
+    }
+}
+
+#[test]
 fn diff_is_a_single_hunk_covering_only_the_changed_span() {
     let op = diff_documents(&doc("abcdef"), &doc("abXYZef"));
     assert_eq!((op.offset, op.remove, op.insert.as_str()), (2, 2, "XYZ"));
