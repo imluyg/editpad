@@ -304,24 +304,31 @@ fn split_pipe_row(line: &str) -> Vec<String> {
     };
     let mut cells = Vec::new();
     let mut current = String::new();
+    // 连续反斜杠计数：竖线只有前面是**奇数**个反斜杠时才是格内竖线，
+    // 与 markdown::split_row 的奇偶判据同源（`\\\\|` 是「转义反斜杠＋真分列」）。
+    // 旧实现见到 `\` 后紧邻 `|` 就吞竖线，不数前面有几个反斜杠。
     let mut slashes = 0usize;
-    let mut chars = t.chars().peekable();
-    while let Some(c) = chars.next() {
+    for c in t.chars() {
         match c {
-            '\\' if chars.peek() == Some(&'|') => {
-                // 转义竖线：还原成普通竖线（输出时统一再转义一次）
+            '|' if slashes % 2 == 1 => {
+                // 格内竖线：吃掉紧挨它的那一个转义反斜杠，还原成普通竖线
+                // （输出时统一再转义一次）；更早的反斜杠对保留原样。
+                current.pop();
                 current.push('|');
-                chars.next();
                 slashes = 0;
             }
-            '|' if slashes.is_multiple_of(2) => {
+            '|' => {
                 cells.push(current.trim().to_owned());
                 current.clear();
                 slashes = 0;
             }
-            c => {
-                current.push(c);
-                slashes = if c == '\\' { slashes + 1 } else { 0 };
+            '\\' => {
+                current.push('\\');
+                slashes += 1;
+            }
+            other => {
+                current.push(other);
+                slashes = 0;
             }
         }
     }
@@ -352,9 +359,36 @@ fn split_quoted_row(line: &str, delim: char) -> Vec<String> {
     cells
 }
 
-/// 格内内容转义：竖线会劈开表格，统一转成反斜杠加竖线。
+/// 格内内容转义：竖线转成反斜杠加竖线，保证它不被劈列。
+///
+/// Markdown 按连续反斜杠串的**奇偶**判转义：格内字面量若在竖线前本来就有一串
+/// 反斜杠，只给竖线补一个 `\` 会让总数变成偶数（1 个变 2 个）⇒ 预览侧读成
+/// 「转义反斜杠＋真分列」，表头多一格、与分隔行不等，整张表不再成表。因此紧贴
+/// 竖线的那串反斜杠要逐个翻倍，让竖线前始终是奇数个；其它位置的反斜杠（如
+/// 行内代码里的）原样保留，不擅自改写。
 fn escape_cell(cell: &str) -> String {
-    cell.replace('|', "\\|")
+    let mut out = String::with_capacity(cell.len() + 8);
+    let mut chars = cell.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            // 数完这一整串，只有紧跟竖线时才需要翻倍。
+            let mut run = 1usize;
+            while chars.peek() == Some(&'\\') {
+                chars.next();
+                run += 1;
+            }
+            let before_pipe = chars.peek() == Some(&'|');
+            for _ in 0..run * if before_pipe { 2 } else { 1 } {
+                out.push('\\');
+            }
+        } else if c == '|' {
+            out.push('\\');
+            out.push('|');
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// 拼一行：格间是「竖线+空格」，非末列补到该列列宽，末列不补（同 align 的形状）。
@@ -506,5 +540,48 @@ mod tests {
         assert_eq!(crlf, "a,b\r\n1,2\r\n");
         let no_tail = table_to_delimited("| a | b |\n| --- | --- |\n| 1 | 2 |", ',').unwrap();
         assert_eq!(no_tail, "a,b\n1,2");
+    }
+
+    /// 反斜杠按**连续串的奇偶**判转义（与 `markdown::split_row` 同一口径）：
+    /// 两个反斜杠后跟竖线（`\\|`）是「转义的反斜杠＋真分列」，不是格内竖线。
+    /// 旧实现只要看到反斜杠后紧邻竖线就吞掉竖线、还顺手丢掉一个反斜杠，于是合法的
+    /// 两列表格在导出时被并成一列，正向转换甚至会报 NoDelimiter。
+    #[test]
+    fn even_backslash_run_does_not_escape_the_column_separator() {
+        // 合法的 GFM 两列表格：第一格内容为 a\\（行内渲染 a\），分隔竖线前是两个反斜杠。
+        let table = "|a\\\\|b|\n|---|---|\n|1|2|\n";
+        assert_eq!(
+            table_to_delimited(table, ',').unwrap(),
+            "a\\\\,b\n1,2\n",
+            "偶数字符的反斜杠不转义竖线：表头必须仍是两格"
+        );
+        // 正面对照：奇数（1 个、3 个）反斜杠时竖线确实是格内字符，导出还原为普通竖线。
+        let odd1 = "|a\\|b|c|\n|---|---|\n|1|2|\n";
+        assert_eq!(table_to_delimited(odd1, ',').unwrap(), "a|b,c\n1,2\n");
+        let odd3 = "|a\\\\\\|b|c|\n|---|---|\n|1|2|\n";
+        assert_eq!(table_to_delimited(odd3, ',').unwrap(), "a\\\\|b,c\n1,2\n");
+        // 正向：分隔文本里 `\\|` 是「转义反斜杠＋分列」，两张表都该认成两列。
+        let pipe_text = "a\\\\|b\nc|d\n";
+        let md = to_markdown_table(pipe_text).expect("两行都含真分列竖线");
+        assert_eq!(md, "| a\\\\ | b |\n| --- | --- |\n| c   | d |\n");
+        // CSV/TSV 的格内字面量「反斜杠紧贴竖线」：转义竖线时若不先处理已有反斜杠，
+        // 产出的两个反斜杠加竖线会被 Markdown 按偶数串读成真分列 ⇒ 表头多一格、
+        // 与分隔行不等 ⇒ 整张表连预览都不成表。
+        let tsv = "a\\|b\tc\nx\ty\n";
+        let md = to_markdown_table(tsv).expect("制表符分隔两列");
+        let blocks = crate::markdown::parse_markdown(&md);
+        assert_eq!(blocks.len(), 1, "产出必须仍是一张可解析的表：{md:?}");
+        let crate::markdown::MdBlock::Table { header, .. } = &blocks[0] else {
+            panic!("产出不是表格：{md:?}");
+        };
+        let texts: Vec<String> = header
+            .iter()
+            .map(|cell| cell.iter().map(|s| s.text.as_str()).collect())
+            .collect();
+        assert_eq!(
+            texts,
+            vec!["a\\|b".to_owned(), "c".to_owned()],
+            "格内字面反斜杠+竖线必须原样保留：{md:?}"
+        );
     }
 }
