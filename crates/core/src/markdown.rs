@@ -2611,8 +2611,10 @@ fn url_boundary_ok(prev: Option<char>) -> bool {
 ///
 /// * 本体只走 **ASCII 可打印**字符——「见 https://x.com/a，谢谢」那个 `，` 必须收尾，
 ///   中文正文里粘 URL 的人不会替你把标点转义；
-/// * 行尾句读（`.` `,` `;` `:` `!` `?` `'` `"`）不算进链接；右括号按**配对**算，
-///   所以「(https://x.com/a)」里最后一个 `)` 是外面的括号，而 `…/a_(b)` 的那个留着；
+/// * 行尾裁剪按 GFM 的 extended autolink path validation 反复向里收：行尾的
+///   `?` `!` `.` `,` `:` `*` `_` `~` 不算进链接；仅在以 `)` 收尾时按整串左右括号
+///   总数裁掉多出来的右括号（不在结尾的 `)` 照常保留）；以 `;` 收尾且形似实体引用
+///   （`&` + 一个以上字母数字 + `;`）时把整段 `&…;` 排除在链接外；
 /// * `www.` 没有 scheme，交出去的目标补 `https://`（点开的必须是能打开的地址），
 ///   但**显示文本保持原样**。
 fn bare_url(s: &str) -> Option<(usize, String)> {
@@ -2621,7 +2623,6 @@ fn bare_url(s: &str) -> Option<(usize, String)> {
         return None;
     }
     let mut end = 0usize;
-    let mut parens = 0usize;
     while end < s.len() {
         let c = s[end..].chars().next()?;
         if !c.is_ascii()
@@ -2630,23 +2631,38 @@ fn bare_url(s: &str) -> Option<(usize, String)> {
         {
             break;
         }
-        match c {
-            '(' => parens += 1,
-            // 没有配对的左括号 ⇒ 这根右括号不属于链接本体
-            ')' if parens == 0 => break,
-            ')' => parens -= 1,
-            _ => {}
-        }
         end += c.len_utf8();
     }
-    // 本体到这里全是 ASCII（非 ASCII 已 break），按字节回退安全
-    while end > 0
-        && matches!(
-            s.as_bytes()[end - 1],
-            b'.' | b',' | b';' | b':' | b'!' | b'?' | b'\'' | b'"'
-        )
-    {
-        end -= 1;
+    // 本体到这里全是 ASCII（非 ASCII 已 break），按字节回退安全。GFM 的行尾校验
+    // 是反复向里收的：去掉一个标点、括号或实体尾巴后，新的行尾继续接受同一套判据。
+    loop {
+        let &last = s.as_bytes()[..end].last()?;
+        match last {
+            b'?' | b'!' | b'.' | b',' | b':' | b'*' | b'_' | b'~' => end -= 1,
+            b')' => {
+                let body = &s.as_bytes()[..end];
+                let closes = body.iter().filter(|&&b| b == b')').count();
+                let opens = body.iter().filter(|&&b| b == b'(').count();
+                if closes > opens {
+                    end -= 1;
+                } else {
+                    break;
+                }
+            }
+            b';' => {
+                // `&` + 一个以上字母数字 + `;` 形似实体引用 ⇒ 整段 `&…;` 排除
+                let mut amp = end - 1;
+                while amp > 0 && s.as_bytes()[amp - 1].is_ascii_alphanumeric() {
+                    amp -= 1;
+                }
+                if amp < end - 1 && amp > 0 && s.as_bytes()[amp - 1] == b'&' {
+                    end = amp - 1;
+                } else {
+                    break;
+                }
+            }
+            _ => break,
+        }
     }
     if end == 0 {
         return None;
@@ -4497,6 +4513,130 @@ mod tests {
         // 对照：Unicode 默认折叠不把无点 ı 并入 i/I（commonmark.js 的大写化会）。
         assert!(links("[ı]\n\n[I]: /url").is_empty(), "ı 不匹配 I");
         assert!(links("[i]\n\n[ı]: /url").is_empty(), "i 不匹配 ı");
+    }
+    /// GFM 扩展自动链接的行尾校验（path validation）：行尾 `? ! . , : * _ ~` 裁掉；
+    /// 仅当以 `)` 收尾时按整串左右括号总数裁掉多出来的右括号；以 `;` 收尾且形似
+    /// 实体引用（`&`+字母数字+`;`）时把整段 `&…;` 排除在链接外；去掉后再继续校验。
+    /// 旧 bare_url 只裁 `.,;:!?'"` 且见到未配对的 `)` 就在中途断开 ⇒ 行尾 `_`/`*`/`~`
+    /// 被吞进链接、`&hl;` 只吐出 `;`、`(business))+ok` 从 `)` 处截断、`a)b` 被截成 `a`。
+    #[test]
+    fn bare_url_trailing_validation_follows_gfm() {
+        let links = |src: &str| -> Vec<(String, String)> {
+            inline_with(src, &LinkDefs::default())
+                .into_iter()
+                .filter(|s| s.is_link())
+                .map(|s| (s.text, s.link.unwrap_or_default()))
+                .collect()
+        };
+        let texts = |src: &str| spans_text(&inline_with(src, &LinkDefs::default()));
+        let u = |s: &str| s.to_owned();
+        // 规范例 624 的两条既有行为。
+        assert_eq!(
+            links("Visit www.commonmark.org."),
+            vec![(u("www.commonmark.org"), u("https://www.commonmark.org"))]
+        );
+        assert_eq!(
+            links("Visit www.commonmark.org/a.b."),
+            vec![(
+                u("www.commonmark.org/a.b"),
+                u("https://www.commonmark.org/a.b")
+            )]
+        );
+        // 规范例 625：以 `)` 收尾时按整串括号总数裁。
+        assert_eq!(
+            links("www.google.com/search?q=Markup+(business)"),
+            vec![(
+                u("www.google.com/search?q=Markup+(business)"),
+                u("https://www.google.com/search?q=Markup+(business)")
+            )]
+        );
+        assert_eq!(
+            links("www.google.com/search?q=Markup+(business)))"),
+            vec![(
+                u("www.google.com/search?q=Markup+(business)"),
+                u("https://www.google.com/search?q=Markup+(business)")
+            )]
+        );
+        assert_eq!(
+            links("(www.google.com/search?q=Markup+(business))"),
+            vec![(
+                u("www.google.com/search?q=Markup+(business)"),
+                u("https://www.google.com/search?q=Markup+(business)")
+            )]
+        );
+        assert_eq!(
+            texts("(www.google.com/search?q=Markup+(business))"),
+            "(www.google.com/search?q=Markup+(business))"
+        );
+        // 规范例 626：只有内部括号、不以 `)` 收尾时不做特殊裁剪。
+        assert_eq!(
+            links("www.google.com/search?q=(business))+ok"),
+            vec![(
+                u("www.google.com/search?q=(business))+ok"),
+                u("https://www.google.com/search?q=(business))+ok")
+            )]
+        );
+        assert_eq!(
+            links("https://x.com/a)b"),
+            vec![(u("https://x.com/a)b"), u("https://x.com/a)b"))],
+            "不在结尾的 `)` 照常保留"
+        );
+        // 规范例 627：以 `;` 收尾且形似实体引用时整段 `&…;` 排除在链接外。
+        assert_eq!(
+            links("www.google.com/search?q=commonmark&hl;"),
+            vec![(
+                u("www.google.com/search?q=commonmark"),
+                u("https://www.google.com/search?q=commonmark")
+            )]
+        );
+        assert_eq!(
+            texts("www.google.com/search?q=commonmark&hl;"),
+            "www.google.com/search?q=commonmark&hl;"
+        );
+        assert_eq!(
+            links("https://x.com/?a=1&amp;"),
+            vec![(u("https://x.com/?a=1"), u("https://x.com/?a=1"))],
+            "合法实体的 `&amp;` 整段排除，随后按普通正文解码成 &"
+        );
+        assert_eq!(texts("https://x.com/?a=1&amp;"), "https://x.com/?a=1&");
+        // 对照：不以 `;` 收尾的实体仍是 URL 内部内容，目标按既有口径解实体。
+        assert_eq!(
+            links("https://x.com/?a=1&amp;b=2"),
+            vec![(u("https://x.com/?a=1&amp;b=2"), u("https://x.com/?a=1&b=2"))]
+        );
+        // 行尾 `_`/`*`/`~` 不并入；内部的照常保留。
+        assert_eq!(
+            links("www.example.com/a_"),
+            vec![(u("www.example.com/a"), u("https://www.example.com/a"))]
+        );
+        assert_eq!(
+            links("www.example.com/a*"),
+            vec![(u("www.example.com/a"), u("https://www.example.com/a"))]
+        );
+        assert_eq!(
+            links("www.example.com/a~"),
+            vec![(u("www.example.com/a"), u("https://www.example.com/a"))]
+        );
+        assert_eq!(
+            links("https://x.com/a_b_"),
+            vec![(u("https://x.com/a_b"), u("https://x.com/a_b"))]
+        );
+        assert_eq!(texts("https://x.com/a_b_"), "https://x.com/a_b_");
+        assert_eq!(texts("www.example.com/a*"), "www.example.com/a*");
+        assert_eq!(texts("www.example.com/a~"), "www.example.com/a~");
+        // 行尾 `;` 不是实体形状时保留（GFM 只裁实体样式的分号）。
+        assert_eq!(
+            links("https://x.com/a;"),
+            vec![(u("https://x.com/a;"), u("https://x.com/a;"))]
+        );
+        // 规范例 628：`<` 立即结束自动链接。
+        assert_eq!(
+            links("www.commonmark.org/he<lp"),
+            vec![(
+                u("www.commonmark.org/he"),
+                u("https://www.commonmark.org/he")
+            )]
+        );
     }
     /// HTML 标签**除了 `<br>`** 都按字面量（本解析器不渲 HTML）。`<br>` 单独立出来
     /// 是因为它是「换行」而不是一种样式，见 `br_tags_become_line_breaks`。
