@@ -459,16 +459,24 @@ fn parse_lines(
             let forced = forced_from.is_some_and(|from| i >= from);
             let next = lines[i].trim();
             if !forced {
-                // 下划线优先于分隔线：`正文\n---` 是二级标题，不是「段落＋横线」
-                if let Some(level) = setext_level(next) {
-                    if !paragraph.contains(HARD_BREAK) {
-                        setext = Some(level);
-                        i += 1;
+                if next.is_empty() {
+                    break;
+                }
+                // 缩进 ≥4 的行不能另起块：CommonMark 里缩进代码与缩进行里的标题/列表/
+                // 引用/分隔线/表格记号都只是段落的懒续行（`foo\n    # h` 是一段两行，
+                // 不是段落＋标题）；缩进的 setext 下划线同样不成立。制表符按 4 列算。
+                if indent_cols(lines[i]) < 4 {
+                    // 下划线优先于分隔线：`正文\n---` 是二级标题，不是「段落＋横线」
+                    if let Some(level) = setext_level(next) {
+                        if !paragraph.contains(HARD_BREAK) {
+                            setext = Some(level);
+                            i += 1;
+                            break;
+                        }
+                    }
+                    if starts_new_block(lines, i, is_def) {
                         break;
                     }
-                }
-                if next.is_empty() || starts_new_block(lines, i, is_def) {
-                    break;
                 }
             }
             paragraph.push(line_break_kind(prev_raw));
@@ -3824,6 +3832,99 @@ mod tests {
         assert_eq!(kinds("para\n    code"), vec!["paragraph"]);
         assert_eq!(kinds("- item\n    - sub"), vec!["list", "list"]);
         assert_eq!(kinds("> q\n    code"), vec!["quote"]);
+    }
+
+    /// 段落后的缩进行（≥4 列或 Tab）只是懒续行：里面的 `#` 标题、列表记号、`>` 引用、
+    /// 分隔线、setext 下划线、表格和 HTML 注释都不能另起块（对照 cmark-gfm）。
+    /// 改前 `foo\n    # h` 成段落＋标题、`foo\n    - item` 成段落＋列表、
+    /// `foo\n    ---` 被拼成 setext 二级标题、`foo\n    | a | b |\n    | - | - |` 成表。
+    #[test]
+    fn indented_lines_after_a_paragraph_are_lazy_continuations() {
+        let para = |src: &str| -> Vec<MdSpan> {
+            let blocks = parse_markdown(src);
+            assert_eq!(blocks.len(), 1, "{src:?}：应只有一段：{blocks:?}");
+            match &blocks[0] {
+                MdBlock::Paragraph { spans } => spans.clone(),
+                other => panic!("{src:?}：期望段落：{other:?}"),
+            }
+        };
+        for (src, text) in [
+            ("foo\n    # h\n", "foo # h"),
+            ("foo\n    - item\n", "foo - item"),
+            ("foo\n    1. item\n", "foo 1. item"),
+            ("foo\n    > q\n", "foo > q"),
+            ("foo\n    ---\n", "foo ---"),
+            ("foo\n    ***\n", "foo ***"),
+            ("foo\n    ===\n", "foo ==="),
+            (
+                "foo\n    | a | b |\n    | - | - |\n",
+                "foo | a | b | | - | - |",
+            ),
+            ("foo\n\t- item\n", "foo - item"),
+            ("foo\n\t# h\n", "foo # h"),
+            ("foo\n    <!-- c -->\n", "foo <!-- c -->"),
+            ("foo\n    <div>\n", "foo <div>"),
+            ("foo\n    ---\nbar\n", "foo --- bar"),
+        ] {
+            assert_eq!(spans_text(&para(src)), text, "{src:?}");
+        }
+        // 续行里的行内语法照常解析：三反引号代码段与强调可跨行。
+        let code_spans = para("foo\n    ```\n    code\n    ```\n");
+        assert_eq!(spans_text(&code_spans), "foo code");
+        assert!(
+            code_spans
+                .iter()
+                .any(|s| s.style == MD_CODE && s.text == "code"),
+            "{code_spans:?}"
+        );
+        let bold = para("foo\n    **bold**\n");
+        assert_eq!(spans_text(&bold), "foo bold");
+        assert!(
+            bold.iter().any(|s| s.style == MD_BOLD && s.text == "bold"),
+            "{bold:?}"
+        );
+        // 引用内的段落同理（去栏之后走同一份段落判据）。
+        assert_eq!(
+            quote_reading(&parse_markdown("> foo\n>     # h\n")[0]),
+            (1, vec![("paragraph", "foo # h".to_owned())])
+        );
+        // 正面对照：0–3 格的标题/列表仍能打断段落；空行或非段落块之后的缩进行是代码。
+        let three_heading = parse_markdown("foo\n   # h\n");
+        assert!(
+            matches!(&three_heading[0], MdBlock::Paragraph { spans } if spans_text(spans) == "foo")
+        );
+        assert!(
+            matches!(&three_heading[1], MdBlock::Heading { level: 1, spans } if spans_text(spans) == "h")
+        );
+        let three_list = parse_markdown("foo\n   - item\n");
+        assert!(matches!(&three_list[0], MdBlock::Paragraph { .. }));
+        assert!(
+            matches!(&three_list[1], MdBlock::ListItem { spans, .. } if spans_text(spans) == "item")
+        );
+        let after_blank = parse_markdown("foo\n\n    # h\n");
+        assert!(matches!(&after_blank[0], MdBlock::Paragraph { .. }));
+        assert!(matches!(&after_blank[1], MdBlock::CodeBlock { lines, .. }
+                if lines == &vec!["# h".to_owned()]));
+        let after_heading = parse_markdown("# h\n    # h2\n");
+        assert!(matches!(&after_heading[0], MdBlock::Heading { .. }));
+        assert!(matches!(&after_heading[1], MdBlock::CodeBlock { lines, .. }
+                if lines == &vec!["# h2".to_owned()]));
+        let after_setext = parse_markdown("foo\n---\n    code\n");
+        assert!(matches!(
+            &after_setext[0],
+            MdBlock::Heading { level: 2, .. }
+        ));
+        assert!(matches!(&after_setext[1], MdBlock::CodeBlock { lines, .. }
+                if lines == &vec!["code".to_owned()]));
+        let indented_after_blank = parse_markdown("foo\n\n    | a | b |\n    | - | - |\n");
+        assert!(matches!(
+            &indented_after_blank[0],
+            MdBlock::Paragraph { .. }
+        ));
+        assert!(
+            matches!(&indented_after_blank[1], MdBlock::CodeBlock { lines, .. }
+                if lines == &vec!["| a | b |".to_owned(), "| - | - |".to_owned()])
+        );
     }
 
     /// 闭栏长度要 ≥ 开栏长度：` ```` ` 里放 ` ``` ` 是教 Markdown 的文档最常见的写法，
