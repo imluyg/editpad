@@ -2162,24 +2162,123 @@ fn find_bracket(s: &str) -> Option<usize> {
     None
 }
 
-/// `(` 已剥掉之后，找配对的 `)`（允许一层嵌套），返回其字节偏移。
+/// `(` 已剥掉之后，找配对的 `)`，返回其字节偏移。
+///
+/// 先按 CommonMark 的形状取出目标与可选标题，再找链接自己的收口：
+/// 尖括号目标 `<…>` 里的 `)` 属于路径（不是层级）；引号标题 `"…"`/`'…'` 里的
+/// `)` 属于标题；无标题时悬空目标只按平衡括号数层级。旧实现把所有 `)` 一律当层级，
+/// 于是带 `)` 的本地路径整条不成链、带 `)` 的标题让链接提前收口并留下 `")` 尾巴。
 fn find_paren(s: &str) -> Option<usize> {
-    let mut depth = 1usize;
-    let mut offset = 0usize;
-    for ch in s.chars() {
-        match ch {
-            '(' => depth += 1,
-            ')' => {
-                depth -= 1;
+    let mut i = 0usize;
+    while let Some(c) = s[i..].chars().next() {
+        if !c.is_whitespace() {
+            break;
+        }
+        i += c.len_utf8();
+    }
+    if s[i..].starts_with('<') {
+        let end = s[i + 1..].find('>')?;
+        i += 1 + end + 1;
+    } else {
+        let mut depth = 0usize;
+        while i < s.len() {
+            let Some(c) = s[i..].chars().next() else {
+                break;
+            };
+            if c == '(' {
+                depth += 1;
+            } else if c == ')' {
                 if depth == 0 {
-                    return Some(offset);
+                    return Some(i);
+                }
+                depth -= 1;
+            } else if c.is_whitespace() && depth == 0 {
+                break;
+            }
+            i += c.len_utf8();
+        }
+        if depth != 0 {
+            return None;
+        }
+    }
+    while let Some(c) = s[i..].chars().next() {
+        if !c.is_whitespace() {
+            break;
+        }
+        i += c.len_utf8();
+    }
+    let c = s[i..].chars().next()?;
+    match c {
+        ')' => Some(i),
+        c if c == '"' || c == '\'' => {
+            let quote = c;
+            i += quote.len_utf8();
+            let mut closed = false;
+            while i < s.len() {
+                let ch = s[i..].chars().next()?;
+                if ch == '\\' {
+                    i += ch.len_utf8();
+                    if i < s.len() {
+                        let escaped = s[i..].chars().next()?;
+                        i += escaped.len_utf8();
+                    }
+                    continue;
+                }
+                i += ch.len_utf8();
+                if ch == quote {
+                    closed = true;
+                    break;
                 }
             }
-            _ => {}
+            if !closed {
+                return None;
+            }
+            while let Some(w) = s[i..].chars().next() {
+                if !w.is_whitespace() {
+                    break;
+                }
+                i += w.len_utf8();
+            }
+            match s[i..].chars().next() {
+                Some(')') => Some(i),
+                _ => None,
+            }
         }
-        offset += ch.len_utf8();
+        '(' => {
+            let mut title_depth = 0usize;
+            while i < s.len() {
+                let ch = s[i..].chars().next()?;
+                if ch == '(' {
+                    title_depth += 1;
+                } else if ch == ')' {
+                    title_depth -= 1;
+                    if title_depth == 0 {
+                        i += ch.len_utf8();
+                        while let Some(w) = s[i..].chars().next() {
+                            if !w.is_whitespace() {
+                                break;
+                            }
+                            i += w.len_utf8();
+                        }
+                        return match s[i..].chars().next() {
+                            Some(')') => Some(i),
+                            _ => None,
+                        };
+                    }
+                } else if ch == '\\' {
+                    i += ch.len_utf8();
+                    if i < s.len() {
+                        let escaped = s[i..].chars().next()?;
+                        i += escaped.len_utf8();
+                    }
+                    continue;
+                }
+                i += ch.len_utf8();
+            }
+            None
+        }
+        _ => None,
     }
-    None
 }
 
 /// `(https://a "标题")` → `Some("https://a")`；空目标 ⇒ `None`（按字面量）。
@@ -3443,6 +3542,47 @@ mod tests {
             vec![("带标题".to_owned(), "https://e.io".to_owned())]
         );
         assert_eq!(inline("[空](<>)"), vec![MdSpan::plain("[空](<>)")]);
+    }
+
+    /// 找链接的闭合 `)` 不能把「目标里的括号」和「标题里的括号」都当层级：
+    /// 尖括号目标中的 `)` 是目标内容，引号标题里的 `)` 是标题内容。旧 find_paren
+    /// 无条件计数所有括号 ⇒ `<C:/Docs/1) 引言.md>` 提前收口且无闭合 `>`（整条不成链），
+    /// 带 `)` 的标题则让链接在标题中间结束、后面的 `")` 泄漏成正文。
+    #[test]
+    fn parens_inside_link_titles_and_angle_targets_do_not_end_the_link() {
+        let linked = |src: &str| -> Vec<(String, String)> {
+            inline(src)
+                .into_iter()
+                .filter(|s| s.is_link())
+                .map(|s| (s.text, s.link.unwrap_or_default()))
+                .collect()
+        };
+        assert_eq!(
+            linked("[文档](<C:/Docs/1) 引言.md>)"),
+            vec![("文档".to_owned(), "C:/Docs/1) 引言.md".to_owned())],
+            "尖括号目标里的 ) 属于目标，不能提前结束链接"
+        );
+        let title_with_paren = r#"[网址](https://e.io/a "备注 )")"#;
+        assert_eq!(
+            inline(title_with_paren),
+            vec![MdSpan {
+                text: "网址".into(),
+                style: MD_LINK,
+                link: Some("https://e.io/a".into()),
+            }],
+            "双引号标题里的 ) 不能让链接提前收口并留下尾巴"
+        );
+        let angle_title = r#"[网址](<https://e.io/a b> "备注 )")"#;
+        assert_eq!(
+            linked(angle_title),
+            vec![("网址".to_owned(), "https://e.io/a b".to_owned())]
+        );
+        assert_eq!(spans_text(&inline(angle_title)), "网址", "不得留下尾巴");
+        // 对照：目标自身的平衡括号仍留在目标里。
+        assert_eq!(
+            linked("[维基](https://e.io/a_(b))"),
+            vec![("维基".to_owned(), "https://e.io/a_(b)".to_owned())]
+        );
     }
 
     /// 裸 URL 也是链接（GFM 的 autolink literal）。改前粘贴进来的 `https://…` 只是普通文字，
