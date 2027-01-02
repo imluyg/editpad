@@ -2107,6 +2107,8 @@ fn angle_at(text: &str, i: usize) -> Option<(&str, usize)> {
 
 /// 一层行内扫描：`base` 继承自外层标记（嵌套样式），`link` 是所在链接的目标。
 fn parse_inline(text: &str, base: u8, link: Option<&str>, out: &mut Vec<MdSpan>, defs: &LinkDefs) {
+    let elem_start = out.len();
+    let mut delims: Vec<EmphDelim> = Vec::new();
     let mut lit = String::new();
     macro_rules! flush {
         () => {
@@ -2243,18 +2245,10 @@ fn parse_inline(text: &str, base: u8, link: Option<&str>, out: &mut Vec<MdSpan>,
             }
         }
 
-        // 强调：`*`/`_`（粗／斜）、`~`（删除线），**必须找到闭栏**
-        if matches!(c, '*' | '_' | '~') {
+        // 删除线 `~`：仍按“往后找第一个合格闭栏”递归配对（`*`/`_` 改走末尾的定界符栈）
+        if c == '~' {
             let run = run_len(&text[i..], c);
-            let opts: &[(u8, usize)] = if c == '~' {
-                &[(MD_STRIKE, 2)]
-            } else if run >= 3 {
-                &[(MD_BOLD | MD_ITALIC, 3), (MD_BOLD, 2), (MD_ITALIC, 1)]
-            } else if run == 2 {
-                &[(MD_BOLD, 2), (MD_ITALIC, 1)]
-            } else {
-                &[(MD_ITALIC, 1)]
-            };
+            let opts: &[(u8, usize)] = &[(MD_STRIKE, 2)];
             let mut opened = false;
             for &(style, len) in opts {
                 if run < len {
@@ -2301,10 +2295,144 @@ fn parse_inline(text: &str, base: u8, link: Option<&str>, out: &mut Vec<MdSpan>,
             continue;
         }
 
+        // `*`/`_`：先按原文记下定界符串与贴边属性，整段扫完再按 CommonMark 的
+        // 定界符栈（rule of 3、最近合格开栏、每次至多取 2 个）统一配对。
+        // 旧实现边扫边贪心配对，看不到后文：`*foo**bar**baz*` 整段只成一层斜体、
+        // `**foo *bar** baz*` 找不到能与后文 `**` 互配的开栏。
+        if matches!(c, '*' | '_') {
+            let run = run_len(&text[i..], c);
+            let prev = text[..i].chars().next_back();
+            let next = text[i + run..].chars().next();
+            let can_open = can_open_emphasis(c, prev, next);
+            let can_close = can_close_emphasis(c, prev, next);
+            flush!();
+            let idx = out.len() - elem_start;
+            out.push(MdSpan {
+                text: text[i..i + run].to_owned(),
+                style: base,
+                link: link.map(str::to_owned),
+            });
+            if can_open || can_close {
+                delims.push(EmphDelim {
+                    idx,
+                    ch: c,
+                    count: run,
+                    orig: run,
+                    can_open,
+                    can_close,
+                    active: true,
+                });
+            }
+            i += run;
+            continue;
+        }
+
         lit.push(c);
         i += c_len;
     }
     flush!();
+    if !delims.is_empty() {
+        resolve_emphasis(out, elem_start, &mut delims);
+    }
+}
+
+/// 一枚强调定界符串在栈里留下的记录（`idx` 相对本次 `parse_inline` 的起始位置）。
+/// `orig` 保留原始串长给 CommonMark 的 rule of 3 用；`count` 是还没配掉的字符数。
+struct EmphDelim {
+    idx: usize,
+    ch: char,
+    count: usize,
+    orig: usize,
+    can_open: bool,
+    can_close: bool,
+    active: bool,
+}
+
+/// CommonMark 过程（规范「强调与加粗」的算法）里 `processEmphasis` 的等价实现：
+/// 从前往后找闭栏，向回找最近的、同种、仍可开栏且不受 rule of 3 禁止的串；
+/// 双方都剩 ≥2 个时取 2 个成粗体，否则取 1 个成斜体。配上的那一对把中间**所有**
+/// 样式位都或上粗/斜（嵌套按位累积），中间定界符从栈上摘掉（余下的字面星号仍留在
+/// 原位并继承外层样式），两端各按剩余个数留下字面量。没配上的串原样保留为字面量。
+/// 旧实现边扫边按 3/2/1 贪心递归，不知道后文、也没有 rule of 3，
+/// `*foo**bar**baz*`、`***foo**bar*`、`****a****` 等一律与参考实现不同。
+fn resolve_emphasis(spans: &mut Vec<MdSpan>, elem_start: usize, delims: &mut [EmphDelim]) {
+    let mut closer = 0usize;
+    while closer < delims.len() {
+        if !delims[closer].active || !delims[closer].can_close || delims[closer].count == 0 {
+            closer += 1;
+            continue;
+        }
+        let ch = delims[closer].ch;
+        let closer_can_open = delims[closer].can_open;
+        let closer_orig = delims[closer].orig;
+        let mut opener: Option<usize> = None;
+        for oi in (0..closer).rev() {
+            if !delims[oi].active || delims[oi].count == 0 || delims[oi].ch != ch {
+                continue;
+            }
+            if !delims[oi].can_open {
+                continue;
+            }
+            // rule of 3：两串都能当开/闭栏时，若它们的**原始**长度和是 3 的倍数，
+            // 而闭栏自身长度不是 3 的倍数，则不许互配（`**foo*bar*` 里 `**` 不能
+            // 被 `*` 收口，`*foo*bar*` 却可以）。
+            let odd_match = (closer_can_open || delims[oi].can_close)
+                && !closer_orig.is_multiple_of(3)
+                && (delims[oi].orig + closer_orig).is_multiple_of(3);
+            if !odd_match {
+                opener = Some(oi);
+                break;
+            }
+        }
+        let Some(oi) = opener else {
+            // 找不到开栏：这个闭栏以后也不会再配到更靠前的开栏；若它自己还能开栏
+            // 就留在栈上当开栏候选，否则直接摘掉。
+            if !closer_can_open {
+                delims[closer].active = false;
+            }
+            closer += 1;
+            continue;
+        };
+        let use_delims = if delims[oi].count >= 2 && delims[closer].count >= 2 {
+            2
+        } else {
+            1
+        };
+        let style = if use_delims == 2 { MD_BOLD } else { MD_ITALIC };
+        let open_rel = delims[oi].idx;
+        let close_rel = delims[closer].idx;
+        delims[oi].count -= use_delims;
+        delims[closer].count -= use_delims;
+        let open_idx = elem_start + open_rel;
+        let close_idx = elem_start + close_rel;
+        for span in &mut spans[open_idx + 1..close_idx] {
+            span.style |= style;
+        }
+        for d in delims.iter_mut() {
+            if d.active && d.idx > open_rel && d.idx < close_rel {
+                d.active = false;
+            }
+        }
+        if delims[oi].count == 0 {
+            delims[oi].active = false;
+        }
+        if delims[closer].count == 0 {
+            delims[closer].active = false;
+            closer += 1;
+        }
+    }
+    for d in delims.iter() {
+        spans[elem_start + d.idx].text = if d.count == 0 {
+            String::new()
+        } else {
+            d.ch.to_string().repeat(d.count)
+        };
+    }
+    let tail: Vec<MdSpan> = spans
+        .drain(elem_start..)
+        .filter(|s| !s.text.is_empty())
+        .collect();
+    spans.extend(tail);
 }
 
 /// 强调记号的**贴边**（flanking）判据要用到的"标点"＝CommonMark 0.31.2 的
@@ -2432,8 +2560,9 @@ fn flank_punct(c: Option<char>) -> bool {
     c.is_some_and(is_emphasis_punct)
 }
 
-/// 记号串能否**开栏**：`*`／`~` 只要左贴边；`_` 还要求不右贴边（词内 `_` 不开样式，
-/// 所以 `foo_bar_baz` 与 `_词界_斜` 保持字面量——这两格都拿 GitHub 的输出对拍过）。
+/// 记号串能否**开栏**：`*`／`~` 只要左贴边；`_` 按 CommonMark 的 `scanDelims` 还要求
+/// 「不右贴边，或左侧紧邻标点」（词内 `_` 不开样式，所以 `foo_bar_baz` 与 `_词界_斜`
+/// 保持字面量；而两侧都是标点、例如 `._.` 这种 `_` 仍可开闭栏）。
 fn can_open_emphasis(c: char, prev: Option<char>, next: Option<char>) -> bool {
     let left = !flank_ws(next) && (!flank_punct(next) || flank_ws(prev) || flank_punct(prev));
     if !left {
@@ -2441,13 +2570,13 @@ fn can_open_emphasis(c: char, prev: Option<char>, next: Option<char>) -> bool {
     }
     if c == '_' {
         let right = !flank_ws(prev) && (!flank_punct(prev) || flank_ws(next) || flank_punct(next));
-        !right
+        !right || flank_punct(prev)
     } else {
         true
     }
 }
 
-/// 记号串能否**闭栏**（镜像判据；`_` 同样禁词内）。
+/// 记号串能否**闭栏**（镜像判据；`_` 同样禁词内，除非右侧紧邻标点）。
 fn can_close_emphasis(c: char, prev: Option<char>, next: Option<char>) -> bool {
     let right = !flank_ws(prev) && (!flank_punct(prev) || flank_ws(next) || flank_punct(next));
     if !right {
@@ -2455,7 +2584,7 @@ fn can_close_emphasis(c: char, prev: Option<char>, next: Option<char>) -> bool {
     }
     if c == '_' {
         let left = !flank_ws(next) && (!flank_punct(next) || flank_ws(prev) || flank_punct(prev));
-        !left
+        !left || flank_punct(next)
     } else {
         true
     }
@@ -4691,10 +4820,18 @@ mod tests {
             vec![styled("a _ b", MD_ITALIC)],
             "转义下划线是字面量"
         );
+        // 官方参考对 `**a \\** b**` 给的是 `<em><em>a *</em> b</em>*`：反斜杠转义的
+        // 那颗 * 是文字，但紧随其后的未转义 * 仍是真定界符，会先与开栏配成斜体；
+        // 样式位只记粗/斜不记嵌套层数，故是斜体 `a * b` 加尾部字面 `*`。
         assert_eq!(
             inline("**a \\** b**"),
+            vec![styled("a * b", MD_ITALIC), MdSpan::plain("*")],
+            "转义星号是文字，紧随的未转义 * 仍是定界符"
+        );
+        assert_eq!(
+            inline("**a \\*\\* b**"),
             vec![styled("a ** b", MD_BOLD)],
-            "粗体中间的 \\* 与紧随的 * 都是正文"
+            "两颗都转义的星号才是正文，粗体照常"
         );
         assert_eq!(
             inline("~~a \\~~ b~~"),
@@ -4737,6 +4874,147 @@ mod tests {
         );
         // 对照：转义的开栏仍不成样式。
         assert_eq!(inline("\\*a*"), vec![MdSpan::plain("*a*")]);
+    }
+
+    /// 相邻强调串按 CommonMark 的定界符栈配对：rule of 3 禁止原始长度和为 3 的
+    /// 倍数的开闭串互配，最近合格开栏优先，每次至多取 2 个成粗体、否则取 1 个成
+    /// 斜体。旧实现边扫边按 3/2/1 贪心递归，看不到后文、也没有 rule of 3，
+    /// `*foo**bar**baz*` 整段只成一层斜体、`**foo*bar**` 把星号漏进粗体、
+    /// `**foo **bar baz**` 把前两个星号也吞进粗体、`****a****` 留下字面星号。
+    #[test]
+    fn emphasis_delimiters_follow_rule_of_three_and_stack_pairing() {
+        assert_eq!(
+            inline("*foo**bar**baz*"),
+            vec![
+                styled("foo", MD_ITALIC),
+                styled("bar", MD_BOLD | MD_ITALIC),
+                styled("baz", MD_ITALIC),
+            ]
+        );
+        assert_eq!(inline("**foo*bar**"), vec![styled("foo*bar", MD_BOLD)]);
+        assert_eq!(
+            inline("***foo**bar*"),
+            vec![styled("foo", MD_BOLD | MD_ITALIC), styled("bar", MD_ITALIC)]
+        );
+        assert_eq!(
+            inline("foo***bar***baz"),
+            vec![
+                MdSpan::plain("foo"),
+                styled("bar", MD_BOLD | MD_ITALIC),
+                MdSpan::plain("baz"),
+            ]
+        );
+        assert_eq!(
+            inline("*foo _bar* baz_"),
+            vec![styled("foo _bar", MD_ITALIC), MdSpan::plain(" baz_")]
+        );
+        assert_eq!(
+            inline("**foo **bar baz**"),
+            vec![MdSpan::plain("**foo "), styled("bar baz", MD_BOLD)]
+        );
+        assert_eq!(
+            inline("**foo*bar*baz**"),
+            vec![
+                styled("foo", MD_BOLD),
+                styled("bar", MD_BOLD | MD_ITALIC),
+                styled("baz", MD_BOLD),
+            ]
+        );
+        assert_eq!(
+            inline("**foo*bar*"),
+            vec![MdSpan::plain("**foo"), styled("bar", MD_ITALIC)]
+        );
+        assert_eq!(inline("*foo**bar*"), vec![styled("foo**bar", MD_ITALIC)]);
+        assert_eq!(
+            inline("***foo*bar***"),
+            vec![
+                styled("foo", MD_BOLD | MD_ITALIC),
+                styled("bar", MD_BOLD),
+                MdSpan::plain("*"),
+            ]
+        );
+        assert_eq!(
+            inline("*foo**bar***"),
+            vec![styled("foo", MD_ITALIC), styled("bar", MD_BOLD | MD_ITALIC)]
+        );
+        assert_eq!(
+            inline("**foo**bar*"),
+            vec![styled("foo", MD_BOLD), MdSpan::plain("bar*")]
+        );
+        assert_eq!(inline("****a****"), vec![styled("a", MD_BOLD)]);
+        assert_eq!(
+            inline("*****a*****"),
+            vec![styled("a", MD_BOLD | MD_ITALIC)]
+        );
+        assert_eq!(
+            inline("***foo**"),
+            vec![MdSpan::plain("*"), styled("foo", MD_BOLD)]
+        );
+        assert_eq!(
+            inline("*foo***"),
+            vec![styled("foo", MD_ITALIC), MdSpan::plain("**")]
+        );
+        assert_eq!(
+            inline("***foo*"),
+            vec![MdSpan::plain("**"), styled("foo", MD_ITALIC)]
+        );
+        assert_eq!(
+            inline("*foo**bar***baz*"),
+            vec![
+                styled("foo", MD_ITALIC),
+                styled("bar", MD_BOLD | MD_ITALIC),
+                MdSpan::plain("baz*"),
+            ]
+        );
+        assert_eq!(
+            inline("*a **b** c*"),
+            vec![
+                styled("a ", MD_ITALIC),
+                styled("b", MD_BOLD | MD_ITALIC),
+                styled(" c", MD_ITALIC),
+            ]
+        );
+        // 两侧都能开/闭的三串／双串交错：参考给出多层嵌套的 <em>，样式位只记斜体
+        // 不记层数，合并后是整段斜体。
+        assert_eq!(inline("*a **b* c**"), vec![styled("a b c", MD_ITALIC)]);
+        assert_eq!(inline("**a *b** c*"), vec![styled("a b c", MD_ITALIC)]);
+        assert_eq!(
+            inline("***foo*bar**baz***"),
+            vec![
+                styled("foo", MD_BOLD | MD_ITALIC),
+                styled("bar", MD_BOLD),
+                MdSpan::plain("baz***"),
+            ]
+        );
+        assert_eq!(
+            inline("**foo *bar** baz*"),
+            vec![styled("foo bar baz", MD_ITALIC)]
+        );
+        // `_` 的贴边判据含 CommonMark 的标点例外：两侧都是标点时仍可开闭栏；
+        // 纯字母词内的 `_` 仍不开样式。
+        assert_eq!(inline("*_*",), vec![styled("_", MD_ITALIC)]);
+        assert_eq!(inline("_*_"), vec![styled("*", MD_ITALIC)]);
+        assert_eq!(inline("*_foo_*"), vec![styled("foo", MD_ITALIC)]);
+        assert_eq!(
+            inline("._._."),
+            vec![
+                MdSpan::plain("."),
+                styled(".", MD_ITALIC),
+                MdSpan::plain("."),
+            ]
+        );
+        assert_eq!(
+            inline("._a_."),
+            vec![
+                MdSpan::plain("."),
+                styled("a", MD_ITALIC),
+                MdSpan::plain("."),
+            ]
+        );
+        assert_eq!(inline("a*_*b"), vec![MdSpan::plain("a*_*b")]);
+        assert_eq!(inline("a_*_b"), vec![MdSpan::plain("a_*_b")]);
+        assert_eq!(inline("foo_«bar»_"), vec![MdSpan::plain("foo_«bar»_")]);
+        assert_eq!(inline("_«a»_"), vec![styled("«a»", MD_ITALIC)]);
     }
 
     /// 链接（含图片、引用式、自动链接）优先于强调：链接构造里的记号属于标签内容，
