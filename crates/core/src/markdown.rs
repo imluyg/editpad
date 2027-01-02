@@ -225,20 +225,51 @@ pub fn parse_markdown(text: &str) -> Vec<MdBlock> {
     let (defs, is_def) = collect_link_defs(&lines);
     let doc_begin = front_matter_end(&lines).unwrap_or(0);
     let orig: Vec<usize> = (0..lines.len()).collect();
-    let mut blocks = parse_lines(lines.as_slice(), &orig, &defs, &is_def, doc_begin);
+    let mut blocks = parse_lines(lines.as_slice(), &orig, &defs, &is_def, doc_begin, None);
     renumber_ordered_lists(&mut blocks);
     assign_footnotes(&mut blocks, &defs);
     blocks
 }
 
+/// 引用懒续行是否在引用内仍有可续的开放块：段落、非空列表项，或末尾又落在
+/// 这种开放内部块上的嵌套引用。标题、围栏、表格、分隔线、空列表项都不开放。
+fn ends_open_paragraph(blocks: &[MdBlock]) -> bool {
+    match blocks.last() {
+        Some(MdBlock::Paragraph { .. }) => true,
+        Some(MdBlock::ListItem { spans, .. }) => !spans.is_empty(),
+        Some(MdBlock::Quote { blocks, .. }) => ends_open_paragraph(blocks),
+        _ => false,
+    }
+}
+
+/// 无 `>` 的懒续行在什么情况下**不属于**前面的引用段落：空白行，以及缩进
+/// 0–3 格时能另起一块的记号（标题、围栏、分隔线、引用、列表项、HTML 注释）。
+/// 缩进 ≥4 的行不会另起块，只作段落的懒续行（其内部的 `#`/`-`/围栏等记号是文字）；
+/// 表格、链接/脚注定义行、setext 下划线在这里也都不算断点——强制续行会跳过这些判据。
+fn breaks_lazy_quote(line: &str) -> bool {
+    if indent_cols(line) >= 4 {
+        return false;
+    }
+    let t = line.trim();
+    looks_like_fence(line)
+        || heading(t).is_some()
+        || is_rule(t)
+        || quote(line).is_some()
+        || list_item(line).is_some()
+        || is_comment_start(line)
+}
+
 /// 块级主循环。`doc_begin` ＝第一篇正文的起始行（front matter 之后），缩进代码那一支
-/// 用它判断"上面没有正文行可依赖"。
+/// 用它判断"上面没有正文行可依赖"。`forced_from` 是引用懒续行的起点：从该下标起
+/// 的行已在引用层确认是段落文字，只能接到上一段/列表项里，不能再被 setext、
+/// 表格、列表等块级记号重新切走。
 fn parse_lines(
     lines: &[&str],
     orig: &[usize],
     defs: &LinkDefs,
     is_def: &[bool],
     doc_begin: usize,
+    forced_from: Option<usize>,
 ) -> Vec<MdBlock> {
     let mut blocks = Vec::new();
     let mut i = doc_begin;
@@ -309,7 +340,7 @@ fn parse_lines(
             continue;
         }
 
-        if let Some((depth, content)) = quote(lines[i].trim_end()) {
+        if let Some((depth, content)) = quote(lines[i]) {
             // 同深度的连续引用行收在一起**去栏**后交给同一份 parse_lines：引用里的列表、
             // 标题、代码围栏、表格都是真块。`>>` 的深度在这一格收成 depth，
             // 去栏去掉了所有 `>` ⇒ 内部不会再套出第二层 Quote。
@@ -317,7 +348,7 @@ fn parse_lines(
             let mut inner_orig: Vec<usize> = vec![orig[i]];
             i += 1;
             while i < lines.len() {
-                match quote(lines[i].trim_end()) {
+                match quote(lines[i]) {
                     Some((same, next_content)) if same == depth => {
                         inner.push(next_content);
                         inner_orig.push(orig[i]);
@@ -327,23 +358,36 @@ fn parse_lines(
                 }
             }
             // 懒续行：紧跟在 `>` 行后面的普通正文行**仍属于这个引用**（GitHub 把它放进同一个
-            // `<blockquote>`），只在它不是"另起一块"的开头时收进来。改前它掉到引用外面另起一段
-            // ＝写引用时第二行忘了 `>` 就会让引用只剩一行。
-            while i < lines.len() {
-                let t = lines[i].trim();
-                if t.is_empty() || starts_new_block(lines, i, is_def) {
-                    break;
-                }
-                inner.push(t);
-                inner_orig.push(orig[i]);
-                i += 1;
-            }
+            // `<blockquote>`），但只在引用内最后一块仍是开放段落／列表项（或末尾落在开放
+            // 内部的引用）时成立。标题、围栏、表格、分隔线后面没有开放段落可续，不能吞行。
             let no_def = vec![false; inner.len()];
+            let mut quote_blocks = parse_lines(&inner, &inner_orig, defs, &no_def, 0, None);
+            let open = ends_open_paragraph(&quote_blocks);
+            if open {
+                let forced_start = inner.len();
+                while i < lines.len() {
+                    if lines[i].trim().is_empty() || breaks_lazy_quote(lines[i]) {
+                        break;
+                    }
+                    // 只剥行首空白，行尾留给硬换行判据。
+                    inner.push(lines[i].trim_start());
+                    inner_orig.push(orig[i]);
+                    i += 1;
+                }
+                if inner.len() > forced_start {
+                    let no_def2 = vec![false; inner.len()];
+                    // 这些无 `>` 行已经确认是段落文字：重解析时强制它们接在上一段／列表项后，
+                    // 不再按 setext 下划线、表格、缩进或列表记号切块；行内语法仍能跨行配对。
+                    quote_blocks =
+                        parse_lines(&inner, &inner_orig, defs, &no_def2, 0, Some(forced_start));
+                }
+            }
             blocks.push(MdBlock::Quote {
                 depth,
-                blocks: parse_lines(&inner, &inner_orig, defs, &no_def, 0),
+                blocks: quote_blocks,
             });
-            indented_ok = false;
+            // 引用以非开放块收尾时，后面紧跟的缩进行才能起缩进代码块。
+            indented_ok = !open;
             continue;
         }
 
@@ -366,9 +410,12 @@ fn parse_lines(
                     continue;
                 }
                 // 另起一块的开头（标题/围栏/分隔线/表格/引用/下一个列表项/定义行）不吃；
-                // 空过行之后只有缩进够到正文列的那一行还归本项
-                let belongs = !starts_new_block(lines, k, is_def)
-                    && (blanks == 0 || indent_cols(raw) >= item.content_col);
+                // 空过行之后只有缩进够到正文列的那一行还归本项。引用层已确认的懒续行
+                // 必须归本项，不能再被列表标记等拆走。
+                let forced = forced_from.is_some_and(|from| k >= from);
+                let belongs = forced
+                    || (!starts_new_block(lines, k, is_def)
+                        && (blanks == 0 || indent_cols(raw) >= item.content_col));
                 if !belongs {
                     break;
                 }
@@ -409,17 +456,20 @@ fn parse_lines(
         i += 1;
         let mut setext: Option<usize> = None;
         while i < lines.len() {
+            let forced = forced_from.is_some_and(|from| i >= from);
             let next = lines[i].trim();
-            // 下划线优先于分隔线：`正文\n---` 是二级标题，不是「段落＋横线」
-            if let Some(level) = setext_level(next) {
-                if !paragraph.contains(HARD_BREAK) {
-                    setext = Some(level);
-                    i += 1;
+            if !forced {
+                // 下划线优先于分隔线：`正文\n---` 是二级标题，不是「段落＋横线」
+                if let Some(level) = setext_level(next) {
+                    if !paragraph.contains(HARD_BREAK) {
+                        setext = Some(level);
+                        i += 1;
+                        break;
+                    }
+                }
+                if next.is_empty() || starts_new_block(lines, i, is_def) {
                     break;
                 }
-            }
-            if next.is_empty() || starts_new_block(lines, i, is_def) {
-                break;
             }
             paragraph.push(line_break_kind(prev_raw));
             paragraph.push_str(lines[i].trim_start());
@@ -3834,6 +3884,216 @@ mod tests {
             quote_reading(&parse_markdown("> - 甲\n接着写\n")[0]).1,
             vec![("item", "甲 接着写".to_owned())],
             "引用里的项也能接懒续行"
+        );
+    }
+
+    /// 引用块的懒续行只在引用内最后一块仍开放时成立（对照 cmark-gfm）：
+    /// * 开放段落／非空列表项后，无 `>` 的下一行仍归引用；缩进 ≥4 的行及 0–3 格
+    ///   的表格、setext 下划线、定义行样式都只是段落文字，不能再被块级判据切走。
+    /// * 引用以标题、围栏、表格、分隔线／空列表项收尾时，无 `>` 的行在引用外另起块；
+    ///   之后紧跟的缩进行该成缩进代码块。
+    /// * 0–3 格缩进的标题、分隔线、围栏、引用、列表项仍能打断懒续行。
+    /// * 懒续行与原引用行在行内解析时是同一段：强调、代码段、链接和硬换行可跨行。
+    #[test]
+    fn quote_lazy_continuation_requires_an_open_paragraph_or_item() {
+        let kinds = |src: &str| -> Vec<&'static str> {
+            parse_markdown(src)
+                .iter()
+                .map(|b| match b {
+                    MdBlock::Paragraph { .. } => "paragraph",
+                    MdBlock::Heading { .. } => "heading",
+                    MdBlock::CodeBlock { .. } => "code",
+                    MdBlock::ListItem { .. } => "list",
+                    MdBlock::Quote { .. } => "quote",
+                    MdBlock::Table { .. } => "table",
+                    MdBlock::Rule => "rule",
+                    MdBlock::Footnotes { .. } => "notes",
+                })
+                .collect()
+        };
+        let inner_spans = |src: &str| -> Vec<MdSpan> {
+            let blocks = parse_markdown(src);
+            let MdBlock::Quote { blocks, .. } = &blocks[0] else {
+                panic!("期望引用块：{blocks:?}");
+            };
+            match &blocks[0] {
+                MdBlock::Paragraph { spans } | MdBlock::ListItem { spans, .. } => spans.clone(),
+                other => panic!("期望段内文本：{other:?}"),
+            }
+        };
+
+        // 开放段落：0–3 格普通文本与 ≥4 格缩进行都留在引用里；缩进行里的块记号是文字。
+        assert_eq!(
+            quote_reading(&parse_markdown("> q\nfoo\n")[0]),
+            (1, vec![("paragraph", "q foo".to_owned())]),
+            "普通懒行归引用段落"
+        );
+        for (src, text) in [
+            ("> q\n    code\n", "q code"),
+            ("> q\n    # h\n", "q # h"),
+            ("> q\n    - item\n", "q - item"),
+            ("> q\n\t- item\n", "q - item"),
+            ("> q\n    ---\n", "q ---"),
+            ("> q\n    ```\n", "q ```"),
+            ("> q\n===\n", "q ==="),
+            ("> q\n    [ref]: /url\n", "q [ref]: /url"),
+        ] {
+            assert_eq!(
+                quote_reading(&parse_markdown(src)[0]),
+                (1, vec![("paragraph", text.to_owned())]),
+                "缩进的块记号与 setext 样式在懒行里只是文字：{src:?}"
+            );
+        }
+        // 表格也不能在引用懒行中间起表；缩进 0–3 格的表格文本同样是段落文字。
+        for src in [
+            "> q\n| a | b |\n| --- | --- |\n",
+            "> q\n   | a | b |\n   | --- | --- |\n",
+        ] {
+            assert_eq!(
+                quote_reading(&parse_markdown(src)[0]),
+                (
+                    1,
+                    vec![("paragraph", "q | a | b | | --- | --- |".to_owned())]
+                ),
+                "表格不能在引用懒行中起表：{src:?}"
+            );
+        }
+
+        // 引用内列表项／嵌套引用仍开放时也接懒行。
+        assert_eq!(
+            quote_reading(&parse_markdown("> - item\nlazy\n")[0]),
+            (1, vec![("item", "item lazy".to_owned())]),
+            "引用里的列表项接普通懒行"
+        );
+        assert_eq!(
+            quote_reading(&parse_markdown("> - item\n    lazy2\n")[0]),
+            (1, vec![("item", "item lazy2".to_owned())]),
+            "引用里的列表项接缩进懒行"
+        );
+        assert_eq!(
+            quote_reading(&parse_markdown("> - item\n    - sub\n")[0]),
+            (1, vec![("item", "item - sub".to_owned())]),
+            "≥4 格缩进的列表记号在懒行里只是列表项正文"
+        );
+        assert_eq!(
+            quote_reading(&parse_markdown("> - a\n> - b\nlazy\n")[0]),
+            (
+                1,
+                vec![("item", "a".to_owned()), ("item", "b lazy".to_owned()),]
+            ),
+            "引用里最后一个列表项才接懒行"
+        );
+        assert_eq!(
+            quote_reading(&parse_markdown("> # h\n> - item\nlazy\n")[0]),
+            (
+                1,
+                vec![
+                    ("heading", "h".to_owned()),
+                    ("item", "item lazy".to_owned()),
+                ]
+            ),
+            "引用内标题后的开放列表项接懒行"
+        );
+        assert_eq!(
+            quote_reading(&parse_markdown("> q\n> - item\nlazy\n")[0]),
+            (
+                1,
+                vec![
+                    ("paragraph", "q".to_owned()),
+                    ("item", "item lazy".to_owned()),
+                ]
+            ),
+            "引用内段落与列表项各自成立，懒行接最后一个列表项"
+        );
+        assert_eq!(
+            quote_reading(&parse_markdown("> > q\nlazy\n")[0]),
+            (2, vec![("paragraph", "q lazy".to_owned())]),
+            "嵌套深度引用仍接懒行"
+        );
+
+        // 引用末尾不是开放段落／列表项：无 `>` 的行在引用外另起块。
+        for (src, expected) in [
+            ("> # h\nlazy\n", vec!["quote", "paragraph"]),
+            ("> # h\n    code\n", vec!["quote", "code"]),
+            ("> q\n> # h\nlazy\n", vec!["quote", "paragraph"]),
+            ("> q\n> # h\n    code\n", vec!["quote", "code"]),
+            ("> q\n> ---\nlazy\n", vec!["quote", "paragraph"]),
+            ("> q\n---\n", vec!["quote", "rule"]),
+            ("> q\n***\n", vec!["quote", "rule"]),
+            ("> q\n```\ncode\n```\n", vec!["quote", "code"]),
+            ("> ---\nlazy\n", vec!["quote", "paragraph"]),
+            ("> ```\n> code\n> ```\nlazy\n", vec!["quote", "paragraph"]),
+            (
+                "> ```\n> code\nlazy\n> ```\n",
+                vec!["quote", "paragraph", "quote"],
+            ),
+            ("> - item\n> # h\nlazy\n", vec!["quote", "paragraph"]),
+            ("> q\n> ```\nlazy\n", vec!["quote", "paragraph"]),
+            ("> - item\n\nlazy\n", vec!["quote", "paragraph"]),
+        ] {
+            assert_eq!(kinds(src), expected, "非开放引用不接懒行：{src:?}");
+        }
+
+        // 0–3 格缩进的块记号仍可打断开放段落的懒续行；≥4 格缩进的不行（上面已证）。
+        for (src, expected) in [
+            ("> q\n# h\n", vec!["quote", "heading"]),
+            ("> q\n   # h\n", vec!["quote", "heading"]),
+            ("> q\n- item\n", vec!["quote", "list"]),
+            ("> q\n   - item\n", vec!["quote", "list"]),
+            ("> - item\n- item2\n", vec!["quote", "list"]),
+        ] {
+            assert_eq!(kinds(src), expected, "块记号打断懒续行：{src:?}");
+        }
+
+        // 跨懒续行的行内语法：样式与文本作为一个段落解析。
+        assert_eq!(
+            inner_spans("> *q\nlazy*\n"),
+            vec![styled("q lazy", MD_ITALIC)],
+            "斜体跨越引用栏与懒行"
+        );
+        assert_eq!(
+            inner_spans("> **q\nlazy**\n"),
+            vec![styled("q lazy", MD_BOLD)],
+            "粗体跨越引用栏与懒行"
+        );
+        assert_eq!(
+            inner_spans("> `q\nlazy`\n"),
+            vec![code("q lazy")],
+            "代码段跨越引用栏与懒行"
+        );
+        assert_eq!(
+            inner_spans("> [q\nlazy](/url)\n"),
+            vec![MdSpan {
+                text: "q lazy".into(),
+                style: MD_LINK,
+                link: Some("/url".into()),
+            }],
+            "链接文字跨越引用栏与懒行"
+        );
+        assert_eq!(
+            inner_spans("> - *q\nlazy*\n"),
+            vec![styled("q lazy", MD_ITALIC)],
+            "引用内列表项的斜体也跨越懒行"
+        );
+        assert_eq!(
+            inner_spans("> > *q\nlazy*\n"),
+            vec![styled("q lazy", MD_ITALIC)],
+            "嵌套引用的斜体也跨越懒行"
+        );
+        assert_eq!(
+            spans_text(&inner_spans("> q\\\nlazy\n")),
+            "q\nlazy",
+            "反斜杠硬换行跨越懒行"
+        );
+        assert_eq!(
+            spans_text(&inner_spans("> q  \nlazy\n")),
+            "q\nlazy",
+            "引用行尾两空格的硬换行跨过懒行"
+        );
+        assert_eq!(
+            spans_text(&inner_spans("> q\nlazy  \nmore\n")),
+            "q lazy\nmore",
+            "懒行自己的行尾两空格也构成硬换行"
         );
     }
 
