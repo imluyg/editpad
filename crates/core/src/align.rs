@@ -9,7 +9,8 @@
 //! - **「是不是分隔符」的判据只有一份**（is_separator_at）：识别（detect_in）与切列
 //!   （split_fields）共用它，所以不会出现「识别成等号却按双等号切开」那种两边各守
 //!   一边的形状。运算符邻接的字符不算分隔符：双等号、大于等于、箭头、协议头、
-//!   逻辑或都原样留在字段里。
+//!   逻辑或都原样留在字段里；竖线还按连续反斜杠串的奇偶认转义（与
+//!   `markdown::split_row` 同口径），Markdown 表头/格内的 `\|` 不算列分隔符。
 //! - **按空行分组、每组各自识别**：同一份文档里并排的表格与键值对用的是两种分隔符，
 //!   一次命令就把两组都整理好（只会用一种分隔符的版本留给 align_columns）。
 //!   分组同时保证并排的两张表互不撑宽。
@@ -306,15 +307,18 @@ fn split_fields(line: &str, delim: char) -> Option<Vec<&str>> {
     let mut start = 0usize;
     let mut found = false;
     let mut prev: Option<char> = None;
+    // 当前字符之前紧邻的连续反斜杠个数：竖线转义按奇偶判定。
+    let mut backslashes = 0usize;
     let mut it = line.char_indices().peekable();
     while let Some((i, c)) = it.next() {
         let next = it.peek().map(|(_, nc)| *nc);
-        if c == delim && is_separator_at(prev, c, next, delim) {
+        if c == delim && is_separator_at(prev, c, next, delim, backslashes) {
             fields.push(&line[start..i]);
             start = i + c.len_utf8();
             found = true;
         }
         prev = Some(c);
+        backslashes = if c == '\\' { backslashes + 1 } else { 0 };
     }
     if !found {
         return None;
@@ -331,15 +335,24 @@ fn split_fields(line: &str, delim: char) -> Option<Vec<&str>> {
 
 /// c 这个位置是不是「结构性分隔符」（而不是运算符/URL 的一部分）。
 ///
-/// 判据只看紧邻两侧的字符——这是刻意的局部判据：不需要理解行内语法，
-/// 也就不会因为某一行写法奇怪而整块判断漂移。
-fn is_separator_at(prev: Option<char>, c: char, next: Option<char>, delim: char) -> bool {
+/// 判据只看紧邻上下文——这是刻意的局部判据：不需要理解行内语法，
+/// 也就不会因为某一行写法奇怪而整块判断漂移。竖线多看一眼紧邻的反斜杠
+/// 连续串（奇偶即可）：Markdown 用 `\|` 在格内写竖线，`\\|` 则是转义的
+/// 反斜杠后跟真分列；只排除 `||` 会把转义竖线也切开，重排后 `\\` 与
+/// `|` 之间被塞进列宽填充空格，转义失效、格内文字变成新列。
+fn is_separator_at(
+    prev: Option<char>,
+    c: char,
+    next: Option<char>,
+    delim: char,
+    backslashes: usize,
+) -> bool {
     if c != delim {
         return false;
     }
     match delim {
-        // 逻辑或是两个字符，不是两列
-        '|' => prev != Some('|') && next != Some('|'),
+        // 逻辑或是两个字符，不是两列；反斜杠按连续串奇偶判转义
+        '|' => backslashes.is_multiple_of(2) && prev != Some('|') && next != Some('|'),
         // 双等号 / 大于等于 / 箭头 / 复合赋值 一律不是分隔符
         '=' => !prev.is_some_and(is_operator_char) && !next.is_some_and(is_operator_char),
         // 双冒号（Rust 路径、C++）与协议头不是分隔符

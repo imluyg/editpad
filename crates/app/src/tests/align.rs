@@ -124,3 +124,52 @@ fn alignment_is_reachable_from_the_command_palette() {
     assert_eq!(row.detail, "—", "无默认键 ⇒ 键位列给占位符");
     assert!(!row.title.trim().is_empty());
 }
+
+/// 对齐命令按竖线切列，但 GFM 表格里的竖线可以用反斜杠转义（按连续反斜杠
+/// 串的奇偶判定，与 markdown::split_row 同口径）。旧实现只排除 `||`，把
+/// `\|` 也当列分隔符：重排时还会在反斜杠与竖线之间插入列宽填充空格，
+/// 转义随之失效、格内后半段被挤成新列，预览里该行格子整体错位/丢字。
+#[test]
+fn aligning_markdown_table_keeps_escaped_pipes_inside_cells() {
+    fn table_cells(text: &str) -> Vec<Vec<String>> {
+        fn row_texts(row: &[Vec<editpad_core::markdown::MdSpan>]) -> Vec<String> {
+            row.iter()
+                .map(|cell| cell.iter().map(|s| s.text.as_str()).collect())
+                .collect()
+        }
+        let blocks = editpad_core::markdown::parse_markdown(text);
+        assert_eq!(blocks.len(), 1, "应仍是一张表：{text:?}");
+        let editpad_core::markdown::MdBlock::Table { header, rows, .. } = &blocks[0] else {
+            panic!("应解析为表格：{text:?}");
+        };
+        let mut all = vec![row_texts(header)];
+        all.extend(rows.iter().map(|row| row_texts(row)));
+        all
+    }
+
+    // 一个反斜杠：竖线是格内字符，表格仍是两列，文本 a | b 原样。
+    let src = "| 项 | 值 |\n| --- | --- |\n| a \\| b | c |\n";
+    let mut app = app_with(src);
+    dispatch(&mut app, Message::Edit(EditOp::AlignColumns));
+    let aligned = app.cur_handle.borrow().doc.to_text();
+    assert_eq!(
+        table_cells(&aligned),
+        table_cells(src),
+        "格内转义竖线不得被当成列分隔符：{aligned:?}"
+    );
+    assert!(
+        aligned.contains("a \\| b"),
+        "转义竖线必须保持紧邻、不能被填充空格劈开：{aligned:?}"
+    );
+
+    // 两个反斜杠：这是转义的反斜杠，后面的竖线是真分列——三列不能被误并成两列。
+    let even = "| 项 | 值 | 说明 |\n| --- | --- | --- |\n| a \\\\| b | c |\n";
+    let mut app = app_with(even);
+    dispatch(&mut app, Message::Edit(EditOp::AlignColumns));
+    let aligned = app.cur_handle.borrow().doc.to_text();
+    assert_eq!(
+        table_cells(&aligned),
+        table_cells(even),
+        "偶数个反斜杠后的竖线仍是真分列：{aligned:?}"
+    );
+}
