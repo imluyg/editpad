@@ -1716,6 +1716,40 @@ fn normalize_label(s: &str) -> String {
     out
 }
 
+/// 链接**标签**（定义行 `[label]:`、引用式的 `[ref]`、shortcut）：从开括号之后扫到
+/// 第一个未转义 `]`，返回它的字节偏移。标签与"链接文字"（`[text](dest)` 允许成对
+/// 嵌套括号）不同：里面**不允许未转义的 `[`**，超过 999 个字符也非法，这两种情况
+/// 返回 `None`。反斜杠转义按 ASCII 标点处理（`\]` 不闭合、`\[` 不算括号），
+/// 不识别行内代码段（标签里反引号只是普通字符）。
+fn link_label_end(s: &str) -> Option<usize> {
+    let mut i = 0usize;
+    let mut chars = 0usize;
+    while i < s.len() {
+        let c = s[i..].chars().next()?;
+        if c == '\\' {
+            i += c.len_utf8();
+            chars += 1;
+            if let Some(next) = s[i..].chars().next() {
+                if is_ascii_punct(next) {
+                    i += next.len_utf8();
+                    chars += 1;
+                }
+            }
+        } else if c == '[' {
+            return None;
+        } else if c == ']' {
+            return (chars <= 999).then_some(i);
+        } else {
+            i += c.len_utf8();
+            chars += 1;
+        }
+        if chars > 999 {
+            return None;
+        }
+    }
+    None
+}
+
 /// `[标签]: 目标 "可选标题"` ⇒ Some((规范化标签, 目标))。只吃**一行写完**的写法：
 /// 目标可带 `<…>` 包裹；目标后只允许空白，或空白后跟一个合法标题（`"…"`/`'…'`/
 /// `(…)`，可含反斜杠转义），标题之后只能再有空格/Tab。其余尾随内容（多余文字、
@@ -1724,7 +1758,7 @@ fn normalize_label(s: &str) -> String {
 /// 目标与标题之间必须有空格或 Tab；冒号必须紧跟在标签的 `]` 后面。
 fn link_def(line: &str) -> Option<(String, String)> {
     let rest = line.strip_prefix('[')?;
-    let close = find_bracket(rest)?;
+    let close = link_label_end(rest)?;
     let label = &rest[..close];
     if label.trim().is_empty() {
         return None;
@@ -2664,21 +2698,21 @@ fn link_dest(raw: &str) -> Option<String> {
 /// `[标签]`（shortcut）。返回（目标，**标签右括号之后**还要再吃掉多少字节）。
 /// 查不到定义 ⇒ `None`——那对括号按字面量留着，**不猜**（写了 `[x]` 但没定义，
 /// 用户看得见原样，比给个断链好）。
+///
+/// 后面紧跟的 `[ref]` 按**链接标签**文法解析（[`link_label_end`]）：含未转义 `[`
+/// 或超过 999 字符就不算标签，此时退回 shortcut（`[文字]` 自己去查定义、不消费
+/// 后面的方括号）；语法上成立但查不到定义的 `[ref]` 仍会挡住 shortcut（CommonMark）。
 fn reference_dest(after: &str, label: &str, defs: &LinkDefs) -> Option<(String, usize)> {
-    let (cited, extra) = match after.strip_prefix('[') {
-        Some(rest) => {
-            let close = find_bracket(rest)?;
+    if let Some(rest) = after.strip_prefix('[') {
+        if let Some(close) = link_label_end(rest) {
             let cited = &rest[..close];
-            // `[标签][]` 那种空 ref：拿标签去查
-            if cited.trim().is_empty() {
-                (label, close + 2)
-            } else {
-                (cited, close + 2)
-            }
+            let extra = close + 2;
+            // `[标签][]` 空 ref：拿标签去查；否则查 cited（只含空白的 cited 不会匹配任何定义）
+            let key = if cited.is_empty() { label } else { cited };
+            return Some((defs.get(&normalize_label(key))?.to_owned(), extra));
         }
-        None => (label, 0usize),
-    };
-    Some((defs.get(&normalize_label(cited))?.to_owned(), extra))
+    }
+    Some((defs.get(&normalize_label(label))?.to_owned(), 0))
 }
 
 /// 裸 URL 的左边界：前面是字母数字或 URL 里常见的连接符 ⇒ 那是更大的一个词，不是链接起点
@@ -4857,6 +4891,103 @@ mod tests {
                 "{line} 应原样保留为段落"
             );
         }
+    }
+    /// 引用标签按链接标签文法解析：第一个未转义 `]` 收口、里面不许有未转义 `[`、
+    /// 至多 999 字符；反斜杠转义的 ASCII 标点跳过（`\]` 不闭合、`\[` 不算括号），
+    /// 标签里的反引号不开启代码段（`]` 照样闭合）。定义行、引用式的 `[ref]` 与
+    /// shortcut 共用同一判据；`[ref]` 语法不成立（未转义 `[`、>999、未闭合）时退回
+    /// shortcut，语法成立但查不到定义的 `[ref]` 仍挡住 shortcut。
+    #[test]
+    fn link_labels_obey_bracket_and_length_limits() {
+        let links = |src: &str| -> Vec<(String, String)> {
+            parse_markdown(src)
+                .into_iter()
+                .flat_map(|b| match b {
+                    MdBlock::Paragraph { spans } => spans,
+                    _ => Vec::new(),
+                })
+                .filter(|s| s.is_link())
+                .map(|s| (s.text, s.link.unwrap_or_default()))
+                .collect()
+        };
+        let para_count = |src: &str| -> usize {
+            parse_markdown(src)
+                .into_iter()
+                .filter(|b| matches!(b, MdBlock::Paragraph { .. }))
+                .count()
+        };
+        let texts = |src: &str| -> Vec<String> {
+            parse_markdown(src)
+                .into_iter()
+                .filter_map(|b| match b {
+                    MdBlock::Paragraph { spans } => {
+                        Some(spans.iter().map(|s| s.text.as_str()).collect::<String>())
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        let u = |s: &str| s.to_owned();
+        let a999 = "a".repeat(999);
+        let a1000 = "a".repeat(1000);
+        // 未转义方括号、代码段里的 ]、嵌套文字：整行不是定义，引用不解析，原文留在段落。
+        for (src, para, text) in [
+            ("[foo [bar]]: /url\n\n[foo [bar]]", 2, "[foo [bar]]: /url"),
+            ("[foo]: /url\n\n[foo [bar]]", 1, "[foo [bar]]"),
+            ("[x][a [b]]\n\n[a [b]]: /url", 2, "[x][a [b]]"),
+            ("[a `]` b]: /url\n\n[a `]` b]", 2, "[a ] b]: /url"),
+            ("[foo [bar]][]\n\n[foo [bar]]: /url", 2, "[foo [bar]][]"),
+        ] {
+            assert_eq!(links(src), Vec::<(String, String)>::new(), "{src:?}");
+            assert_eq!(para_count(src), para, "{src:?}");
+            assert_eq!(texts(src)[0], text, "{src:?}");
+        }
+        // 反斜杠转义的括号合法（`\]` 不闭合、`\[` 不算括号）。
+        assert_eq!(
+            links("[x][a\\]b]\n\n[a\\]b]: /url"),
+            vec![(u("x"), u("/url"))]
+        );
+        assert_eq!(
+            links("[a \\[b\\]]: /url\n\n[a \\[b\\]]"),
+            vec![(u("a [b]"), u("/url"))]
+        );
+        // 999 字符标签合法，1000 字符非法（定义行、shortcut、引用式同一边界）。
+        assert_eq!(
+            links(&format!("[{a999}]: /url\n\n[{a999}]")),
+            vec![(a999.clone(), u("/url"))]
+        );
+        assert_eq!(para_count(&format!("[{a1000}]: /url\n\n[{a1000}]")), 2);
+        assert_eq!(
+            links(&format!("[x][{a999}]\n\n[{a999}]: /url")),
+            vec![(u("x"), u("/url"))]
+        );
+        assert_eq!(para_count(&format!("[x][{a1000}]\n\n[{a1000}]: /url")), 2);
+        // 后面的 `[ref]` 语法不成立 ⇒ 退回 shortcut，只链前面的 `[foo]`。
+        let long_ref = format!("[foo][{a1000}]\n\n[foo]: /url");
+        for src in [
+            "[foo][a [b]]\n\n[foo]: /url",
+            long_ref.as_str(),
+            "[foo][bar\n\n[foo]: /url",
+        ] {
+            assert_eq!(links(src), vec![(u("foo"), u("/url"))], "{src:?}");
+        }
+        assert_eq!(texts("[foo][a [b]]\n\n[foo]: /url")[0], "foo[a [b]]");
+        assert_eq!(texts("[foo][bar\n\n[foo]: /url")[0], "foo[bar");
+        // 语法成立但查不到定义的 `[ref]` 挡住 shortcut；空白-only 也是成立的标签。
+        for src in [
+            "[foo][missing]\n\n[foo]: /url",
+            "[foo][   ]\n\n[foo]: /url",
+            "[foo][ ]\n\n[foo]: /url",
+            "[foo][\t]\n\n[foo]: /url",
+        ] {
+            assert_eq!(links(src), Vec::<(String, String)>::new(), "{src:?}");
+        }
+        // `[]` 是 collapsed：拿链接文字自己查定义。
+        assert_eq!(links("[foo][]\n\n[foo]: /url"), vec![(u("foo"), u("/url"))]);
+        // 链接文字（不是标签）仍允许成对嵌套方括号：定义只供内层 shortcut 使用。
+        let src = "[bar]: /url\n\n[foo [bar]](/other)";
+        assert_eq!(links(src), vec![(u("bar"), u("/url"))]);
+        assert_eq!(texts(src), vec![u("[foo bar](/other)")]);
     }
     /// HTML 标签**除了 `<br>`** 都按字面量（本解析器不渲 HTML）。`<br>` 单独立出来
     /// 是因为它是「换行」而不是一种样式，见 `br_tags_become_line_breaks`。
