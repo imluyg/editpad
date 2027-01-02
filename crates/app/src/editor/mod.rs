@@ -29,6 +29,8 @@ mod undo;
 mod change_strip;
 // B10 多光标一期：附加光标集（增删/折叠/步进/caret_rect_at 重入）
 mod cursors;
+// 多光标跨行同步编辑：规划、冲突校验、批量替换与落点映射
+mod multi_edit;
 
 mod dnd;
 // P307：连击选择（双击选词 / 三击选行 / 按词按行拖选 / Shift+点击扩展）
@@ -54,7 +56,8 @@ pub(crate) use wrap::pixel_breaks;
 pub(crate) use wrap::wrap_breaks_with_width;
 // B10 Phase 2：同步编辑操作种类（update.rs apply_edit 分流消费）；
 // B10 二期：鼠标落点粒度（view 的 Alt 分支消费）
-pub(crate) use cursors::{ExtraTap, MultiEditKind};
+pub(crate) use cursors::ExtraTap;
+pub(crate) use multi_edit::{EnterEdit, EnterMode, MultiEditKind};
 // P133：链接识别（E2）——update.rs 消费 LinkTarget，view.rs 消费 link_at
 pub(crate) use links::{link_at, LinkTarget};
 

@@ -41,6 +41,38 @@ impl EditorCore {
         self.auto_closers.clear();
     }
 
+    /// 把一个原文档字符区间替换为 `text`，并按单光标编辑的同一口径迁移书签。
+    /// 调用方负责行尾归一、光标落点、快照与高亮/折行失效；这里只做正文与书签。
+    pub(crate) fn replace_char_range_preserving_bookmarks(
+        &mut self,
+        start: usize,
+        end: usize,
+        text: &str,
+    ) {
+        let len = self.doc.text_len();
+        let start = start.min(len);
+        let end = end.clamp(start, len);
+        let s_line = self.doc.char_to_line(start);
+        let s_col = start - self.doc.line_to_char(s_line);
+        let e_line = self.doc.char_to_line(end);
+        // 跨行区间的净消失行数只由两端行号决定（见 vanished_lines 的注释）：
+        // 末点落在下一行行首时，该行内容虽幸存，它前面的换行仍被吃掉了一行。
+        let replaced_span = (e_line > s_line).then(|| (s_line, s_col > 0, e_line, e_line - s_line));
+        if end > start {
+            self.doc.remove_range(start, end);
+        }
+        if !text.is_empty() {
+            self.doc.insert(start, text);
+        }
+        if let Some((sa, keeps, eb, van)) = replaced_span {
+            self.remap_replaced_span(sa, keeps, eb, van);
+        }
+        let (new_lines, _) = measure_insertion(text);
+        if new_lines > 0 {
+            self.remap_shift_below(s_line, new_lines as isize);
+        }
+    }
+
     /// 在光标处插入文本（先吃掉当前选区）。支持多行文本。
     /// P9：入文前把 `\r\n` / `\n` / 孤立 `\r` 统一归一为文档主导行尾，
     /// 回车（插 `\n`）、输入法上屏、剪贴板粘贴共用本入口，不再产生混合行尾。
@@ -110,32 +142,15 @@ impl EditorCore {
             self.doc.remove_range(at, at + 1);
         }
 
-        // 第 60 轮：跨行选区将被替换——先记录 (起点行, 起点列>0, 终点行,
-        // 消失行数) 供书签再映射（口径与 touched_lines 一致：末点在行首
-        // 时该行不算触及，其内容整体并入结果行）
-        let replaced_span: Option<(usize, bool, usize, usize)> =
-            self.ordered_selection().and_then(|(s, e)| {
-                (e.line > s.line).then(|| {
-                    let vanished = Self::vanished_lines(s, e);
-                    (s.line, s.col > 0, e.line, vanished)
-                })
-            });
-        let start_offset = match self.selection_offsets() {
-            Some((start, end)) => {
-                if end > start {
-                    self.doc.remove_range(start, end);
-                }
-                let line = self.doc.char_to_line(start);
-                let col = start - self.doc.line_to_char(line);
-                self.cursor = CursorPos { line, col };
-                start
-            }
-            None => self.doc.line_to_char(self.cursor.line) + self.cursor.col,
-        };
+        let (start_offset, end_offset) = self.selection_offsets().unwrap_or_else(|| {
+            let at = self.doc.line_to_char(self.cursor.line) + self.cursor.col;
+            (at, at)
+        });
+        let first_line = self.doc.char_to_line(start_offset);
+        let base_col = start_offset - self.doc.line_to_char(first_line);
         self.anchor = None;
-        let first_line = self.cursor.line;
-
-        self.doc.insert(start_offset, &text);
+        // 正文与书签走统一替换步骤（多光标批量引擎也走这一份）。
+        self.replace_char_range_preserving_bookmarks(start_offset, end_offset, &text);
         // 推进光标到插入文本的末尾（EOL 单元感知，CRLF 算一次换行）
         let (new_lines, tail_cols) = measure_insertion(&text);
         // O-5：向折行索引**申报**受影响的逻辑行闭区间 `[first_line,
@@ -144,12 +159,17 @@ impl EditorCore {
         // 重算这几行，不再整表重算（回车键的开态成本因此从 O(文档行数) 回到
         // O(受影响行)）。
         self.invalidate_highlight_span(start_offset, Some((first_line, first_line + new_lines)));
-        if new_lines > 0 {
-            self.cursor.line += new_lines;
-            self.cursor.col = tail_cols;
+        self.cursor = if new_lines > 0 {
+            CursorPos {
+                line: first_line + new_lines,
+                col: tail_cols,
+            }
         } else {
-            self.cursor.col += tail_cols;
-        }
+            CursorPos {
+                line: first_line,
+                col: base_col + tail_cols,
+            }
+        };
         // P13：受影响行（插入跨行时含沿途各行）宽度只上调高水位
         self.raise_max_line_cols(first_line..=self.cursor.line);
         // O-4：纯插入只会让受影响行变宽，而上面那一步已经把新宽度并入高
@@ -165,13 +185,6 @@ impl EditorCore {
         if snapshot_taken && pure_insert {
             self.max_cols_stale = false;
         }
-        // 第 60 轮：书签再映射——被替换的跨行选区按精化规则搬迁（起点行
-        // 前缀幸存才保留自身书签；终点行内容必有幸存 → 书签恒并入结果
-        // 行；中间整行丢弃）；插入的换行再把变化点之后的行号下推
-        if let Some((sa, keeps, eb, van)) = replaced_span {
-            self.remap_replaced_span(sa, keeps, eb, van);
-        }
-        self.remap_shift_below(first_line, new_lines as isize);
         // P37：合格单字符插入把组延伸到新的结束偏移；换行/粘贴/选区替换
         // 保持 None——下一字符开新组
         self.typing_run = if eligible {
@@ -187,6 +200,168 @@ impl EditorCore {
         self.insert_str(text);
     }
 
+    /// 普通回车的纯规划：继承行首缩进（至多到光标列）；有选区时替换选区。
+    /// 返回的文本已归一为文档主导行尾，落点为插入文本末尾。
+    fn plan_plain_enter(&self, cursor: CursorPos, anchor: Option<CursorPos>) -> EnterEdit {
+        let line = cursor.line;
+        let body = self.line_body_without_eol(line);
+        let indent_len = body
+            .chars()
+            .take_while(|c| matches!(c, ' ' | '\t'))
+            .count()
+            .min(cursor.col);
+        let mut text = String::from("\n");
+        text.extend(body.chars().take(indent_len));
+        let text = self.doc.line_ending().normalize(&text);
+        let (start, end) = self
+            .cursor_selection_offsets(anchor, cursor)
+            .unwrap_or_else(|| {
+                let at = self.doc.line_to_char(line) + cursor.col;
+                (at, at)
+            });
+        let caret = text.chars().count();
+        EnterEdit {
+            start,
+            end,
+            text,
+            caret,
+        }
+    }
+
+    /// 智能回车/续写文本中，插入文本内“下一行第 `col` 列”的字符偏移。
+    /// 文本已归一为文档行尾，CRLF 要按两个字符跨过首个换行单元。
+    fn enter_caret_after_first_line(text: &str, col: usize) -> usize {
+        let mut it = text.chars().peekable();
+        let mut idx = 0usize;
+        while let Some(c) = it.next() {
+            idx += 1;
+            if c == '\r' {
+                if it.peek() == Some(&'\n') {
+                    it.next();
+                    idx += 1;
+                }
+                break;
+            }
+            if c == '\n' {
+                break;
+            }
+        }
+        (idx + col).min(text.chars().count())
+    }
+
+    /// 一份回车的统一规划：单光标入口与多光标批处理共用，不修改文档。
+    /// 返回的区间与落点都是原文档坐标；文本已按文档主导行尾归一。
+    pub(crate) fn plan_enter_edit(
+        &self,
+        cursor: CursorPos,
+        anchor: Option<CursorPos>,
+        mode: EnterMode,
+    ) -> EnterEdit {
+        match mode {
+            EnterMode::Plain => self.plan_plain_enter(cursor, anchor),
+            EnterMode::Smart => {
+                if self.cursor_selection_offsets(anchor, cursor).is_some() || self.has_block() {
+                    return self.plan_plain_enter(cursor, anchor);
+                }
+                let line = cursor.line;
+                let body = self.line_body_without_eol(line);
+                let indent: String = body
+                    .chars()
+                    .take_while(|c| matches!(c, ' ' | '\t'))
+                    .collect();
+                let unit = editpad_core::indent_unit_with(
+                    &indent,
+                    self.leading_ws_samples(),
+                    self.tab_behavior,
+                    self.tab_width,
+                );
+                let facts = editpad_core::EnterFacts::from_line(
+                    self.highlight_syntax_name().as_deref(),
+                    &body,
+                    cursor.col,
+                    unit,
+                );
+                let plan = editpad_core::enter_plan(&facts.probe());
+                let text = self.doc.line_ending().normalize(&plan.insert);
+                let caret = Self::enter_caret_after_first_line(&text, plan.caret_col_next_line);
+                let at = self.doc.line_to_char(line) + cursor.col;
+                EnterEdit {
+                    start: at,
+                    end: at,
+                    text,
+                    caret,
+                }
+            }
+            EnterMode::Markdown => {
+                let line = cursor.line;
+                if self.markdown_line_is_code(line) {
+                    return self.plan_plain_enter(cursor, anchor);
+                }
+                let line_start = self.doc.line_to_char(line);
+                let body = self.line_body_without_eol(line);
+                match editpad_core::markdown::quote_list_enter_action(&body) {
+                    Some(editpad_core::markdown::MdListEnter::Exit {
+                        marker_start,
+                        marker_end,
+                    }) => {
+                        // 退出这一层：摘掉标记后再按普通回车。新行的缩进只看光标前
+                        // 仍保留的前缀（标记在光标处，删掉后不参与行首空白）。
+                        let prefix: String = body.chars().take(marker_start).collect();
+                        let indent_len = prefix
+                            .chars()
+                            .take_while(|c| matches!(c, ' ' | '\t'))
+                            .count()
+                            .min(marker_start);
+                        let indent: String = body.chars().take(indent_len).collect();
+                        let text = self.doc.line_ending().normalize(&format!("\n{indent}"));
+                        let caret = text.chars().count();
+                        EnterEdit {
+                            start: line_start + marker_start,
+                            end: line_start + marker_end,
+                            text,
+                            caret,
+                        }
+                    }
+                    Some(editpad_core::markdown::MdListEnter::Next { prefix, from_col })
+                        if cursor.col >= from_col =>
+                    {
+                        let (start, end) = self
+                            .cursor_selection_offsets(anchor, cursor)
+                            .unwrap_or_else(|| {
+                                let at = self.doc.line_to_char(line) + cursor.col;
+                                (at, at)
+                            });
+                        let text = self.doc.line_ending().normalize(&format!("\n{prefix}"));
+                        let caret = text.chars().count();
+                        EnterEdit {
+                            start,
+                            end,
+                            text,
+                            caret,
+                        }
+                    }
+                    _ => self.plan_plain_enter(cursor, anchor),
+                }
+            }
+        }
+    }
+
+    /// 把一份回车规划落到文档上：一次快照、经共享替换步骤、按规划设光标。
+    fn apply_enter_edit(&mut self, edit: EnterEdit) {
+        let start = edit.start.min(self.doc.text_len());
+        let end = edit.end.clamp(start, self.doc.text_len());
+        self.snapshot();
+        self.typing_run = None;
+        self.replace_char_range_preserving_bookmarks(start, end, &edit.text);
+        let inserted = edit.text.chars().count();
+        let target = (start + edit.caret.min(inserted)).min(self.doc.text_len());
+        self.anchor = None;
+        self.cursor = self.pos_at_offset(target);
+        self.max_cols_stale = true;
+        self.invalidate_highlight_from(start);
+        self.ensure_visible();
+    }
+
     /// P121 智能缩进回车：插入「换行 + 当前行行首空白」。
     ///
     /// 继承口径 = 行首到首个非空白字符（仅空格/Tab 计入），再与光标列取
@@ -194,16 +369,8 @@ impl EditorCore {
     /// 新行。整体文本走 insert_str 统一入口：EOL 归一为主导行尾（P9）、
     /// 换行开新撤销组（P37）、跨行选区替换的书签再映射全部继承。
     pub fn enter(&mut self) {
-        let body = self.line_body_without_eol(self.cursor.line);
-        let indent_len = body
-            .chars()
-            .take_while(|c| matches!(c, ' ' | '\t'))
-            .count()
-            .min(self.cursor.col);
-        let mut text = String::with_capacity(indent_len + 2);
-        text.push('\n');
-        text.extend(body.chars().take(indent_len));
-        self.insert_str(&text);
+        let edit = self.plan_enter_edit(self.cursor, self.anchor, EnterMode::Plain);
+        self.apply_enter_edit(edit);
     }
 
     /// P458（语言适配档5）：回车补一档（编辑面）。判据全在 core 的 `editpad_core::indent`，
@@ -218,38 +385,13 @@ impl EditorCore {
         // 选区跨了几行，而我下面按"起点行的下一行"放光标——跨行选区一进来那个算式就不成立。
         // （多光标不必在这里管：`apply_edit` 的多光标存活名单本来就不含回车，
         //   它在那一层已经折叠成单光标。）
-        if self.has_selection() || self.has_block() {
-            self.enter();
-            return;
-        }
-        let line = self.cursor.line;
-        let body = self.line_body_without_eol(line);
-        let indent: String = body
-            .chars()
-            .take_while(|c| matches!(c, ' ' | '\t'))
-            .collect();
-        // M2/I2：新一档取**本页生效**的宽度/形态（显式档压过推断；自动档沿用
-        // 旧推断，无证据时以生效宽度兜底）。与 Shift+Tab 的反缩进读同一组字段。
-        let unit = editpad_core::indent_unit_with(
-            &indent,
-            self.leading_ws_samples(),
-            self.tab_behavior,
-            self.tab_width,
-        );
-        let facts = editpad_core::EnterFacts::from_line(
-            self.highlight_syntax_name().as_deref(),
-            &body,
-            self.cursor.col,
-            unit,
-        );
-        let plan = editpad_core::enter_plan(&facts.probe());
-        self.insert_str(&plan.insert);
-        // 列＝"下一行第几列"，**不是**"从插入文本末尾回数几格"：`insert_str` 会把 `\n`
-        // 归一成文档的主导行尾，CRLF 文档里一个换行是两个字符，回数必然错位。
-        self.cursor = CursorPos {
-            line: line + 1,
-            col: plan.caret_col_next_line,
+        let mode = if self.has_selection() || self.has_block() {
+            EnterMode::Plain
+        } else {
+            EnterMode::Smart
         };
+        let edit = self.plan_enter_edit(self.cursor, self.anchor, mode);
+        self.apply_enter_edit(edit);
     }
 
     /// 文档自己那一档，给反缩进当尺用（`smart_indent` 开着时才会被问）。
@@ -310,30 +452,8 @@ impl EditorCore {
     /// 判据本身在 core 的 [`editpad_core::markdown::quote_list_enter_action`]
     /// （非引用行原样交回 `list_enter_action`，与预览解析器同一模块），这里只管落到文档上。
     pub fn enter_markdown(&mut self) {
-        let line = self.cursor.line;
-        // 围栏代码区里的 `- ` / `> ` 是代码原文，不按 Markdown 容器续写。
-        if self.markdown_line_is_code(line) {
-            self.enter();
-            return;
-        }
-        let body = self.line_body_without_eol(line);
-        match editpad_core::markdown::quote_list_enter_action(&body) {
-            Some(editpad_core::markdown::MdListEnter::Exit {
-                marker_start,
-                marker_end,
-            }) => {
-                self.select_span_quiet(line, marker_start, marker_end - marker_start);
-                self.insert_str("");
-                self.enter();
-            }
-            Some(editpad_core::markdown::MdListEnter::Next { prefix, from_col })
-                if self.cursor.col >= from_col =>
-            {
-                let text = format!("\n{prefix}");
-                self.insert_str(&text);
-            }
-            _ => self.enter(),
-        }
+        let edit = self.plan_enter_edit(self.cursor, self.anchor, EnterMode::Markdown);
+        self.apply_enter_edit(edit);
     }
 
     /// Markdown 页的包／解行内标记（编辑面）：粗体／斜体／行内代码／删除线／链接

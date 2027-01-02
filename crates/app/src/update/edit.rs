@@ -1023,6 +1023,7 @@ impl Editpad {
                     | E::TypedPair(_)
                     | E::Backspace
                     | E::Delete
+                    | E::Enter
                     | E::CancelBlock
                     | E::TabKey(_)
                     | E::AddNextMatch
@@ -1311,14 +1312,23 @@ impl Editpad {
                 // 次序是判据的一部分：Markdown 页先走它自己的续写判据（列表/引用），
                 // 那一支的落点永远压过花括号推断——`- 甲` 后面该接的是 `- `，不是加一档。
                 // 再才是智能缩进（默认关，B11 口径）；关着时走 `enter()`，与今天逐字相同。
-                if md_page {
-                    editor.enter_markdown();
+                let mode = if md_page {
+                    editor::EnterMode::Markdown
                 } else if self.settings.smart_indent {
-                    editor.enter_smart();
+                    editor::EnterMode::Smart
                 } else {
-                    editor.enter();
+                    editor::EnterMode::Plain
+                };
+                if let Some(changed) = editor.multi_edit(editor::MultiEditKind::Enter(mode)) {
+                    changed
+                } else {
+                    match mode {
+                        editor::EnterMode::Markdown => editor.enter_markdown(),
+                        editor::EnterMode::Smart => editor.enter_smart(),
+                        editor::EnterMode::Plain => editor.enter(),
+                    }
+                    true
                 }
-                true
             }
             E::TabKey(outdent) => {
                 if !outdent && editor.has_block() {

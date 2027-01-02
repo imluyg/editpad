@@ -1507,6 +1507,49 @@ fn multi_cursor_sync_edit_via_apply_edit_pipeline() {
     assert_eq!(h.anchor, Some(CursorPos { line: 0, col: 0 }));
 }
 
+#[test]
+fn multi_cursor_enter_and_line_merge_go_through_apply_edit() {
+    use crate::editor::{CursorPos, ExtraCursor};
+    let mut app = Editpad::default();
+    dispatch(
+        &mut app,
+        Message::Edit(EditOp::InsertText("  aa\n  bb".into())),
+    );
+    {
+        let mut h = app.cur_handle.borrow_mut();
+        h.cursor = CursorPos { line: 0, col: 4 };
+        h.extra_cursors = vec![ExtraCursor {
+            cursor: CursorPos { line: 1, col: 4 },
+            anchor: None,
+        }];
+    }
+    // E::Enter 已在多光标白名单内：两点各自继承缩进，不折叠回单光标。
+    dispatch(&mut app, Message::Edit(EditOp::Enter));
+    assert_eq!(app.cur_handle.borrow().doc.to_text(), "  aa\n  \n  bb\n  ");
+    {
+        let h = app.cur_handle.borrow();
+        assert_eq!(h.cursor, CursorPos { line: 1, col: 2 });
+        assert_eq!(h.extra_cursors.len(), 1);
+        assert_eq!(h.extra_cursors[0].cursor, CursorPos { line: 3, col: 2 });
+    }
+    assert!(app.tab().dirty);
+    dispatch(&mut app, Message::Edit(EditOp::Undo));
+    assert_eq!(app.cur_handle.borrow().doc.to_text(), "  aa\n  bb");
+
+    // 退格同样经应用层闸门：一个光标在原点无操作，另一个仍合并上一行。
+    {
+        let mut h = app.cur_handle.borrow_mut();
+        h.cursor = CursorPos { line: 0, col: 0 };
+        h.extra_cursors = vec![ExtraCursor {
+            cursor: CursorPos { line: 1, col: 0 },
+            anchor: None,
+        }];
+    }
+    dispatch(&mut app, Message::Edit(EditOp::Backspace));
+    assert_eq!(app.cur_handle.borrow().doc.to_text(), "  aa  bb");
+    assert!(app.cur_handle.borrow().has_multi(), "无操作光标仍保留");
+}
+
 /// P326：撤销→重做的往返**逐格**保住附加光标集。
 ///
 /// 缺陷形状（改前）：`apply_edit` 的多光标存活白名单不含 Undo/Redo ⇒ 闸门先把

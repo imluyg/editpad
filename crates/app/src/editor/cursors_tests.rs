@@ -296,22 +296,26 @@ fn multi_edit_noop_variants_produce_no_snapshot() {
 }
 
 #[test]
-fn multi_edit_crossline_falls_back_to_single_cursor() {
-    // 附加光标行首退格 = 跨行删除，一期约束 → 整批折叠返回 None
+fn multi_edit_crossline_edits_apply_and_overlap_still_folds() {
+    // 行首退格 = 合并上一行；主光标同时删掉前面的字符——两笔都生效
     let mut c = core_with("abcdef\nghijkl");
     c.cursor = CursorPos { line: 0, col: 3 };
     assert!(c.toggle_extra_cursor(CursorPos { line: 1, col: 0 }));
-    assert_eq!(c.multi_edit(MultiEditKind::Backspace), None, "跨行回退");
-    assert!(!c.has_multi(), "回退前折叠全部附加光标");
+    assert_eq!(c.multi_edit(MultiEditKind::Backspace), Some(true));
+    assert_eq!(doc_text(&c), "abdefghijkl", "各删各的：主删 c，附加吞换行");
+    assert_eq!(c.cursor, CursorPos { line: 0, col: 2 });
+    assert_eq!(c.extra_cursors[0].cursor, CursorPos { line: 0, col: 5 });
 
-    // 主光标行尾 Delete（吞换行）同样触发回退
+    // 主光标行尾 Delete 吞换行，另一个光标在下一行行内删字符
     let mut c = core_with("abcdef\nghijkl");
     c.cursor = CursorPos { line: 0, col: 6 };
     assert!(c.toggle_extra_cursor(CursorPos { line: 1, col: 2 }));
-    assert_eq!(c.multi_edit(MultiEditKind::Delete), None);
-    assert!(!c.has_multi());
+    assert_eq!(c.multi_edit(MultiEditKind::Delete), Some(true));
+    assert_eq!(doc_text(&c), "abcdefghjkl", "主吞换行，附加删 i");
+    assert_eq!(c.cursor, CursorPos { line: 0, col: 6 });
+    assert_eq!(c.extra_cursors[0].cursor, CursorPos { line: 0, col: 8 });
 
-    // 跨行选区插入同样回退（主光标选区跨行 + 附加光标在场）
+    // 跨行选区本身可以替换；但另一个光标落在它内部仍是冲突 → 整批回退
     let mut c = core_with("abcdef\nghijkl");
     c.anchor = Some(CursorPos { line: 0, col: 2 });
     c.cursor = CursorPos { line: 1, col: 2 };
@@ -506,20 +510,25 @@ fn multi_edit_boundary_crlf_normalization_and_inline_delete() {
 }
 
 #[test]
-fn multi_edit_boundary_phantom_last_line_backspace_folds() {
-    // 尾随换行的幻影末行：主光标 (1,0) 退格 = 跨行并行 → 折叠回退
+fn multi_edit_boundary_phantom_last_line_backspace_merges() {
+    // 尾随换行的幻影末行：主光标 (1,0) 退格吞掉 CRLF，另一光标同时删 a
     let mut c = core_with("ab\r\n");
     c.cursor = CursorPos { line: 1, col: 0 }; // 幻影行
     assert!(c.toggle_extra_cursor(CursorPos { line: 0, col: 1 }));
-    assert_eq!(c.multi_edit(MultiEditKind::Backspace), None);
-    assert!(!c.has_multi());
-    assert_eq!(doc_text(&c), "ab\r\n", "回退不动文档");
+    assert_eq!(c.multi_edit(MultiEditKind::Backspace), Some(true));
+    assert_eq!(doc_text(&c), "b", "CRLF 整体删除，另一处删 a");
+    assert_eq!(
+        c.cursor,
+        CursorPos { line: 0, col: 1 },
+        "主光标落合并结果尾"
+    );
+    assert_eq!(c.extra_cursors[0].cursor, CursorPos { line: 0, col: 0 });
 }
 
 #[test]
 fn multi_edit_boundary_same_start_zero_width_inserts() {
-    // 双零宽插入同点（同步编辑落点并位的退化态）：合法、落点按应用
-    // 次序修正——后应用的 payload 在下、光标落其尾
+    // 双零宽插入同点（同步编辑落点并位的退化态）：合法；主光标排在前，
+    // 两笔依次应用后各自落在自己那份 payload 的末尾
     let mut c = core_with("ab");
     c.cursor = CursorPos { line: 0, col: 1 };
     c.extra_cursors = vec![ExtraCursor {
@@ -527,13 +536,13 @@ fn multi_edit_boundary_same_start_zero_width_inserts() {
         anchor: None,
     }];
     assert_eq!(c.multi_edit(MultiEditKind::Insert("XY")), Some(true));
-    assert_eq!(doc_text(&c), "aXYXYb", "同点两次插入：后应用者在下");
+    assert_eq!(doc_text(&c), "aXYXYb", "同点两次插入：主光标那份在上");
     assert_eq!(
         c.cursor,
-        CursorPos { line: 0, col: 5 },
-        "主光标（先应用）落上方 payload 尾"
+        CursorPos { line: 0, col: 3 },
+        "主光标落上方那份 payload 尾"
     );
-    assert_eq!(c.extra_cursors[0].cursor, CursorPos { line: 0, col: 3 });
+    assert_eq!(c.extra_cursors[0].cursor, CursorPos { line: 0, col: 5 });
 }
 
 // ---------- B10 Phase 3：随机对拍（多光标同步编辑 vs 字符模型 oracle） ----------
