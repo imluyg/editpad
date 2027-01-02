@@ -1995,16 +1995,51 @@ fn footnote_def(line: &str) -> Option<(String, String)> {
 
 /// 整篇扫一遍收定义，同时标出**该被吃掉**的行（代码围栏内、缩进 4 格以上的都不算）。
 /// 返回的表在正文解析之前就有了 ⇒ `[ref]` 写在定义行前面也能解析（前向引用）。
+///
+/// 定义行只能从**块首**开始：它不能打断段落（CommonMark §4.7；脚注定义同），
+/// 也不能是引用块或列表项的懒续行——`段落\n[ref]: /url` 里的第二行是段落正文，
+/// 不该悄悄从预览里消失、更不该让后面的 `[ref]` 成链。预扫因此维护 `in_paragraph`：
+/// 上一块若仍是开放段落（含引用/列表项里未收尾的段落），候选行只是续行、不收；
+/// 空白、标题、分隔线、围栏、表格、真正收尾的 HTML 注释与关闭的引用/列表项把它清掉。
 fn collect_link_defs(lines: &[&str]) -> (LinkDefs, Vec<bool>) {
     let mut defs = LinkDefs::default();
     let mut consumed = vec![false; lines.len()];
     let mut idx = 0usize;
+    let mut in_paragraph = false;
     while idx < lines.len() {
+        let raw = lines[idx];
+        let t = raw.trim();
+        if t.is_empty() {
+            in_paragraph = false;
+            idx += 1;
+            continue;
+        }
+        // 4 格以上缩进（或制表符）：段落里是懒续行（不结束段落），段落外是缩进代码块。
+        // 缩进列只按 ASCII 空格/Tab 数（`indent_cols`，与 `indented_code`/`fence_open`
+        // 同一把尺子）；缩进的 `#`、`-`、`>`、`<!--` 都只是文字，所以这一步排在最前。
+        if indent_cols(raw) >= 4 {
+            idx += 1;
+            continue;
+        }
+        // 整块隐去的 HTML 注释（与块解析同一份 [`html_comment`]）：注释里的
+        // `[ref]: /url` 不是定义，注释收尾之后那一行才可能是。未收尾或行尾还挂着
+        // 正文的注释不吃，按普通正文走——与块解析同一口径。
+        if let Some(next) = html_comment(lines, idx) {
+            idx = next;
+            in_paragraph = false;
+            continue;
+        }
         // P466：围栏跨度交给与块解析同一份判据（[`fence_span`]）。改前这里自己记
         // `in_fence` 布尔、"开头像围栏就翻状态" ⇒ `~~~ / ``` / ~~~` 这类混排会把扫描
         // 卡在"栏内"，后半篇的定义行整片不收（前文的引用因此断成字面量）。
         if let Some((_, next)) = fence_span(lines, idx) {
             idx = next;
+            in_paragraph = false;
+            continue;
+        }
+        if heading(t).is_some() || is_rule(t) {
+            in_paragraph = false;
+            idx += 1;
             continue;
         }
         // 整张表（表头/分隔行/数据行）里的 `[x]: /url`、`[^n]: 正文` 都不是定义：
@@ -2012,16 +2047,27 @@ fn collect_link_defs(lines: &[&str]) -> (LinkDefs, Vec<bool>) {
         // `[x]: /url` 成一行、`[x]` 也不解析成链接）。
         if let Some((_, next)) = table_shape(lines, idx) {
             idx = next;
+            in_paragraph = false;
             continue;
         }
-        let raw = lines[idx];
-        let t = raw.trim();
-        // 4 格以上缩进（或制表符）＝缩进代码块，不是定义行。缩进列只按 ASCII
-        // 空格/Tab 数（`indent_cols`，与 `indented_code`/`fence_open` 同一把尺子）：
-        // 旧写法拿 `raw.len() - raw.trim_start().len()` 的**字节差**当缩进列，
-        // 两个全角空格（6 字节）就被当 4 格代码跳过定义收集，而块解析按 ASCII 列
-        // 仍把它当普通段落 ⇒ 同一行两处结论相反、`[x]` 断开。
-        if indent_cols(raw) >= 4 {
+        if quote(raw).is_some() {
+            let (next, open) = quote_definition_scan(lines, idx);
+            idx = next;
+            in_paragraph = open;
+            continue;
+        }
+        if let Some(item) = list_item(raw) {
+            idx += 1;
+            // 与块解析同口径：非空列表项是一个开放段落，空项不是。
+            in_paragraph = !item.content.is_empty();
+            continue;
+        }
+        if in_paragraph {
+            // 段落里的标记记号（引用、列表、标题、围栏、表格、分隔线、注释）都已在上面的
+            // 「另起一块」分支处理掉，走到这里只剩段落续行。setext 下划线把段落收成标题。
+            if setext_level(t).is_some() {
+                in_paragraph = false;
+            }
             idx += 1;
             continue;
         }
@@ -2034,10 +2080,44 @@ fn collect_link_defs(lines: &[&str]) -> (LinkDefs, Vec<bool>) {
         if let Some((label, dest)) = link_def(t) {
             defs.insert(label, dest);
             consumed[idx] = true;
+            idx += 1;
+            continue;
         }
+        // 普通正文行开启一个段落；紧随其后的定义候选行只是这段的续行。
+        in_paragraph = true;
         idx += 1;
     }
     (defs, consumed)
+}
+
+/// 预扫遇到一段引用时，按块解析同一口径收下整段（含末尾段落仍开放时的懒续行），
+/// 返回 `(下一行下标, 末尾是否仍落在开放段落/非空列表项上)`。引用末尾块不开放
+/// （标题、围栏、表格、分隔线、空项……）时后面的无 `>` 行不归它，定义行可在此起头。
+fn quote_definition_scan(lines: &[&str], start: usize) -> (usize, bool) {
+    let Some((depth, content)) = quote(lines[start]) else {
+        return (start + 1, false);
+    };
+    let mut inner: Vec<&str> = vec![content];
+    let mut idx = start + 1;
+    while idx < lines.len() {
+        match quote(lines[idx]) {
+            Some((same, next)) if same == depth => {
+                inner.push(next);
+                idx += 1;
+            }
+            _ => break,
+        }
+    }
+    let orig: Vec<usize> = (0..inner.len()).collect();
+    let no_def = vec![false; inner.len()];
+    let blocks = parse_lines(&inner, &orig, &LinkDefs::default(), &no_def, 0, None);
+    let open = ends_open_paragraph(&blocks);
+    if open {
+        while idx < lines.len() && !lines[idx].trim().is_empty() && !breaks_lazy_quote(lines[idx]) {
+            idx += 1;
+        }
+    }
+    (idx, open)
 }
 
 /// 生产入口用 `inline_with`（要带定义表）；这份薄壳只给**已有的一批行内单测**用，
@@ -6388,12 +6468,23 @@ mod tests {
             1,
             "定义行不该留下第二个块"
         );
-        // 定义行夹在正文里：把上面那段切断，自己不出现
+        // 定义行紧贴上一段（中间没有空行）：它**不是**定义，只是那段正文的续行
+        // （CommonMark：链接定义不能打断段落）⇒ 那行留在段落里，下面的 `[ref]` 不成链。
         let mid = parse_markdown("甲\n[ref]: https://e.io\n\n[ref]");
-        assert_eq!(mid.len(), 2, "段落被定义行切断后各自成块：{mid:?}");
+        assert_eq!(
+            mid.len(),
+            2,
+            "定义样式的行留在段落里、[ref] 另起一段：{mid:?}"
+        );
         assert!(
-            matches!(&mid[0], MdBlock::Paragraph { spans } if spans_text(spans) == "甲"),
-            "{mid:?}"
+            matches!(&mid[0], MdBlock::Paragraph { spans }
+                if spans_text(spans) == "甲 [ref]: https://e.io"),
+            "改前这一行被吃成定义、段落只剩「甲」：{mid:?}"
+        );
+        assert!(
+            matches!(&mid[1], MdBlock::Paragraph { spans }
+                if spans_text(spans) == "[ref]" && spans.iter().all(|s| s.link.is_none())),
+            "没有空行 ⇒ 定义不成立，后面的 [ref] 仍是字面量：{mid:?}"
         );
         // 代码围栏里的 `[x]: url` 是代码内容，不进表
         let in_code = parse_markdown("```\n[x]: https://e.io\n```\n\n[x]");
@@ -6416,6 +6507,130 @@ mod tests {
             parse_markdown("[x]: \n\n[x]").len(),
             2,
             "目标为空 ⇒ 那行不是定义，仍当段落"
+        );
+    }
+
+    /// 定义行只能从块首开始（对照 cmark-gfm 36 个形状）：
+    /// * 段落续行、引用/列表项的懒续行、缩进的续行、HTML 注释块里的 `[ref]: /url` /
+    ///   `[^1]: note` 都不是定义——原来那行留在正文里，后面的 `[ref]` 保持字面量；
+    /// * 空白、标题、setext、分隔线、围栏、缩进代码、真正收尾的 HTML 注释、以非开放块
+    ///   收尾的引用，以及列表项空行后的块首，定义照收。
+    #[test]
+    fn reference_definitions_cannot_interrupt_paragraphs_or_lazy_continuations() {
+        fn has_link(blocks: &[MdBlock]) -> bool {
+            blocks.iter().any(|b| match b {
+                MdBlock::Paragraph { spans }
+                | MdBlock::Heading { spans, .. }
+                | MdBlock::ListItem { spans, .. } => spans.iter().any(|s| s.link.is_some()),
+                MdBlock::Quote { blocks, .. } => has_link(blocks),
+                MdBlock::Table { header, rows, .. } => {
+                    header.iter().flatten().any(|s| s.link.is_some())
+                        || rows.iter().flatten().flatten().any(|s| s.link.is_some())
+                }
+                _ => false,
+            })
+        }
+        let has_notes = |src: &str| {
+            parse_markdown(src)
+                .iter()
+                .any(|b| matches!(b, MdBlock::Footnotes { .. }))
+        };
+
+        // 反例：定义样式的行在段落/懒续行里 ⇒ 留在正文，不收定义。
+        for (src, text) in [
+            ("foo\n[ref]: /url\n\n[ref]\n", "foo [ref]: /url"),
+            ("> foo\n[ref]: /url\n\n[ref]\n", "foo [ref]: /url"),
+            ("- foo\n[ref]: /url\n\n[ref]\n", "foo [ref]: /url"),
+            ("- foo\n  [ref]: /url\n\n[ref]\n", "foo [ref]: /url"),
+            (
+                "> foo\n> bar\n[ref]: /url\n\n[ref]\n",
+                "foo bar [ref]: /url",
+            ),
+            ("foo\n    [ref]: /url\n\n[ref]\n", "foo [ref]: /url"),
+            ("> foo\n    [ref]: /url\n\n[ref]\n", "foo [ref]: /url"),
+        ] {
+            let blocks = parse_markdown(src);
+            let first = match &blocks[0] {
+                MdBlock::Quote { blocks, .. } => &blocks[0],
+                other => other,
+            };
+            let shown = match first {
+                MdBlock::Paragraph { spans } | MdBlock::ListItem { spans, .. } => spans_text(spans),
+                other => panic!("{src:?}：期望段内文字：{other:?}"),
+            };
+            assert_eq!(shown, text, "{src:?}：定义样式的行应留在正文里");
+            assert!(
+                matches!(blocks.last(), Some(MdBlock::Paragraph { spans })
+                    if spans_text(spans) == "[ref]" && spans.iter().all(|s| s.link.is_none())),
+                "{src:?}：没有成立的定义 ⇒ 后面的 [ref] 保持字面量：{blocks:?}"
+            );
+            assert!(
+                !has_link(&blocks[1..]),
+                "{src:?}：只有字面量，不该出现链接：{blocks:?}"
+            );
+        }
+        // 段落、引用、列表项之后紧跟脚注定义样式行：同样不成立，`[^1]` 保持字面量。
+        for src in [
+            "foo\n[^1]: note\n\n[^1]\n",
+            "> foo\n[^1]: note\n\n[^1]\n",
+            "- foo\n[^1]: note\n\n[^1]\n",
+        ] {
+            let blocks = parse_markdown(src);
+            assert!(!has_notes(src), "{src:?}：脚注定义不能打断段落：{blocks:?}");
+            assert!(
+                matches!(blocks.last(), Some(MdBlock::Paragraph { spans })
+                    if spans_text(spans) == "[^1]"),
+                "{src:?}：后面的 [^1] 仍是字面量：{blocks:?}"
+            );
+        }
+        // HTML 注释块里的定义行不是定义（注释自身照旧隐去）。
+        for src in [
+            "<!--\n[ref]: /url\n-->\n\n[ref]\n",
+            "<!--\n[ref]: /url\n-->\n[ref]\n",
+        ] {
+            let blocks = parse_markdown(src);
+            assert_eq!(
+                blocks.len(),
+                1,
+                "{src:?}：注释隐去后只剩 [ref] 那一段：{blocks:?}"
+            );
+            assert!(
+                matches!(&blocks[0], MdBlock::Paragraph { spans } if spans_text(spans) == "[ref]"),
+                "{src:?}：{blocks:?}"
+            );
+        }
+        // 正例：真在块首的定义照收（`[ref]` 成链、定义行本身不出块）。
+        for src in [
+            "foo\n\n[ref]: /url\n\n[ref]\n",
+            "> foo\n\n[ref]: /url\n\n[ref]\n",
+            "> foo\n> # h\n[ref]: /url\n\n[ref]\n",
+            "# h\n[ref]: /url\n\n[ref]\n",
+            "foo\n===\n[ref]: /url\n\n[ref]\n",
+            "foo\n---\n[ref]: /url\n\n[ref]\n",
+            "---\n[ref]: /url\n\n[ref]\n",
+            "    code\n[ref]: /url\n\n[ref]\n",
+            "```\ncode\n```\n[ref]: /url\n\n[ref]\n",
+            "<!-- c -->\n[ref]: /url\n\n[ref]\n",
+            "- foo\n\n[ref]: /url\n\n[ref]\n",
+            "- foo\n\n  [ref]: /url\n\n[ref]\n",
+            "[ref]: /url\nfoo\n\n[ref]\n",
+        ] {
+            let blocks = parse_markdown(src);
+            assert!(
+                matches!(blocks.last(), Some(MdBlock::Paragraph { spans })
+                    if spans.iter().any(|s| s.is_link()
+                        && s.text == "ref"
+                        && s.link.as_deref() == Some("/url"))),
+                "{src:?}：块首的定义应被收下、[ref] 应成链：{blocks:?}"
+            );
+        }
+        // 连续定义照收（定义行本身不收尾段落，也不开启段落）。
+        let two = parse_markdown("[a]: /a\n[b]: /b\n\n[a] [b]\n");
+        assert_eq!(two.len(), 1, "{two:?}");
+        assert!(
+            matches!(&two[0], MdBlock::Paragraph { spans }
+                if spans.iter().filter(|s| s.link.is_some()).count() == 2),
+            "{two:?}"
         );
     }
 
