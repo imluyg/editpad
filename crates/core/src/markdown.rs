@@ -2183,14 +2183,23 @@ fn find_paren(s: &str) -> Option<usize> {
 }
 
 /// `(https://a "标题")` → `Some("https://a")`；空目标 ⇒ `None`（按字面量）。
+/// 尖括号目标 `(<C:/My Docs/a.md> "标题")` → `Some("C:/My Docs/a.md")`：
+/// 括号内空白属于目标本身，`>` 后的标题忽略。
 ///
 /// 目标里的实体要解开：`?a=1&amp;b=2` 写成 URL 时是真 `&`，不解开点出去的是错地址。
 fn link_dest(raw: &str) -> Option<String> {
     let t = raw.trim();
-    let t = t
-        .strip_prefix('<')
-        .and_then(|s| s.strip_suffix('>'))
-        .unwrap_or(t);
+    if let Some(inner) = t.strip_prefix('<') {
+        // 尖括号目标到第一个 `>` 收口：里面允许空白（带空格的本地路径很常见）
+        // 与括号，不能按空白切首段。`>` 之后只能是可选标题，本解析器不保存
+        // tooltip，直接忽略；缺闭尖括号按非法目标处理（回退字面量）。
+        let end = inner.find('>')?;
+        let dest = &inner[..end];
+        if dest.is_empty() {
+            return None;
+        }
+        return Some(decode_entities(dest));
+    }
     let head = t.split_whitespace().next().unwrap_or("");
     if head.is_empty() {
         return None;
@@ -3399,6 +3408,41 @@ mod tests {
             ],
             "方括号那截仍是字面量，URL 那截是链接"
         );
+    }
+
+    /// CommonMark 的 `<…>` 目标：尖括号内允许空白，整段路径才是目标；
+    /// 目标后还可跟空格与标题。旧 link_dest 先剥尖括号再按空白切首段 ⇒
+    /// `<C:/My Docs/a.md>` 被截成 `C:/My`；带标题时因要求整串以 `>` 结尾，
+    /// 把尖括号和标题一起吞进目标。引用式定义侧一直支持尖括号内空白，两边分叉。
+    #[test]
+    fn angle_bracket_link_targets_keep_spaces_and_ignore_titles() {
+        let linked = |src: &str| -> Vec<(String, String)> {
+            inline(src)
+                .into_iter()
+                .filter(|s| s.is_link())
+                .map(|s| (s.text, s.link.unwrap_or_default()))
+                .collect()
+        };
+        assert_eq!(
+            linked("[文档](<C:/My Docs/a.md>)"),
+            vec![("文档".to_owned(), "C:/My Docs/a.md".to_owned())],
+            "尖括号内的空格属于目标本身，不能按空白截断"
+        );
+        assert_eq!(
+            linked("[带标题](<https://e.io/a b> \"标题 (含空格)\")"),
+            vec![("带标题".to_owned(), "https://e.io/a b".to_owned())],
+            "尖括号目标后的标题不进入目标"
+        );
+        assert_eq!(
+            linked("![图](<C:/My Pictures/甲 乙.png>)"),
+            vec![("图".to_owned(), "C:/My Pictures/甲 乙.png".to_owned())]
+        );
+        // 对照：不带尖括号的目标仍在第一个空白处结束，标题被忽略。
+        assert_eq!(
+            linked("[带标题](https://e.io \"题外话\")"),
+            vec![("带标题".to_owned(), "https://e.io".to_owned())]
+        );
+        assert_eq!(inline("[空](<>)"), vec![MdSpan::plain("[空](<>)")]);
     }
 
     /// 裸 URL 也是链接（GFM 的 autolink literal）。改前粘贴进来的 `https://…` 只是普通文字，
