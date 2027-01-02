@@ -61,7 +61,7 @@ impl EditorCore {
         // P37：撤销本身打断组，防后续输入混入历史组
         self.break_typing();
         // 第 73 轮 ⑯：撤销 = 非竖向操作，清 goal
-        self.goal_px = None;
+        self.clear_vertical_goal();
         // 第 67 轮：列块不参与快照回滚，一并清除
         self.clear_block();
         // P304：新旧正文共同的开头（字节相同 ⇒ 行界与语法状态链逐格相同）。
@@ -95,7 +95,7 @@ impl EditorCore {
             return false;
         };
         self.break_typing(); // P37 同上
-        self.goal_px = None; // 第 73 轮 ⑯：重做 = 非竖向操作，清 goal
+        self.clear_vertical_goal(); // 第 73 轮 ⑯：重做 = 非竖向操作，清 goal
         self.clear_block(); // 第 67 轮：同 undo（池 ⑧：同一条「先取货后吃状态」）
                             // B10 Phase 2：附加光标随快照整体对换（同 undo，对称）
         let same_upto = self.doc.first_diff_char(&snap.doc); // 同 undo（P304）

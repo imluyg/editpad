@@ -807,7 +807,7 @@ impl EditorCore {
             return false; // 全部行都无空白可剥＝幂等 no-op，不产快照
         }
 
-        self.goal_px = None;
+        self.clear_vertical_goal();
         self.break_typing(); // 一次缩进/反缩进打断打字组，且清两份组状态
         self.snapshot(); // 全批一个快照＝一步撤销（抵消摘要在 undo/redo 对换）
         for (line, insert, removed) in changes.iter().rev() {

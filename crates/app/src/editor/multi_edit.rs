@@ -89,7 +89,7 @@ impl EditorCore {
         if !self.has_multi() {
             return None;
         }
-        self.goal_px = None;
+        self.clear_vertical_goal();
         let normalized_insert = match &kind {
             MultiEditKind::Insert(text) => Some(self.doc.line_ending().normalize(text)),
             _ => None,

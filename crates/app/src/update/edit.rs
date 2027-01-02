@@ -1006,9 +1006,9 @@ impl Editpad {
         ) {
             self.cur_handle.borrow_mut().clear_block();
         }
-        // B10 多光标存活白名单（设计 §3.3）：InsertText/Backspace/Delete
-        // （Phase 2 同步编辑）+ 行内 Left/Right + CancelBlock + AddNextMatch
-        // + SplitSelectionByLines（拆行多选＝造集合的动作本身）；
+        // 多光标存活白名单：InsertText/Backspace/Delete（跨行同步编辑）
+        // + 全部 Motion（逐光标导航与 Shift 扩选）+ CancelBlock +
+        // AddNextMatch + SplitSelectionByLines（造集合的动作本身）；
         // 白名单外一律先折叠为单光标再走既有路径——单点收口防漏折。
         // Undo/Redo 必须在名单内（P326）：这道闸**不得改动** undo()/redo() 将要
         // 对换的任何字段（doc/cursor/anchor/bookmarks/extra_cursors，见
@@ -1030,7 +1030,7 @@ impl Editpad {
                     | E::SplitSelectionByLines
                     | E::Undo
                     | E::Redo
-                    | E::Motion(Motion::Left | Motion::Right, false)
+                    | E::Motion(_, _)
             )
         {
             self.cur_handle.borrow_mut().collapse_multi();

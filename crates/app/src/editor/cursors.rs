@@ -24,6 +24,7 @@ impl EditorCore {
     pub(crate) fn collapse_multi(&mut self) -> bool {
         let had = self.has_multi();
         self.extra_cursors.clear();
+        self.clear_vertical_goal();
         // P328：这里**不**清逐点组尾，不是漏——读它的唯一路径是本文件的 `multi_edit`，
         // 而它开头就 `if !self.has_multi() { return None }` 短路；集合空着时那份串
         // 无从被消费。日后重新造集合的三条手势（Alt+点击／Ctrl+M／拆行）都先经
@@ -63,6 +64,7 @@ impl EditorCore {
         }
         if let Some(i) = self.extra_cursors.iter().position(|e| e.cursor == at) {
             self.extra_cursors.remove(i);
+            self.clear_vertical_goal();
             self.break_typing();
             return true;
         }
@@ -73,6 +75,7 @@ impl EditorCore {
             cursor: at,
             anchor: None,
         });
+        self.clear_vertical_goal();
         self.sort_dedup_cursors();
         self.break_typing();
         true
@@ -140,6 +143,7 @@ impl EditorCore {
         {
             // 同一段再点一次 = 取消（与点位移除那条同一手感）
             self.extra_cursors.remove(i);
+            self.clear_vertical_goal();
             self.break_typing();
             return true;
         }
@@ -173,33 +177,131 @@ impl EditorCore {
             cursor: end,
             anchor: Some(start),
         });
+        self.clear_vertical_goal();
         self.sort_dedup_cursors();
         self.break_typing();
         true
     }
 
-    /// 多光标态行内水平步进（apply_motion 仅 Left/Right 且不扩展时
-    /// 进入）：附加光标逐个走一步，触行界者折叠该光标（设计 §3.3）；
-    /// 主光标走既有 move_local 语义（含跨行）。全部走完后若附加集空
-    /// 则自然回归单光标路径。
+    /// 多光标完整键盘导航：每个光标（主 + 附加）在各自的目标列与选区
+    /// 上跑同一套 `move_local` 语义，全部算完再按落点合并。导航不产快照、
+    /// 不置脏；非扩展移动先塌掉该光标自己的选区，Shift 移动保留/建立锚点。
     ///
-    /// B10 二期补的口径：步进先把各点选区塌掉再走——非扩展的左/右箭头
-    /// 在单光标路径就是"落掉锚点走一格"，附加光标不塌就变成"选区跟着
-    /// 加宽一格"，下一次打字替掉的是选区再加一个字符。
-    pub(crate) fn multi_step_horizontal(&mut self, right: bool) {
-        let mut i = 0;
-        while i < self.extra_cursors.len() {
-            self.extra_cursors[i].anchor = None;
-            let len = self.line_display_len(self.extra_cursors[i].cursor.line);
-            let col = self.extra_cursors[i].cursor.col;
-            let step_ok = if right { col < len } else { col > 0 };
-            if step_ok {
-                self.extra_cursors[i].cursor.col = if right { col + 1 } else { col - 1 };
-                i += 1;
+    /// 合并口径：同一落点只留一个。有选区者优先，跨度更长者优先，同长取
+    /// 锚点靠前者；裸光标只在同落点都没有选区时留下。主光标所在组继续
+    /// 承担主光标身份（视口、IME 锚点），其余组按文档位序成为附加光标。
+    pub(crate) fn apply_multi_motion(&mut self, motion: Motion, extend: bool) {
+        #[derive(Clone, Copy)]
+        struct NavCursor {
+            cursor: CursorPos,
+            anchor: Option<CursorPos>,
+            goal: Option<f32>,
+            main: bool,
+        }
+        #[derive(Clone, Copy)]
+        struct NavGroup {
+            cursor: CursorPos,
+            anchor: Option<CursorPos>,
+            goal: Option<f32>,
+            has_main: bool,
+        }
+
+        self.break_typing();
+        self.clear_block();
+        let mut nav = Vec::with_capacity(self.extra_cursors.len() + 1);
+        nav.push(NavCursor {
+            cursor: self.cursor,
+            anchor: self.anchor,
+            goal: self.goal_px,
+            main: true,
+        });
+        for ec in &self.extra_cursors {
+            nav.push(NavCursor {
+                cursor: ec.cursor,
+                anchor: ec.anchor,
+                goal: self.extra_goals.get(&ec.cursor).copied(),
+                main: false,
+            });
+        }
+        for item in &mut nav {
+            let anchor = if extend {
+                item.anchor.or(Some(item.cursor))
             } else {
-                self.extra_cursors.remove(i); // 越界折叠该光标
+                None
+            };
+            self.cursor = item.cursor;
+            self.anchor = anchor;
+            self.goal_px = item.goal;
+            self.move_local(motion);
+            let anchor = if self.anchor == Some(self.cursor) {
+                None
+            } else {
+                self.anchor
+            };
+            item.cursor = self.cursor;
+            item.anchor = anchor;
+            item.goal = self.goal_px;
+        }
+        nav.sort_by_key(|item| {
+            (
+                item.cursor.line,
+                item.cursor.col,
+                item.anchor.map(|a| (a.line, a.col)),
+            )
+        });
+        let mut groups: Vec<NavGroup> = Vec::with_capacity(nav.len());
+        for item in nav {
+            if let Some(last) = groups.last_mut().filter(|g| g.cursor == item.cursor) {
+                let cur_span = self
+                    .cursor_selection_offsets(last.anchor, last.cursor)
+                    .map(|(s, e)| e - s)
+                    .unwrap_or(0);
+                let new_span = self
+                    .cursor_selection_offsets(item.anchor, item.cursor)
+                    .map(|(s, e)| e - s)
+                    .unwrap_or(0);
+                let earlier_anchor = match (item.anchor, last.anchor) {
+                    (Some(new), Some(old)) => (new.line, new.col) < (old.line, old.col),
+                    _ => false,
+                };
+                let prefer_new =
+                    new_span > cur_span || (new_span == cur_span && new_span > 0 && earlier_anchor);
+                if prefer_new {
+                    last.anchor = item.anchor;
+                    last.goal = item.goal;
+                }
+                last.has_main |= item.main;
+            } else {
+                groups.push(NavGroup {
+                    cursor: item.cursor,
+                    anchor: item.anchor,
+                    goal: item.goal,
+                    has_main: item.main,
+                });
             }
         }
+
+        self.extra_cursors.clear();
+        self.extra_goals.clear();
+        let mut main_set = false;
+        for group in groups {
+            if group.has_main {
+                self.cursor = group.cursor;
+                self.anchor = group.anchor;
+                self.goal_px = group.goal;
+                main_set = true;
+            } else {
+                self.extra_cursors.push(ExtraCursor {
+                    cursor: group.cursor,
+                    anchor: group.anchor,
+                });
+                if let Some(goal) = group.goal {
+                    self.extra_goals.insert(group.cursor, goal);
+                }
+            }
+        }
+        debug_assert!(main_set, "主光标始终在导航集合中，合并后必有主组");
+        self.ensure_visible();
     }
 
     /// 多光标全集（主光标 + 附加）按文档位序——绘制层逐光标消费。
@@ -404,6 +506,7 @@ impl EditorCore {
             cursor: CursorPos { line: el, col: ec },
             anchor: Some(CursorPos { line: sl, col: sc }),
         });
+        self.clear_vertical_goal();
         self.sort_dedup_cursors();
         self.break_typing();
         // 纵向收敛让新实例进入视口（ensure_visible 只锚主光标——设计
@@ -477,7 +580,7 @@ impl EditorCore {
         // 主选区必须落掉：留着跨行选区，下一次插入会撞 multi_edit 的
         // range_crosses_lines ⇒ 整批折叠回退单光标 ⇒ 功能看着是坏的。
         self.anchor = None;
-        self.goal_px = None; // 主光标被挪到行末 ⇒ 竖向 goal 作废（同行内水平步进）
+        self.clear_vertical_goal(); // 主光标被挪到行末 ⇒ 竖向 goal 作废（同行内水平步进）
         self.sort_dedup_cursors();
         self.break_typing();
         self.ensure_visible();

@@ -81,7 +81,7 @@ impl EditorCore {
     /// （跳过快照，一次撤销撤掉整段连续输入）；换行、粘贴（多字符）、
     /// 选区替换一律开新组。
     pub fn insert_str(&mut self, text: &str) {
-        self.goal_px = None; // 第 73 轮 ⑯：编辑 = 非竖向操作，清 goal
+        self.clear_vertical_goal(); // 第 73 轮 ⑯：编辑 = 非竖向操作，清 goal
         let text = self.doc.line_ending().normalize(text);
         let single = {
             let mut it = text.chars();
@@ -780,7 +780,7 @@ impl EditorCore {
     /// 一条历史记录"是 P448 立下的规矩，打字不是跳转。
     pub(crate) fn skip_auto_closer(&mut self) {
         self.auto_closers.pop();
-        self.goal_px = None; // 非竖向操作，与 insert_str/backspace 同口径
+        self.clear_vertical_goal(); // 非竖向操作，与 insert_str/backspace 同口径
         let after = self.cursor_offset() + 1;
         self.cursor = self.pos_at_offset(after);
         self.typing_run = Some(after);
@@ -813,7 +813,7 @@ impl EditorCore {
     /// 退格。返回是否真的删除了内容——文档原点且无选区时是静默 no-op，
     /// 应用层须以返回值判定置脏/自动保存，不得把空操作当编辑。
     pub fn backspace(&mut self) -> bool {
-        self.goal_px = None; // 第 73 轮 ⑯：编辑 = 非竖向操作，清 goal
+        self.clear_vertical_goal(); // 第 73 轮 ⑯：编辑 = 非竖向操作，清 goal
         if self.delete_selection() {
             return true;
         }
@@ -848,7 +848,7 @@ impl EditorCore {
     /// 前向删除。返回是否真的删除了内容——文档末尾且无选区时是静默
     /// no-op，应用层须以返回值判定置脏/自动保存，不得把空操作当编辑。
     pub fn delete_forward(&mut self) -> bool {
-        self.goal_px = None; // 第 73 轮 ⑯：编辑 = 非竖向操作，清 goal
+        self.clear_vertical_goal(); // 第 73 轮 ⑯：编辑 = 非竖向操作，清 goal
         if self.delete_selection() {
             return true;
         }
@@ -920,7 +920,7 @@ impl EditorCore {
             self.row_layouts_epoch = 0;
             self.max_row_width_px = 0.0;
             self.row_layout_memo.clear();
-            self.goal_px = None;
+            self.clear_vertical_goal();
             self.recompute_max_line_cols();
             self.max_cols_stale = false;
             // 旧宽度下的分摊游标作废；首个 clamp_scroll 会经 ensure_synced

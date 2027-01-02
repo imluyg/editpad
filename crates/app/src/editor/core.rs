@@ -72,7 +72,7 @@ pub(crate) fn lighten(c: Color, amount: f32) -> Color {
 }
 
 /// 编辑器光标位置（逻辑行 / 行内字符列，均从 0 计）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct CursorPos {
     pub line: usize,
     pub col: usize,
@@ -1003,6 +1003,11 @@ pub struct EditorCore {
     /// Up/Down/PageUp/PageDown 序列时记录当前光标 x，序列内沿用；任一
     /// 非竖向操作（左右移/编辑/点击/跳转/撤销重做）清除（P37 打断口）。
     pub(crate) goal_px: Option<f32>,
+    /// 完整键盘导航（多光标）：每个附加光标各自的竖向目标像素列，按
+    /// 当前落点索引。只在竖向移动序列里存在；任何非竖向动作经
+    /// [`EditorCore::clear_vertical_goal`] 连同主光标目标一起清空。
+    /// 不进撤销快照：撤销/重做恢复光标后目标列为空。
+    pub(crate) extra_goals: HashMap<CursorPos, f32>,
     /// P99：软换行折行预算是否按垂直滚动条可视带宽让位（滚动条需要
     /// 出现时为 true，由控件层 draw 每帧按 `VScrollbar::measure` 的
     /// needed 更新）。开态内容超出视口 → 折行文本在滑块左侧收尾，
@@ -1180,6 +1185,7 @@ impl Default for EditorCore {
             extra_cursors: Vec::new(),
             wrap: RefCell::new(WrapCache::new()),
             goal_px: None,
+            extra_goals: HashMap::new(),
             wrap_sb_reserve: false,
             overwrite: false,
             read_only: false,
@@ -1711,7 +1717,7 @@ impl EditorCore {
     /// `line_to_char`，行号越界即 ropey 越界）。
     pub(crate) fn drop_stale_coordinate_state(&mut self) {
         self.clear_block();
-        self.goal_px = None;
+        self.clear_vertical_goal();
         self.dnd = None;
         // P307：连击记账与按词/按行拖选同样属于旧坐标系
         self.click_last = None;

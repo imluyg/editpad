@@ -118,7 +118,7 @@ fn extra_cursor_guards_and_cap() {
 }
 
 #[test]
-fn multi_motion_horizontal_steps_and_boundary_collapse() {
+fn multi_motion_horizontal_crosses_lines_and_vertical_moves_all_cursors() {
     let mut c = core_with("abcdef\nxy\nlonger");
     c.cursor = CursorPos { line: 0, col: 1 };
     assert!(c.toggle_extra_cursor(CursorPos { line: 1, col: 0 })); // 行首（Left 越界）
@@ -132,15 +132,15 @@ fn multi_motion_horizontal_steps_and_boundary_collapse() {
         vec![CursorPos { line: 1, col: 1 }, CursorPos { line: 2, col: 4 },]
     );
 
-    // 行 1 光标步进到行尾再 Right = 该光标折叠；主光标与行 2 光标保持
+    // 行 1 光标步进到行尾再 Right = 跨到下一行行首（与单光标同口径），
+    // 不再删掉该光标；主光标与行 2 光标继续各自步进。
     for _ in 0..2 {
         c.apply_motion(Motion::Right, false);
     }
-    // 行 1：col 1 → 2（"xy" 长 2）→ 再 Right 越界折叠
     assert_eq!(
         c.extra_cursors.iter().map(|e| e.cursor).collect::<Vec<_>>(),
-        vec![CursorPos { line: 2, col: 6 }],
-        "行尾 Right 折叠该附加光标"
+        vec![CursorPos { line: 2, col: 0 }, CursorPos { line: 2, col: 6 }],
+        "行 1 行尾的 Right 跨到行 2 行首，不丢光标"
     );
     assert!(c.has_multi());
 
@@ -150,12 +150,19 @@ fn multi_motion_horizontal_steps_and_boundary_collapse() {
     assert_eq!(c.cursor, CursorPos { line: 0, col: 2 }, "主光标同步回退");
     assert_eq!(
         c.extra_cursors.iter().map(|e| e.cursor).collect::<Vec<_>>(),
-        vec![CursorPos { line: 2, col: 4 }]
+        vec![CursorPos { line: 1, col: 1 }, CursorPos { line: 2, col: 4 }],
+        "两次 Left 各退回一格；跨过行的光标也按单光标语义跨回来"
     );
 
-    // 竖向移动 = 整体折叠为单光标（白名单外动作）
+    // 竖向移动作用于全部光标：各按所在行下移，末行光标不动。
     c.apply_motion(Motion::Down, false);
-    assert!(!c.has_multi(), "非行内动作折叠多光标");
+    assert_eq!(c.cursor, CursorPos { line: 1, col: 2 });
+    assert_eq!(
+        c.extra_cursors.iter().map(|e| e.cursor).collect::<Vec<_>>(),
+        vec![CursorPos { line: 2, col: 1 }, CursorPos { line: 2, col: 4 }],
+        "竖向移动不得收合多光标"
+    );
+    assert!(c.has_multi());
 }
 
 #[test]
@@ -1186,6 +1193,222 @@ fn split_without_a_range_is_an_error_or_no_change() {
     assert!(!c.has_multi(), "单行拆不出第二个光标");
     assert_eq!(c.cursor, CursorPos { line: 1, col: 1 }, "主光标没被挪走");
     assert_eq!(c.anchor, Some(CursorPos { line: 1, col: 0 }));
+}
+
+// ---------- 多光标完整键盘导航与逐光标目标列 ----------
+
+#[test]
+fn vertical_motion_keeps_the_goal_column_across_a_short_line() {
+    let mut c = core_with("abcdef\nx\nabcdef");
+    c.cursor = CursorPos { line: 0, col: 4 };
+    c.apply_motion(Motion::Down, false);
+    assert_eq!(c.cursor, CursorPos { line: 1, col: 1 }, "短行先夹紧");
+    c.apply_motion(Motion::Down, false);
+    assert_eq!(c.cursor, CursorPos { line: 2, col: 4 }, "回长行恢复原列");
+    c.apply_motion(Motion::Up, false);
+    c.apply_motion(Motion::Up, false);
+    assert_eq!(c.cursor, CursorPos { line: 0, col: 4 }, "往返都保持目标列");
+
+    // 横向移动清除目标列：随后从新列开始一段新的竖向序列。
+    c.apply_motion(Motion::Left, false);
+    c.apply_motion(Motion::Down, false);
+    c.apply_motion(Motion::Down, false);
+    assert_eq!(c.cursor, CursorPos { line: 2, col: 3 });
+}
+
+#[test]
+fn vertical_goal_uses_pixel_columns_across_cjk_and_tabs() {
+    let mut c = core_with("a中b\nxxxxx\n中ab");
+    c.cursor = CursorPos { line: 0, col: 2 }; // 像素列 = 1 + 2 = 3
+    c.apply_motion(Motion::Down, false);
+    assert_eq!(
+        c.cursor,
+        CursorPos { line: 1, col: 3 },
+        "显示列 3 落在 xxxxx 的第 3 列"
+    );
+    c.apply_motion(Motion::Down, false);
+    assert_eq!(
+        c.cursor,
+        CursorPos { line: 2, col: 2 },
+        "中ab 的显示列 3 是字符列 2"
+    );
+    c.apply_motion(Motion::Up, false);
+    assert_eq!(c.cursor, CursorPos { line: 1, col: 3 });
+    c.apply_motion(Motion::Up, false);
+    assert_eq!(c.cursor, CursorPos { line: 0, col: 2 });
+
+    let mut t = core_with("\tab\nxxxxxxxx");
+    t.cursor = CursorPos { line: 0, col: 1 }; // 行首 Tab 之后的显示列
+    let tab_col = char_cols_with_width('\t', 0, t.tab_width) as usize;
+    t.apply_motion(Motion::Down, false);
+    assert_eq!(
+        t.cursor,
+        CursorPos {
+            line: 1,
+            col: tab_col
+        }
+    );
+    t.apply_motion(Motion::Up, false);
+    assert_eq!(t.cursor, CursorPos { line: 0, col: 1 });
+}
+
+#[test]
+fn undo_and_redo_clear_all_cursor_goal_columns() {
+    let mut c = core_with("");
+    c.insert_str("abcdef\nx\nabcdef");
+    c.cursor = CursorPos { line: 0, col: 4 };
+    assert!(c.toggle_extra_cursor(CursorPos { line: 2, col: 4 }));
+    c.apply_motion(Motion::Down, false);
+    assert!(c.goal_px.is_some(), "竖向移动已建立主光标目标列");
+    assert!(c.undo());
+    assert_eq!(c.goal_px, None, "成功撤销后主光标目标列为空");
+    assert!(c.extra_goals.is_empty(), "成功撤销后附加目标列为空");
+    assert!(c.redo());
+    assert_eq!(c.goal_px, None, "成功重做后主光标目标列为空");
+    assert!(c.extra_goals.is_empty(), "成功重做后附加目标列为空");
+}
+
+#[test]
+fn multi_cursor_vertical_moves_each_cursor_and_keeps_independent_goals() {
+    let mut c = core_with("abcdef\nx\nabcdef\ny\nabcdef");
+    c.cursor = CursorPos { line: 0, col: 4 };
+    assert!(c.toggle_extra_cursor(CursorPos { line: 2, col: 5 }));
+    assert!(c.toggle_extra_cursor(CursorPos { line: 4, col: 2 }));
+    let snapshots = c.undo_stack.len();
+    c.apply_motion(Motion::Down, false);
+    assert_eq!(c.cursor, CursorPos { line: 1, col: 1 });
+    assert_eq!(
+        c.extra_cursors.iter().map(|e| e.cursor).collect::<Vec<_>>(),
+        vec![CursorPos { line: 3, col: 1 }, CursorPos { line: 4, col: 2 }],
+        "附加光标各自下移；已在末行的光圈原地保留"
+    );
+    c.apply_motion(Motion::Down, false);
+    assert_eq!(c.cursor, CursorPos { line: 2, col: 4 });
+    assert_eq!(
+        c.extra_cursors.iter().map(|e| e.cursor).collect::<Vec<_>>(),
+        vec![CursorPos { line: 4, col: 2 }, CursorPos { line: 4, col: 5 }],
+        "主光标回目标列 4，5 列的光标跨短行回到 5，2 列的光标保持在末行原位"
+    );
+    assert!(c.has_multi());
+    assert_eq!(c.undo_stack.len(), snapshots, "导航不产生快照");
+}
+
+#[test]
+fn multi_cursor_shift_vertical_extends_each_selection_then_edits_once() {
+    let mut c = core_with("abcd\nefgh\nijkl\nmnop");
+    c.cursor = CursorPos { line: 0, col: 1 };
+    assert!(c.toggle_extra_cursor(CursorPos { line: 2, col: 2 }));
+    let snapshots = c.undo_stack.len();
+    c.apply_motion(Motion::Down, true);
+    assert_eq!(c.cursor, CursorPos { line: 1, col: 1 });
+    assert_eq!(c.anchor, Some(CursorPos { line: 0, col: 1 }));
+    assert_eq!(c.extra_cursors.len(), 1);
+    assert_eq!(c.extra_cursors[0].cursor, CursorPos { line: 3, col: 2 });
+    assert_eq!(
+        c.extra_cursors[0].anchor,
+        Some(CursorPos { line: 2, col: 2 })
+    );
+    assert!(c.has_multi(), "Shift 扩展不得收合多光标");
+    assert_eq!(c.undo_stack.len(), snapshots, "扩展选区不产生快照");
+
+    assert_eq!(c.multi_edit(MultiEditKind::Insert("X")), Some(true));
+    assert_eq!(c.doc.to_text(), "aXfgh\nijXop");
+    assert!(c.undo(), "一次替换可撤销");
+    assert_eq!(c.doc.to_text(), "abcd\nefgh\nijkl\nmnop");
+    assert_eq!(c.anchor, Some(CursorPos { line: 0, col: 1 }));
+    assert_eq!(c.cursor, CursorPos { line: 1, col: 1 });
+    assert_eq!(
+        c.extra_cursors
+            .iter()
+            .map(|e| (e.anchor, e.cursor))
+            .collect::<Vec<_>>(),
+        vec![(
+            Some(CursorPos { line: 2, col: 2 }),
+            CursorPos { line: 3, col: 2 }
+        )],
+        "撤销同时还原各光标的跨行选区"
+    );
+}
+
+#[test]
+fn multi_cursor_merge_on_same_landing_prefers_the_longer_selection() {
+    let mut c = core_with("abc\nabc\nabc");
+    c.cursor = CursorPos { line: 2, col: 2 };
+    c.anchor = Some(CursorPos { line: 2, col: 0 });
+    assert!(c.toggle_extra_cursor(CursorPos { line: 1, col: 2 }));
+    c.apply_motion(Motion::Down, true);
+    assert_eq!(c.cursor, CursorPos { line: 2, col: 2 });
+    assert_eq!(
+        c.anchor,
+        Some(CursorPos { line: 1, col: 2 }),
+        "同一落点保留跨度更长的选区，主光标身份不变"
+    );
+    assert!(!c.has_multi(), "同一落点合并为一个光标");
+}
+
+#[test]
+fn multi_cursor_word_home_end_and_page_motions_move_every_cursor() {
+    let mut c = core_with("foo bar\nbaz qux\nabcdef\nghijkl");
+    c.cursor = CursorPos { line: 0, col: 0 };
+    assert!(c.toggle_extra_cursor(CursorPos { line: 1, col: 0 }));
+    c.apply_motion(Motion::WordRight, false);
+    assert_eq!(c.cursor, CursorPos { line: 0, col: 3 });
+    assert_eq!(c.extra_cursors[0].cursor, CursorPos { line: 1, col: 3 });
+    c.apply_motion(Motion::End, false);
+    assert_eq!(c.cursor, CursorPos { line: 0, col: 7 });
+    assert_eq!(c.extra_cursors[0].cursor, CursorPos { line: 1, col: 7 });
+    c.apply_motion(Motion::Home, false);
+    assert_eq!(c.cursor, CursorPos { line: 0, col: 0 });
+    assert_eq!(c.extra_cursors[0].cursor, CursorPos { line: 1, col: 0 });
+
+    // PageDown 同样逐光标生效：视口 3 行，两个不同行的光标各下移 3 行。
+    let doc = (0..40)
+        .map(|i| format!("line{i:02}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut c = core_with(&doc);
+    c.set_viewport_height(c.line_height() * 3.0);
+    c.cursor = CursorPos { line: 0, col: 2 };
+    assert!(c.toggle_extra_cursor(CursorPos { line: 10, col: 3 }));
+    c.apply_motion(Motion::PageDown, false);
+    assert_eq!(c.cursor.line, 3);
+    assert_eq!(c.extra_cursors[0].cursor.line, 13);
+    assert!(c.has_multi());
+
+    let mut c = core_with("ab\ncd");
+    c.cursor = CursorPos { line: 0, col: 1 };
+    assert!(c.toggle_extra_cursor(CursorPos { line: 1, col: 2 }));
+    c.apply_motion(Motion::DocEnd, false);
+    assert_eq!(c.cursor, CursorPos { line: 1, col: 2 });
+    assert!(!c.has_multi(), "文档首尾会让全部光标汇合");
+}
+
+#[test]
+fn multi_cursor_non_vertical_action_clears_every_goal_column() {
+    // 主光标与附加光标都先走一段竖向序列建立目标列，再横向移动清除；
+    // 若只清主光标，主光标下一次 Down 会仍按旧目标列落到第 2 行第 4 列。
+    let mut c = core_with("abcdef\nx\nabcdef");
+    c.cursor = CursorPos { line: 0, col: 4 };
+    assert!(c.toggle_extra_cursor(CursorPos { line: 2, col: 4 }));
+    c.apply_motion(Motion::Down, false);
+    assert_eq!(c.cursor, CursorPos { line: 1, col: 1 });
+    c.apply_motion(Motion::Left, false);
+    c.apply_motion(Motion::Down, false);
+    assert_eq!(c.cursor, CursorPos { line: 2, col: 0 }, "旧目标列已清");
+    assert!(c.has_multi());
+}
+
+#[test]
+fn multi_cursor_boundary_motion_collapses_selection_without_closing_set() {
+    let mut c = core_with("abc\ndef");
+    c.cursor = CursorPos { line: 0, col: 2 };
+    assert!(c.toggle_extra_cursor(CursorPos { line: 1, col: 1 }));
+    c.anchor = Some(CursorPos { line: 0, col: 1 });
+    c.apply_motion(Motion::Up, false);
+    assert_eq!(c.cursor, CursorPos { line: 0, col: 2 }, "首行不再上移");
+    assert_eq!(c.anchor, None, "非扩展移动先塌掉选区");
+    assert!(c.has_multi(), "边界不动的附加光标不应被删掉");
+    assert_eq!(c.extra_cursors[0].cursor, CursorPos { line: 0, col: 1 });
 }
 
 #[test]

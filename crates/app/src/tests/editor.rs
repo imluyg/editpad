@@ -1550,6 +1550,63 @@ fn multi_cursor_enter_and_line_merge_go_through_apply_edit() {
     assert!(app.cur_handle.borrow().has_multi(), "无操作光标仍保留");
 }
 
+#[test]
+fn multi_cursor_shift_down_selections_edit_and_undo_via_apply_edit() {
+    use crate::editor::{CursorPos, ExtraCursor, Motion};
+    let mut app = Editpad::default();
+    dispatch(
+        &mut app,
+        Message::Edit(EditOp::InsertText("abcd\nefgh\nijkl\nmnop".into())),
+    );
+    {
+        let mut h = app.cur_handle.borrow_mut();
+        h.cursor = CursorPos { line: 0, col: 1 };
+        h.anchor = None;
+        h.extra_cursors = vec![ExtraCursor {
+            cursor: CursorPos { line: 2, col: 2 },
+            anchor: None,
+        }];
+    }
+    dispatch(&mut app, Message::Edit(EditOp::Motion(Motion::Down, true)));
+    {
+        let h = app.cur_handle.borrow();
+        assert_eq!(h.cursor, CursorPos { line: 1, col: 1 });
+        assert_eq!(h.anchor, Some(CursorPos { line: 0, col: 1 }));
+        assert_eq!(h.extra_cursors.len(), 1);
+        assert_eq!(
+            h.extra_cursors[0].anchor,
+            Some(CursorPos { line: 2, col: 2 })
+        );
+        assert_eq!(h.extra_cursors[0].cursor, CursorPos { line: 3, col: 2 });
+    }
+    dispatch(&mut app, Message::Edit(EditOp::InsertText("X".into())));
+    assert_eq!(app.cur_handle.borrow().doc.to_text(), "aXfgh\nijXop");
+    assert!(app.tab().dirty, "替换多选区是一次置脏编辑");
+    dispatch(&mut app, Message::Edit(EditOp::Undo));
+    {
+        let h = app.cur_handle.borrow();
+        assert_eq!(h.doc.to_text(), "abcd\nefgh\nijkl\nmnop");
+        assert_eq!(h.anchor, Some(CursorPos { line: 0, col: 1 }));
+        assert_eq!(h.extra_cursors.len(), 1);
+        assert_eq!(
+            h.extra_cursors[0].anchor,
+            Some(CursorPos { line: 2, col: 2 })
+        );
+        assert_eq!(h.extra_cursors[0].cursor, CursorPos { line: 3, col: 2 });
+    }
+
+    // 只读页仍可导航与扩展选区，但改正文的编辑被总闸拒绝。
+    app.cur_handle.borrow_mut().read_only = true;
+    dispatch(&mut app, Message::Edit(EditOp::Motion(Motion::Down, true)));
+    assert!(app.cur_handle.borrow().extra_cursors[0].cursor.line == 3);
+    dispatch(&mut app, Message::Edit(EditOp::InsertText("Y".into())));
+    assert_eq!(
+        app.cur_handle.borrow().doc.to_text(),
+        "abcd\nefgh\nijkl\nmnop",
+        "只读页的导航不被拒收，插入被拒收"
+    );
+}
+
 /// P326：撤销→重做的往返**逐格**保住附加光标集。
 ///
 /// 缺陷形状（改前）：`apply_edit` 的多光标存活白名单不含 Undo/Redo ⇒ 闸门先把

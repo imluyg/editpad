@@ -5,7 +5,7 @@ use super::*;
 impl EditorCore {
     pub fn select_all(&mut self) {
         self.break_typing(); // P37：选区变更打断组
-        self.goal_px = None; // 第 73 轮 ⑯：选区变更 = 非竖向操作
+        self.clear_vertical_goal(); // 第 73 轮 ⑯：选区变更 = 非竖向操作
         self.clear_block(); // 第 67 轮：块态与单选区互斥
         self.collapse_multi(); // B10：全选重置为单光标（白名单外动作）
         let last = self.doc.line_count().saturating_sub(1);
@@ -167,42 +167,11 @@ impl EditorCore {
 
     /// 应用光标移动；`extend` 为 true 时保持锚点形成选区。
     pub fn apply_motion(&mut self, motion: Motion, extend: bool) {
-        // B10：多光标态仅行内 Left/Right（不扩展）保持存活——附加光标
-        // 逐个步进（触行界折叠该光标），主光标走既有完整语义；其余动
-        // 作（竖向/Home/End/词导航…）折叠后走单光标既有路径。
+        // 完整键盘导航：多光标下每个光标按同一套单光标语义各自移动，
+        // 全部算完后再合并落点；不再把非行内动作收合成单光标。
         if self.has_multi() {
-            if !extend {
-                match motion {
-                    Motion::Left => {
-                        self.break_typing();
-                        self.clear_vertical_goal();
-                        // B10 二期补的口径：非扩展移动先塌掉主光标选区，
-                        // 与本方法末尾那条单光标分支一致。漏掉这一步，提前
-                        // return 就绕过了它 ⇒ 按一次左箭头再打字替掉的是
-                        // "选区 + 一个字符"。
-                        self.anchor = None;
-                        if let Some(left) = self.step_main_horizontal(false) {
-                            self.cursor = left;
-                        }
-                        self.multi_step_horizontal(false);
-                        self.ensure_visible();
-                        return;
-                    }
-                    Motion::Right => {
-                        self.break_typing();
-                        self.clear_vertical_goal();
-                        self.anchor = None; // 同上（Left 那条注释讲的同一件事）
-                        if let Some(right) = self.step_main_horizontal(true) {
-                            self.cursor = right;
-                        }
-                        self.multi_step_horizontal(true);
-                        self.ensure_visible();
-                        return;
-                    }
-                    _ => {}
-                }
-            }
-            self.collapse_multi();
+            self.apply_multi_motion(motion, extend);
+            return;
         }
         self.break_typing(); // P37：光标移动打断组
         self.clear_block(); // 第 67 轮：键盘移动退出块态（块内编辑走专属分支）
@@ -214,31 +183,6 @@ impl EditorCore {
         }
         self.move_local(motion);
         self.ensure_visible();
-    }
-
-    /// B10：主光标行内一步（与附加光标同一「行界即折叠」口径——行首
-    /// Left / 行尾 Right 返回 None，由调用方决定折叠或保持）。独立于
-    /// move_local 的跨行语义：多光标态所有光标统一行内步进口径。
-    fn step_main_horizontal(&mut self, right: bool) -> Option<CursorPos> {
-        let len = self.line_display_len(self.cursor.line);
-        let col = self.cursor.col;
-        if right {
-            if col < len {
-                Some(CursorPos {
-                    line: self.cursor.line,
-                    col: col + 1,
-                })
-            } else {
-                None
-            }
-        } else if col > 0 {
-            Some(CursorPos {
-                line: self.cursor.line,
-                col: col - 1,
-            })
-        } else {
-            None
-        }
     }
 
     pub(crate) fn move_local(&mut self, motion: Motion) {
@@ -259,13 +203,13 @@ impl EditorCore {
                     };
                     return;
                 }
-                _ => self.goal_px = None,
+                _ => self.clear_vertical_goal(),
             }
         }
 
         match motion {
             Motion::Left => {
-                self.goal_px = None;
+                self.clear_vertical_goal();
                 if self.cursor.col > 0 {
                     self.cursor.col -= 1;
                 } else if self.cursor.line > 0 {
@@ -274,7 +218,7 @@ impl EditorCore {
                 }
             }
             Motion::Right => {
-                self.goal_px = None;
+                self.clear_vertical_goal();
                 if self.cursor.col < self.line_display_len(self.cursor.line) {
                     self.cursor.col += 1;
                 } else if self.cursor.line < last_line {
@@ -282,20 +226,11 @@ impl EditorCore {
                     self.cursor.col = 0;
                 }
             }
-            Motion::Up => {
-                if self.cursor.line > 0 {
-                    self.cursor.line -= 1;
-                    self.cursor.col = self.cursor.col.min(self.line_display_len(self.cursor.line));
-                }
-            }
-            Motion::Down => {
-                if self.cursor.line < last_line {
-                    self.cursor.line += 1;
-                    self.cursor.col = self.cursor.col.min(self.line_display_len(self.cursor.line));
-                }
+            Motion::Up | Motion::Down | Motion::PageUp | Motion::PageDown => {
+                self.move_vertical_unwrapped(motion, page_rows, last_line);
             }
             Motion::Home => {
-                self.goal_px = None;
+                self.clear_vertical_goal();
                 // P134（路线图 C8）：软换行开态到**视觉行**首（主流
                 // wrapping-aware 口径）；关态恒等退化为逻辑行首
                 let (line, seg_start, seg_end) = if self.wrap_enabled() {
@@ -323,7 +258,7 @@ impl EditorCore {
                 };
             }
             Motion::End => {
-                self.goal_px = None;
+                self.clear_vertical_goal();
                 // P134（C8）：开态到视觉行尾（末段 = 逻辑行尾，段末列已
                 // 按 line_text 剥 EOL 口径，与 line_display_len 一致）
                 if self.wrap_enabled() {
@@ -338,27 +273,19 @@ impl EditorCore {
             // P134（C8）：逻辑行首/尾（Alt+Home/End）——开态穿越折行段
             // 直达逻辑行边界，关态与 Home/End 恒等
             Motion::LogicalHome => {
-                self.goal_px = None;
+                self.clear_vertical_goal();
                 self.cursor.col = 0
             }
             Motion::LogicalEnd => {
-                self.goal_px = None;
+                self.clear_vertical_goal();
                 self.cursor.col = self.line_display_len(self.cursor.line)
             }
-            Motion::PageUp => {
-                self.cursor.line = self.cursor.line.saturating_sub(page_rows);
-                self.cursor.col = self.cursor.col.min(self.line_display_len(self.cursor.line));
-            }
-            Motion::PageDown => {
-                self.cursor.line = (self.cursor.line + page_rows).min(last_line);
-                self.cursor.col = self.cursor.col.min(self.line_display_len(self.cursor.line));
-            }
             Motion::DocStart => {
-                self.goal_px = None;
+                self.clear_vertical_goal();
                 self.cursor = CursorPos::default()
             }
             Motion::DocEnd => {
-                self.goal_px = None;
+                self.clear_vertical_goal();
                 self.cursor = CursorPos {
                     line: last_line,
                     col: self.line_display_len(last_line),
@@ -366,12 +293,40 @@ impl EditorCore {
             }
             // P122：词级导航（行首空白再往左落列 0，下一拍才跨行）
             Motion::WordLeft | Motion::WordRight => {
-                self.goal_px = None;
+                self.clear_vertical_goal();
                 if let Some((line, col)) = self.word_neighbor(motion == Motion::WordLeft) {
                     self.cursor = CursorPos { line, col };
                 }
             }
         }
+    }
+
+    /// 非折行竖向移动（Up/Down/PageUp/PageDown）：与折行分支共用
+    /// `goal_px` 口径——进入序列时记当前光标的像素 x，后续每一步按
+    /// 同一 x 反解目标行字符列；短行只临时夹紧，不覆盖目标列。
+    fn move_vertical_unwrapped(&mut self, motion: Motion, page_rows: usize, last_line: usize) {
+        let step: i64 = match motion {
+            Motion::Up => -1,
+            Motion::Down => 1,
+            Motion::PageUp => -(page_rows.max(1) as i64),
+            Motion::PageDown => page_rows.max(1) as i64,
+            _ => return,
+        };
+        let current = self.cursor.line;
+        let target = (current as i64 + step).clamp(0, last_line as i64) as usize;
+        if target == current {
+            return;
+        }
+        if self.goal_px.is_none() {
+            let lens = self.line_display_len(current);
+            let text = self.line_text_ref(current);
+            let col = self.cursor.col.min(lens);
+            self.goal_px = Some(self.px_of_len(current, &text, col, lens));
+        }
+        let goal = self.goal_px.unwrap_or(0.0);
+        let lens = self.line_display_len(target);
+        let col = self.col_at_goal_px(target, 0, lens, goal);
+        self.cursor = CursorPos { line: target, col };
     }
 
     /// P122：从光标出发的词级移动目标（Ctrl+←/→ 与删词共用同一口径）。
@@ -454,7 +409,7 @@ impl EditorCore {
     /// 跳转到第 `line_1based` 行行首（1 起）。
     pub fn jump_to_line(&mut self, line_1based: usize) {
         self.break_typing(); // P37：跳转打断组
-        self.goal_px = None; // 第 73 轮 ⑯：跳转 = 非竖向操作
+        self.clear_vertical_goal(); // 第 73 轮 ⑯：跳转 = 非竖向操作
         self.note_nav_origin(); // P312：跳走之前先把出发点记进历史
         let target = (line_1based.saturating_sub(1)).min(self.doc.line_count().saturating_sub(1));
         self.anchor = None;
@@ -520,7 +475,7 @@ impl EditorCore {
     /// 两条历史跳转的公共收尾：夹紧到文档范围、清选区、打断打字组。
     fn apply_nav_target(&mut self, target: CursorPos) -> bool {
         self.break_typing();
-        self.goal_px = None;
+        self.clear_vertical_goal();
         self.anchor = None;
         let line = target.line.min(self.doc.line_count().saturating_sub(1));
         self.cursor = CursorPos {
@@ -551,7 +506,7 @@ impl EditorCore {
     /// 像素级精钳制由布局后的 [`Self::set_viewport_height`] 收口。
     pub fn restore_view(&mut self, line: usize, col: usize, scroll_top: f32, scroll_left: f32) {
         self.break_typing(); // P37：定位打断组（会话恢复/最近文件定位路径）
-        self.goal_px = None; // 第 73 轮 ⑯：恢复定位 = 非竖向操作
+        self.clear_vertical_goal(); // 第 73 轮 ⑯：恢复定位 = 非竖向操作
         let last = self.doc.line_count().saturating_sub(1);
         let line = line.min(last);
         // 列按显示口径夹紧（行尾 \r 不计，与光标移动语义一致）
@@ -908,7 +863,7 @@ impl EditorCore {
             // `clamp_scroll` 的分摊步补齐（几何/开关/编辑三条路径共用同一收敛点）
         } else {
             self.wrap.borrow_mut().disable();
-            self.goal_px = None;
+            self.clear_vertical_goal();
         }
         self.clamp_scroll();
     }
@@ -1252,6 +1207,7 @@ impl EditorCore {
     /// 清除竖向移动目标列（P37 打断口：任何非竖向操作调用）。
     pub(crate) fn clear_vertical_goal(&mut self) {
         self.goal_px = None;
+        self.extra_goals.clear();
     }
 
     /// 竖向移动的目标解析：目标视觉行内按 goal 像素列反解字符列。
@@ -1285,6 +1241,13 @@ impl EditorCore {
         }
         let goal = self.goal_px.unwrap_or(0.0);
         let (line, _seg, s0, s1) = self.locate_visual(target_v);
+        Some((line, self.col_at_goal_px(line, s0, s1, goal)))
+    }
+
+    /// 在指定行的 `[s0, s1)` 段内，按像素目标 `goal` 反解字符列（字符中点
+    /// 口径，与命中测试同源）。竖向移动只共享这一份列反解：折行按段，
+    /// 非折行整行；字形布局过期时回退到显示列宽的 Tab/CJK 模型。
+    fn col_at_goal_px(&self, line: usize, s0: usize, s1: usize, goal: f32) -> usize {
         let lens = self.line_display_len(line);
         let text = self.line_text_ref(line);
         let (s0, s1) = (s0.min(lens), s1.min(lens));
@@ -1338,7 +1301,7 @@ impl EditorCore {
         if col >= s1 && s1 < lens {
             col = s1.saturating_sub(1);
         }
-        Some((line, col))
+        col
     }
 
     /// 在一张字形起点表里按**字符中点**反解列号：返回第一个「中点越过 `rel`」的
