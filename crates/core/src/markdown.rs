@@ -1719,7 +1719,7 @@ fn link_def(line: &str) -> Option<(String, String)> {
     let after = rest[close + 1..].trim_start().strip_prefix(':')?;
     let after = after.trim_start();
     let dest = if let Some(inner) = after.strip_prefix('<') {
-        let end = inner.find('>')?;
+        let end = find_angle_close(inner)?;
         &inner[..end]
     } else {
         let end = after.find(char::is_whitespace).unwrap_or(after.len());
@@ -1728,7 +1728,7 @@ fn link_def(line: &str) -> Option<(String, String)> {
     if dest.is_empty() {
         return None;
     }
-    Some((normalize_label(label), decode_entities(dest)))
+    Some((normalize_label(label), decode_destination(dest)))
 }
 
 /// `[^标签]: 正文` ⇒ Some((规范化标签, 正文))。正文一律**一行写完**（缩进续行的多段注脚
@@ -2300,8 +2300,10 @@ fn find_bracket(s: &str) -> Option<usize> {
 ///
 /// 先按 CommonMark 的形状取出目标与可选标题，再找链接自己的收口：
 /// 尖括号目标 `<…>` 里的 `)` 属于路径（不是层级）；引号标题 `"…"`/`'…'` 里的
-/// `)` 属于标题；无标题时悬空目标只按平衡括号数层级。旧实现把所有 `)` 一律当层级，
-/// 于是带 `)` 的本地路径整条不成链、带 `)` 的标题让链接提前收口并留下 `")` 尾巴。
+/// `)` 属于标题；无标题时裸目标只按**未转义**的平衡括号数层级：`\)`/`\(` 是目标
+/// 内容的字面标点，不算层级也不收口，`\>` 在尖括号目标里同样不是收口。
+/// 旧实现把所有 `)` 一律当层级，于是带 `)` 的本地路径整条不成链、带 `)` 的标题
+/// 让链接提前收口并留下 `")` 尾巴；`a\)b` 更是把目标截成 `a\` 并泄漏 `b)`。
 fn find_paren(s: &str) -> Option<usize> {
     let mut i = 0usize;
     while let Some(c) = s[i..].chars().next() {
@@ -2311,7 +2313,7 @@ fn find_paren(s: &str) -> Option<usize> {
         i += c.len_utf8();
     }
     if s[i..].starts_with('<') {
-        let end = s[i + 1..].find('>')?;
+        let end = find_angle_close(&s[i + 1..])?;
         i += 1 + end + 1;
     } else {
         let mut depth = 0usize;
@@ -2319,6 +2321,17 @@ fn find_paren(s: &str) -> Option<usize> {
             let Some(c) = s[i..].chars().next() else {
                 break;
             };
+            if c == '\\' {
+                // 被转义的 ASCII 标点（特别是 `\(`/`\)`）是目标内容的字面字符，
+                // 不参与括号层级；非标点前的 `\` 只是普通字符，留给下一轮判断。
+                i += c.len_utf8();
+                if let Some(escaped) = s[i..].chars().next() {
+                    if is_ascii_punct(escaped) {
+                        i += escaped.len_utf8();
+                    }
+                }
+                continue;
+            }
             if c == '(' {
                 depth += 1;
             } else if c == ')' {
@@ -2415,29 +2428,84 @@ fn find_paren(s: &str) -> Option<usize> {
     }
 }
 
+/// 在尖括号目标的 `<` 之后找收口的 `>`（返回其字节偏移）：`\>` 是被转义的目标
+/// 内容不是收口；未转义的 `<` 使尖括号目标非法（CommonMark 不允许里面出现未转义
+/// 的尖括号），整条链接退回字面量。
+fn find_angle_close(s: &str) -> Option<usize> {
+    let mut i = 0usize;
+    while i < s.len() {
+        let c = s[i..].chars().next()?;
+        match c {
+            '\\' => {
+                i += c.len_utf8();
+                if let Some(next) = s[i..].chars().next() {
+                    if is_ascii_punct(next) {
+                        i += next.len_utf8();
+                    }
+                }
+            }
+            '<' => return None,
+            '>' => return Some(i),
+            _ => i += c.len_utf8(),
+        }
+    }
+    None
+}
+
+/// 链接目标正文的转义与实体**一遍左到右**解开（CommonMark 口径）：`\` 后紧跟
+/// ASCII 标点时取字面标点且不再触发实体（`\&amp;` → `&amp;`），非标点前的 `\`
+/// 原样保留（`foo\bar` 仍是 `foo\bar`）；`&…;` 按 [`parse_entity`] 解码。
+/// 旧实现只调 `decode_entities`，`foo\)\:` 里的反斜杠全部留在目标里。
+fn decode_destination(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while !rest.is_empty() {
+        let c = rest.chars().next().unwrap();
+        if c == '\\' {
+            if let Some(next) = rest[1..].chars().next() {
+                if is_ascii_punct(next) {
+                    out.push(next);
+                    rest = &rest[1 + next.len_utf8()..];
+                    continue;
+                }
+            }
+        } else if c == '&' {
+            if let Some((decoded, consumed)) = parse_entity(rest) {
+                out.push_str(&decoded);
+                rest = &rest[consumed..];
+                continue;
+            }
+        }
+        out.push(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    out
+}
+
 /// `(https://a "标题")` → `Some("https://a")`；空目标 ⇒ `None`（按字面量）。
 /// 尖括号目标 `(<C:/My Docs/a.md> "标题")` → `Some("C:/My Docs/a.md")`：
 /// 括号内空白属于目标本身，`>` 后的标题忽略。
 ///
-/// 目标里的实体要解开：`?a=1&amp;b=2` 写成 URL 时是真 `&`，不解开点出去的是错地址。
+/// 目标里的转义与实体都要解开：`?a=1&amp;b=2` 是真 `&`，`foo\)\:` 是真 `foo):`；
+/// 不解开点出去的是错地址或带反斜杠的坏路径。
 fn link_dest(raw: &str) -> Option<String> {
     let t = raw.trim();
     if let Some(inner) = t.strip_prefix('<') {
-        // 尖括号目标到第一个 `>` 收口：里面允许空白（带空格的本地路径很常见）
-        // 与括号，不能按空白切首段。`>` 之后只能是可选标题，本解析器不保存
-        // tooltip，直接忽略；缺闭尖括号按非法目标处理（回退字面量）。
-        let end = inner.find('>')?;
+        // 尖括号目标到第一个未转义的 `>` 收口：里面允许空白（带空格的本地路径
+        // 很常见）与括号，不能按空白切首段。`>` 之后只能是可选标题，本解析器
+        // 不保存 tooltip，直接忽略；缺闭尖括号或出现未转义 `<` 按非法目标处理。
+        let end = find_angle_close(inner)?;
         let dest = &inner[..end];
         if dest.is_empty() {
             return None;
         }
-        return Some(decode_entities(dest));
+        return Some(decode_destination(dest));
     }
     let head = t.split_whitespace().next().unwrap_or("");
     if head.is_empty() {
         return None;
     }
-    Some(decode_entities(head))
+    Some(decode_destination(head))
 }
 
 /// 引用式链接的目标：`[标签][ref]`、`[标签][]`（省略 ref＝标签自己就是引用）、
@@ -4121,6 +4189,76 @@ mod tests {
             paragraph_spans("*foo [bar*]\n\n[bar*]: /url"),
             vec![MdSpan::plain("*foo "), link("bar*", "/url")],
             "shortcut 引用式链接同口径"
+        );
+    }
+    /// 链接目标的转义与实体按 CommonMark 同一遍左到右解开：`\)`/`\(` 是目标的字面
+    /// 括号（不参与收口与层级），`\\` 还原成单个反斜杠，非标点的 `\b` 保留原样；
+    /// 反斜杠转义优先于实体起始（`\&amp;` 只吃转义、不把后面的 `amp;` 当实体）。
+    /// 旧 find_paren 数所有圆括号、link_dest 只解实体不解转义：`[x](a\)b)` 的目标被
+    /// 截成 `a\` 并泄漏 `b)`，`[x](a\(b)` 与 `[x](<a\>b>)` 整条不成链，`foo\)\:` 带残留反斜杠。
+    #[test]
+    fn escaped_parens_and_backslashes_in_link_destinations() {
+        let dest = |src: &str| -> Option<String> { inline(src).into_iter().find_map(|s| s.link) };
+        assert_eq!(
+            dest("[x](a\\)b)"),
+            Some("a)b".to_owned()),
+            "转义右括号不提前收口"
+        );
+        assert_eq!(spans_text(&inline("[x](a\\)b)")), "x", "不得留下尾巴");
+        assert_eq!(
+            dest("[x](a\\(b)"),
+            Some("a(b".to_owned()),
+            "转义左括号不计层级"
+        );
+        assert_eq!(
+            dest("[x](foo\\)\\:)"),
+            Some("foo):".to_owned()),
+            "CommonMark 示例形状"
+        );
+        assert_eq!(
+            dest("[x](<a\\>b>)"),
+            Some("a>b".to_owned()),
+            "尖括号目标里的 \\> 不是收口"
+        );
+        assert_eq!(
+            dest("[x](foo\\\\bar)"),
+            Some("foo\\bar".to_owned()),
+            "\\\\ 还原成单个反斜杠"
+        );
+        assert_eq!(
+            dest("[x](foo\\bar)"),
+            Some("foo\\bar".to_owned()),
+            "非标点前的反斜杠原样保留"
+        );
+        assert_eq!(
+            dest("[x](https://e.io/?a=1&amp;b=2)"),
+            Some("https://e.io/?a=1&b=2".to_owned())
+        );
+        assert_eq!(
+            dest("[x](https://e.io/?a=1\\&amp;b=2)"),
+            Some("https://e.io/?a=1&amp;b=2".to_owned()),
+            "\\& 先按转义吃成字面 &，后面的 amp; 不再组成实体"
+        );
+        // 对照：未转义的平衡括号仍留在目标里。
+        assert_eq!(dest("[x](a(b)c)"), Some("a(b)c".to_owned()));
+        assert_eq!(dest("[x](a\\(b\\)c)"), Some("a(b)c".to_owned()));
+        // 对照：未转义的 `<` 让尖括号目标非法，退回字面量。
+        assert_eq!(dest("[x](<a<b>)"), None);
+        assert_eq!(inline("[x](<a<b>)"), vec![MdSpan::plain("[x](<a<b>)")]);
+        // 对照：反斜杠后的空格不是标点转义，目标在空格处结束且不成链。
+        assert_eq!(dest("[x](a\\ b)"), None);
+        // 引用式定义的目标走同一套解码。
+        let def_dest = |src: &str| -> Option<String> {
+            parse_markdown(src).into_iter().find_map(|b| match b {
+                MdBlock::Paragraph { spans } => spans.into_iter().find_map(|s| s.link),
+                _ => None,
+            })
+        };
+        assert_eq!(def_dest("[ref]: a\\)b\n\n[ref]"), Some("a)b".to_owned()));
+        assert_eq!(def_dest("[ref]: <a\\>b>\n\n[ref]"), Some("a>b".to_owned()));
+        assert_eq!(
+            def_dest("[ref]: foo\\)\\:\n\n[ref]"),
+            Some("foo):".to_owned())
         );
     }
     /// HTML 标签**除了 `<br>`** 都按字面量（本解析器不渲 HTML）。`<br>` 单独立出来
