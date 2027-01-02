@@ -242,37 +242,46 @@ fn parse_lines(
 ) -> Vec<MdBlock> {
     let mut blocks = Vec::new();
     let mut i = doc_begin;
+    // 缩进代码能否在此行起头，由「上一块是什么」决定：空白之后、文件头，以及
+    // 标题/分隔线/围栏/表格/HTML 注释这些非段落块之后允许；紧接段落、定义行、
+    // 引用或列表项的缩进行各有归属（懒续行、段落、子项），不能吞成代码。
+    let mut indented_ok = true;
 
     while i < lines.len() {
         let trimmed = lines[i].trim();
 
         if trimmed.is_empty() {
             i += 1;
+            indented_ok = true;
             continue;
         }
 
         // 定义行不产生块：它的去处是查表，不是画在预览里
         if is_def[i] {
             i += 1;
+            indented_ok = false;
             continue;
         }
 
         // 缩进代码排在围栏**之前**：4 格以上的 ``` 是代码内容，不是开栏（CommonMark 只允许 3 格）
-        if let Some((block, next)) = indented_code(lines, i, doc_begin) {
+        if let Some((block, next)) = indented_code(lines, i, indented_ok) {
             blocks.push(block);
             i = next;
+            indented_ok = false;
             continue;
         }
 
         // HTML 注释整块隐去（与浏览器同一观感）
         if let Some(next) = html_comment(lines, i) {
             i = next;
+            indented_ok = true;
             continue;
         }
 
         if let Some((block, next)) = fence(lines, i) {
             blocks.push(block);
             i = next;
+            indented_ok = true;
             continue;
         }
 
@@ -282,18 +291,21 @@ fn parse_lines(
                 spans: inline_with(content, defs),
             });
             i += 1;
+            indented_ok = true;
             continue;
         }
 
         if is_rule(trimmed) {
             blocks.push(MdBlock::Rule);
             i += 1;
+            indented_ok = true;
             continue;
         }
 
         if let Some((block, next)) = table(lines, i, defs) {
             blocks.push(block);
             i = next;
+            indented_ok = true;
             continue;
         }
 
@@ -331,6 +343,7 @@ fn parse_lines(
                 depth,
                 blocks: parse_lines(&inner, &inner_orig, defs, &no_def, 0),
             });
+            indented_ok = false;
             continue;
         }
 
@@ -385,6 +398,7 @@ fn parse_lines(
                 source_line: item.task.map(|_| orig[i]),
             });
             i = k;
+            indented_ok = false;
             continue;
         }
 
@@ -418,6 +432,8 @@ fn parse_lines(
             Some(level) => MdBlock::Heading { level, spans },
             None => MdBlock::Paragraph { spans },
         });
+        // setext 标题允许紧跟缩进代码；普通段落的缩进行是懒续行。
+        indented_ok = setext.is_some();
     }
     blocks
 }
@@ -1158,12 +1174,13 @@ fn strip_first_four_columns(line: &str) -> String {
 /// 缩进代码块：行首空白 ≥4 列的那一行起头，一路吃到「缩进不够的正文行」为止，
 /// 中间的空行留着（那是代码里的空行），末尾连续空行丢掉。
 ///
-/// 带上「上一行必须是空行（或就是文件头）」这一格判据：紧跟正文的缩进行是段落的
-/// 懒续行，紧跟列表项的缩进行是子项／续行——少了这一格就会把 `- 甲` 下面的
-/// `    - 子项` 变成代码，把上一轮刚接上的列表再拆坏。
-fn indented_code(lines: &[&str], start: usize, doc_begin: usize) -> Option<(MdBlock, usize)> {
-    let starts_clean = start == doc_begin || lines[start - 1].trim().is_empty();
-    if !starts_clean || indent_cols(lines[start]) < 4 {
+/// `allow` 由 [`parse_lines`] 按上一块类型给出：文件头、空行之后，以及标题、
+/// 分隔线、围栏、表格、HTML 注释这些非段落块之后允许起头（cmark-gfm 同此）；
+/// 紧跟正文段落的缩进行是懒续行，紧跟列表项的缩进行是子项／续行，紧跟引用/
+/// 定义行的是段落内容——这些一律不许吞成缩进代码。旧实现只看「上一行是不是空白」，
+/// 于是标题、分隔线、围栏、表格、注释之后的缩进行全被当成段落/标题/列表。
+fn indented_code(lines: &[&str], start: usize, allow: bool) -> Option<(MdBlock, usize)> {
+    if !allow || indent_cols(lines[start]) < 4 {
         return None;
     }
     let mut body = Vec::new();
@@ -3593,7 +3610,7 @@ mod tests {
             "一个制表符＝4 列"
         );
 
-        // 反向的那几格：上一行不是空行 ⇒ 不是缩进代码
+        // 反向的那几格：紧跟正文／列表项的缩进行仍不是缩进代码（其他非段落块见下一条）
         assert!(
             matches!(
                 &parse_markdown("正文\n    接着写")[0],
@@ -3613,6 +3630,70 @@ mod tests {
             panic!("{head:?}");
         };
         assert_eq!(lines, &vec!["开头就是代码".to_owned()]);
+    }
+
+    /// 标题、setext 标题、分隔线、围栏、表格、HTML 注释之后紧跟的缩进行应成为
+    /// 缩进代码块（cmark-gfm 同此：这些非段落块后面不接段落懒续行）。旧
+    /// `indented_code` 一刀切要求上一行空白，除空行/文件头外全被当段落、标题或列表。
+    #[test]
+    fn indented_code_starts_after_non_paragraph_blocks() {
+        let kinds = |src: &str| -> Vec<&'static str> {
+            parse_markdown(src)
+                .iter()
+                .map(|b| match b {
+                    MdBlock::Paragraph { .. } => "paragraph",
+                    MdBlock::Heading { .. } => "heading",
+                    MdBlock::CodeBlock { .. } => "code",
+                    MdBlock::ListItem { .. } => "list",
+                    MdBlock::Quote { .. } => "quote",
+                    MdBlock::Table { .. } => "table",
+                    MdBlock::Rule => "rule",
+                    MdBlock::Footnotes { .. } => "notes",
+                })
+                .collect()
+        };
+        assert_eq!(kinds("# h\n    code"), vec!["heading", "code"]);
+        let blocks = parse_markdown("# h\n    code");
+        let MdBlock::CodeBlock { lang, lines } = &blocks[1] else {
+            panic!("标题后的缩进行应是代码块：{blocks:?}");
+        };
+        assert_eq!(lang, &None);
+        assert_eq!(lines, &vec!["code".to_owned()]);
+        // 缩进行的块记号在代码块里只是普通内容。
+        assert_eq!(kinds("# h\n    # x"), vec!["heading", "code"]);
+        assert_eq!(kinds("# h\n    - item"), vec!["heading", "code"]);
+        assert_eq!(kinds("Title\n===\n    code"), vec!["heading", "code"]);
+        assert_eq!(kinds("---\n    code"), vec!["rule", "code"]);
+        assert_eq!(kinds("***\n    code"), vec!["rule", "code"]);
+        assert_eq!(kinds("```\nx\n```\n    code"), vec!["code", "code"]);
+        assert_eq!(kinds("~~~\nx\n~~~\n    code"), vec!["code", "code"]);
+        assert_eq!(
+            kinds("| a | b |\n| --- | --- |\n    code"),
+            vec!["table", "code"]
+        );
+        assert_eq!(
+            kinds("| a | b |\n| --- | --- |\n    # h"),
+            vec!["table", "code"]
+        );
+        assert_eq!(
+            kinds("| a | b |\n| --- | --- |\n    - item"),
+            vec!["table", "code"]
+        );
+        let blocks = parse_markdown("<!-- c -->\n    code");
+        assert_eq!(blocks.len(), 1, "注释隐去后紧跟的缩进行是代码：{blocks:?}");
+        let MdBlock::CodeBlock { lang, lines } = &blocks[0] else {
+            panic!("注释后的缩进行应是代码块：{blocks:?}");
+        };
+        assert_eq!(lang, &None);
+        assert_eq!(lines, &vec!["code".to_owned()]);
+        assert_eq!(kinds("<!-- c -->\n    # h"), vec!["code"]);
+        // Tab 缩进与四空格同一判据。
+        assert_eq!(kinds("# h\n\tcode"), vec!["heading", "code"]);
+        // 反向：定义行/段落/列表/引用之后的缩进行各有归属，不能被吞成代码。
+        assert_eq!(kinds("[x]: /url\n    code"), vec!["paragraph"]);
+        assert_eq!(kinds("para\n    code"), vec!["paragraph"]);
+        assert_eq!(kinds("- item\n    - sub"), vec!["list", "list"]);
+        assert_eq!(kinds("> q\n    code"), vec!["quote"]);
     }
 
     /// 闭栏长度要 ≥ 开栏长度：` ```` ` 里放 ` ``` ` 是教 Markdown 的文档最常见的写法，
