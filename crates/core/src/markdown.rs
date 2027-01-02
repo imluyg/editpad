@@ -1865,7 +1865,7 @@ fn parse_inline(text: &str, base: u8, link: Option<&str>, out: &mut Vec<MdSpan>,
         // 代码段：任意长度的反引号串成对，内容一律字面量
         if c == '`' {
             let run = run_len(&text[i..], '`');
-            if let Some(close) = find_run(&text[i + run..], '`', run) {
+            if let Some(close) = find_exact_run(&text[i + run..], '`', run) {
                 flush!();
                 out.push(MdSpan {
                     text: trim_code_backticks(&text[i + run..i + run + close]).to_owned(),
@@ -2125,18 +2125,22 @@ fn next_emphasis_run(s: &str, c: char, min: usize) -> Option<(usize, usize)> {
     None
 }
 
-/// 在 `s` 中找第一个长度 ≥ `min` 的 `c` 串，返回其**起始字节偏移**。
-fn find_run(s: &str, c: char, min: usize) -> Option<usize> {
-    let mut offset = 0usize;
-    for ch in s.chars() {
+/// 在 `s` 中找第一个长度**恰好等于** `len` 的 `c` 串，返回其起始字节偏移。
+///
+/// 行内代码段的闭合反引号串必须与开串等长：更长的串不能拆一半来收口，更短的
+/// 也不行；`find_bracket` 跳过代码段时用同一判据，免得标签扫描与行内解析分叉。
+fn find_exact_run(s: &str, c: char, len: usize) -> Option<usize> {
+    let mut i = 0usize;
+    while i < s.len() {
+        let ch = s[i..].chars().next()?;
         if ch == c {
-            let run = run_len(&s[offset..], c);
-            if run >= min {
-                return Some(offset);
+            let run = run_len(&s[i..], c);
+            if run == len {
+                return Some(i);
             }
-            offset += run * c.len_utf8();
+            i += run * c.len_utf8();
         } else {
-            offset += ch.len_utf8();
+            i += ch.len_utf8();
         }
     }
     None
@@ -2145,7 +2149,7 @@ fn find_run(s: &str, c: char, min: usize) -> Option<usize> {
 /// `[` 之后找配对的 `]`（按嵌套深度），返回其字节偏移。
 ///
 /// 反斜杠转义与行内代码段里的方括号都是字面内容：`\]` 不闭合标签，行内代码段
-/// （与行内解析同一套 `run_len`/`find_run` 配对）里的 `]` 也不闭合；未闭合的
+/// （与行内解析同一套 `run_len`/`find_exact_run` 配对）里的 `]` 也不闭合；未闭合的
 /// 反引号串按字面量留在标签里继续找 `]`，不会吞掉后面的真实闭合。
 fn find_bracket(s: &str) -> Option<usize> {
     let mut depth = 1usize;
@@ -2162,7 +2166,7 @@ fn find_bracket(s: &str) -> Option<usize> {
             }
             '`' => {
                 let run = run_len(&s[i..], '`');
-                if let Some(close) = find_run(&s[i + run..], '`', run) {
+                if let Some(close) = find_exact_run(&s[i + run..], '`', run) {
                     i += run + close + run;
                 } else {
                     i += run;
@@ -3404,6 +3408,28 @@ mod tests {
         assert_eq!(inline("`` x ``"), vec![code("x")], "首尾各一空格被剥掉");
         // 找不到同长闭串时按字面量，不吃掉后文
         assert_eq!(inline("``未闭合"), vec![MdSpan::plain("``未闭合")]);
+    }
+
+    /// 反引号串闭合代码段要求与开串**等长**（CommonMark「backtick string of equal length」）：
+    /// 双反引号不能给单反引号收口，三反引号也不能给双反引号收口；找不到等长串时
+    /// 整段按字面量，而不是拿更长串的一半当闭合。
+    #[test]
+    fn code_span_closer_must_match_the_opening_run_length() {
+        assert_eq!(
+            inline("`a``b`"),
+            vec![code("a``b")],
+            "中间的双反引号不是单反引号代码段的闭合，真正的等长闭串在末尾"
+        );
+        assert_eq!(
+            inline("`a``"),
+            vec![MdSpan::plain("`a``")],
+            "只有更长的反引号串时不能拆出一段代码"
+        );
+        assert_eq!(
+            inline("``a```"),
+            vec![MdSpan::plain("``a```")],
+            "三反引号不能给双反引号收口"
+        );
     }
 
     #[test]
