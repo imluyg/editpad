@@ -1744,9 +1744,12 @@ fn collect_link_defs(lines: &[&str]) -> (LinkDefs, Vec<bool>) {
         }
         let raw = lines[idx];
         let t = raw.trim();
-        // 4 格以上缩进（或制表符）＝缩进代码块，不是定义行
-        let indent = raw.len() - raw.trim_start().len();
-        if raw.starts_with('\t') || indent >= 4 {
+        // 4 格以上缩进（或制表符）＝缩进代码块，不是定义行。缩进列只按 ASCII
+        // 空格/Tab 数（`indent_cols`，与 `indented_code`/`fence_open` 同一把尺子）：
+        // 旧写法拿 `raw.len() - raw.trim_start().len()` 的**字节差**当缩进列，
+        // 两个全角空格（6 字节）就被当 4 格代码跳过定义收集，而块解析按 ASCII 列
+        // 仍把它当普通段落 ⇒ 同一行两处结论相反、`[x]` 断开。
+        if indent_cols(raw) >= 4 {
             idx += 1;
             continue;
         }
@@ -3637,6 +3640,59 @@ mod tests {
             parse_markdown("[x]: \n\n[x]").len(),
             2,
             "目标为空 ⇒ 那行不是定义，仍当段落"
+        );
+    }
+
+    /// 定义行的「4 格以上是缩进代码」必须与块解析共用同一把 ASCII 列尺子。
+    /// 旧写法用 `raw.len() - raw.trim_start().len()` 按**字节**量缩进：全角空格
+    /// 一个就占 3 字节，两个（6 字节）被当成缩进代码跳过定义收集，而
+    /// `indented_code` 按 ASCII 列数不算缩进 ⇒ 同一行在预览里又变回普通段落，
+    /// `[x]` 断成字面量。一个全角空格反而正常、两个就坏，口径随字节数飘。
+    #[test]
+    fn definition_indent_counts_ascii_columns_not_utf8_bytes() {
+        for ws in [
+            "\u{3000}",
+            "\u{3000}\u{3000}",
+            "\u{3000}\u{3000}\u{3000}",
+            "\u{a0}\u{a0}\u{a0}",
+            "\u{2003}\u{2009}",
+        ] {
+            let src = format!("{ws}[x]: https://e.io\n\n[x]");
+            let blocks = parse_markdown(&src);
+            assert_eq!(
+                blocks.len(),
+                1,
+                "ws={ws:?}：定义行不该作为正文留下：{blocks:?}"
+            );
+            let MdBlock::Paragraph { spans } = &blocks[0] else {
+                panic!("ws={ws:?}：引用应先并成一段：{blocks:?}");
+            };
+            assert!(
+                spans.iter().any(|s| s.is_link()
+                    && s.text == "x"
+                    && s.link.as_deref() == Some("https://e.io")),
+                "ws={ws:?}：非 ASCII 空白不算缩进列，定义应被收下：{spans:?}"
+            );
+        }
+        // 反面对照：4 个 ASCII 空格 / 一个制表符仍是缩进代码，定义不进表。
+        for ws in ["    ", "\t", " \t"] {
+            let src = format!("{ws}[x]: https://e.io\n\n[x]");
+            let blocks = parse_markdown(&src);
+            assert!(
+                matches!(&blocks[0], MdBlock::CodeBlock { lines, .. }
+                    if lines == &vec!["[x]: https://e.io".to_owned()]),
+                "ws={ws:?}：4 列缩进仍是代码块：{blocks:?}"
+            );
+            assert!(
+                links_of_none(&blocks),
+                "ws={ws:?}：缩进代码里的定义不进表：{blocks:?}"
+            );
+        }
+        // 脚注定义走同一收集器：两个全角空格同样不能被当成「4 格缩进代码」。
+        let notes = parse_markdown("\u{3000}\u{3000}[^1]: 注脚正文\n\n正文[^1]");
+        assert!(
+            matches!(notes.last(), Some(MdBlock::Footnotes { items }) if items.len() == 1),
+            "全角空格缩进的脚注定义应被收下：{notes:?}"
         );
     }
 
