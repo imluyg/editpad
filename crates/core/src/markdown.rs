@@ -1679,8 +1679,14 @@ impl LinkDefs {
     }
 }
 
-/// 标签规范化：去首尾空白、内部连续空白并成一格、大小写折叠。
+/// 标签规范化：去首尾空白、内部连续空白并成一格、**Unicode 大小写折叠**。
 /// 引用式链接的标签匹配**只认这三条**（`[Foo  Bar]` 与 `[foo bar]` 是同一个）。
+///
+/// 折叠按 CommonMark 口径（规范例 540：`[ẞ]` 匹配 `[SS]`），不是逐字符
+/// `to_lowercase`：先做完整小写映射，再逐字符取完整大写作为比较键——
+/// `ß`/`ẞ` → `SS`、`ς` → `Σ`、`ſ` → `S`、`µ` → `Μ`、`ﬀ` → `FF`、`ǰ` → `J̌`、
+/// `İ` → `I`+组合点。与 commonmark.js 的标签规范化一致；仅 U+0131（无点 ı）
+/// 保留原字，因为 Unicode 默认折叠不把它并入 `i`/`I`（commonmark.js 的大写化会）。
 fn normalize_label(s: &str) -> String {
     let mut out = String::new();
     let mut prev_ws = false;
@@ -1692,7 +1698,13 @@ fn normalize_label(s: &str) -> String {
             prev_ws = true;
         } else {
             prev_ws = false;
-            out.extend(c.to_lowercase());
+            if c == '\u{0131}' {
+                out.push(c);
+                continue;
+            }
+            for folded in c.to_lowercase().flat_map(char::to_uppercase) {
+                out.push(folded);
+            }
         }
     }
     out
@@ -4434,6 +4446,57 @@ mod tests {
             inline("[foo \\[bar](/u) baz](/u2)"),
             vec![link("foo [bar", "/u"), MdSpan::plain(" baz](/u2)")]
         );
+    }
+    /// 引用式标签的比较键走 Unicode 大小写折叠（规范例 540：`[ẞ]` 匹配 `[SS]`），
+    /// 不是逐字符 `to_lowercase`。旧 normalize_label 用 `to_lowercase`：
+    /// `[ς]`/`[Σ]`、`[ſ]`/`[s]`、`[ẞ]`/`[SS]`、`[ﬀ]`/`[ff]`、`[İ]`/`[i̇]` 全都
+    /// 认不出定义；而 `[ı]`/`[I]` 按 Unicode 默认折叠不该相等，须保持不匹配。
+    #[test]
+    fn reference_labels_use_unicode_case_folding() {
+        let links = |src: &str| -> Vec<(String, String)> {
+            parse_markdown(src)
+                .into_iter()
+                .flat_map(|b| match b {
+                    MdBlock::Paragraph { spans } => spans,
+                    _ => Vec::new(),
+                })
+                .filter(|s| s.is_link())
+                .map(|s| (s.text, s.link.unwrap_or_default()))
+                .collect()
+        };
+        assert_eq!(
+            links("[Foo][BaR]\n\n[bar]: /url \"title\""),
+            vec![("Foo".to_owned(), "/url".to_owned())],
+            "规范例 539：ASCII 大小写不敏感，标题不并入目标"
+        );
+        assert_eq!(
+            links("[\u{1E9E}]\n\n[SS]: /url"),
+            vec![("\u{1E9E}".to_owned(), "/url".to_owned())],
+            "规范例 540：[ẞ] 匹配 [SS]"
+        );
+        for (cite, def, text) in [
+            ("[ς]", "[Σ]", "ς"),
+            ("[ſ]", "[s]", "ſ"),
+            ("[µ]", "[μ]", "µ"),
+            ("[ﬀ]", "[ff]", "ﬀ"),
+            ("[İ]", "[i\u{307}]", "İ"),
+            ("[\u{212A}]", "[k]", "\u{212A}"),
+            ("[\u{212B}]", "[å]", "\u{212B}"),
+        ] {
+            assert_eq!(
+                links(&format!("{cite}\n\n{def}: /url")),
+                vec![(text.to_owned(), "/url".to_owned())],
+                "{cite} 应匹配定义 {def}"
+            );
+        }
+        assert_eq!(
+            links("[Foo   Bar]\n\n[foo bar]: /url"),
+            vec![("Foo   Bar".to_owned(), "/url".to_owned())],
+            "内部连续空白并成一格后仍按折叠比较"
+        );
+        // 对照：Unicode 默认折叠不把无点 ı 并入 i/I（commonmark.js 的大写化会）。
+        assert!(links("[ı]\n\n[I]: /url").is_empty(), "ı 不匹配 I");
+        assert!(links("[i]\n\n[ı]: /url").is_empty(), "i 不匹配 ı");
     }
     /// HTML 标签**除了 `<br>`** 都按字面量（本解析器不渲 HTML）。`<br>` 单独立出来
     /// 是因为它是「换行」而不是一种样式，见 `br_tags_become_line_breaks`。
