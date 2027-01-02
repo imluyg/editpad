@@ -2143,21 +2143,46 @@ fn find_run(s: &str, c: char, min: usize) -> Option<usize> {
 }
 
 /// `[` 之后找配对的 `]`（按嵌套深度），返回其字节偏移。
+///
+/// 反斜杠转义与行内代码段里的方括号都是字面内容：`\]` 不闭合标签，行内代码段
+/// （与行内解析同一套 `run_len`/`find_run` 配对）里的 `]` 也不闭合；未闭合的
+/// 反引号串按字面量留在标签里继续找 `]`，不会吞掉后面的真实闭合。
 fn find_bracket(s: &str) -> Option<usize> {
     let mut depth = 1usize;
-    let mut offset = 0usize;
-    for ch in s.chars() {
+    let mut i = 0usize;
+    while i < s.len() {
+        let ch = s[i..].chars().next()?;
         match ch {
-            '[' => depth += 1,
+            '\\' => {
+                i += ch.len_utf8();
+                if i < s.len() {
+                    let next = s[i..].chars().next()?;
+                    i += next.len_utf8();
+                }
+            }
+            '`' => {
+                let run = run_len(&s[i..], '`');
+                if let Some(close) = find_run(&s[i + run..], '`', run) {
+                    i += run + close + run;
+                } else {
+                    i += run;
+                }
+            }
+            '[' => {
+                depth += 1;
+                i += 1;
+            }
             ']' => {
                 depth -= 1;
                 if depth == 0 {
-                    return Some(offset);
+                    return Some(i);
                 }
+                i += 1;
             }
-            _ => {}
+            _ => {
+                i += ch.len_utf8();
+            }
         }
-        offset += ch.len_utf8();
     }
     None
 }
@@ -3582,6 +3607,42 @@ mod tests {
         assert_eq!(
             linked("[维基](https://e.io/a_(b))"),
             vec![("维基".to_owned(), "https://e.io/a_(b)".to_owned())]
+        );
+    }
+
+    /// 链接标签里的 `]` 只有**未被转义**才算收口；写在行内代码段里的 `]` 也属于
+    /// 代码内容。旧 find_bracket 无条件计数 ⇒ `[a \] b](url)` 标签提前结束，
+    /// `[a `]` b](url)` 被代码段里的 `]` 截断，两条合法链接都退回字面量。
+    #[test]
+    fn escaped_and_code_span_brackets_do_not_close_link_labels() {
+        assert_eq!(
+            inline("[a \\] b](https://e.io)"),
+            vec![MdSpan {
+                text: "a ] b".into(),
+                style: MD_LINK,
+                link: Some("https://e.io".into()),
+            }]
+        );
+        let spans = inline("[a `]` b](https://e.io)");
+        assert!(
+            spans.iter().all(|s| s.is_link()),
+            "整段都应在链接里：{spans:?}"
+        );
+        assert_eq!(spans_text(&spans), "a ] b");
+        assert!(
+            spans
+                .iter()
+                .all(|s| s.link.as_deref() == Some("https://e.io")),
+            "代码段与文字都继承同一目标：{spans:?}"
+        );
+        // 对照：成对的嵌套方括号仍是标签文字，不能被当成收口。
+        assert_eq!(
+            inline("[a [b] c](https://e.io)"),
+            vec![MdSpan {
+                text: "a [b] c".into(),
+                style: MD_LINK,
+                link: Some("https://e.io".into()),
+            }]
         );
     }
 
