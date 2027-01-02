@@ -1717,8 +1717,11 @@ fn normalize_label(s: &str) -> String {
 }
 
 /// `[标签]: 目标 "可选标题"` ⇒ Some((规范化标签, 目标))。只吃**一行写完**的写法：
-/// 目标可带 `<…>` 包裹，标题（引号或括号那段）直接忽略——预览没有 tooltip 这份状态。
-/// 目标为空 ⇒ 不是定义（那行仍是正文）。
+/// 目标可带 `<…>` 包裹；目标后只允许空白，或空白后跟一个合法标题（`"…"`/`'…'`/
+/// `(…)`，可含反斜杠转义），标题之后只能再有空格/Tab。其余尾随内容（多余文字、
+/// 未闭合标题、括号标题里未转义的括号、连续两个标题）都使整行不是定义（CommonMark）。
+/// 标题内容直接忽略——预览没有 tooltip 这份状态；目标为空 ⇒ 不是定义。
+/// 目标与标题之间必须有空格或 Tab；冒号必须紧跟在标签的 `]` 后面。
 fn link_def(line: &str) -> Option<(String, String)> {
     let rest = line.strip_prefix('[')?;
     let close = find_bracket(rest)?;
@@ -1734,19 +1737,101 @@ fn link_def(line: &str) -> Option<(String, String)> {
     if label.starts_with('^') {
         return None;
     }
-    let after = rest[close + 1..].trim_start().strip_prefix(':')?;
-    let after = after.trim_start();
-    let dest = if let Some(inner) = after.strip_prefix('<') {
+    let after = rest[close + 1..].strip_prefix(':')?;
+    let after = after.trim_start_matches([' ', '\t']);
+    let (dest, tail) = if let Some(inner) = after.strip_prefix('<') {
         let end = find_angle_close(inner)?;
-        &inner[..end]
+        (&inner[..end], &after[1 + end + 1..])
     } else {
-        let end = after.find(char::is_whitespace).unwrap_or(after.len());
-        &after[..end]
+        let end = bare_destination_end(after)?;
+        (&after[..end], &after[end..])
     };
     if dest.is_empty() {
         return None;
     }
+    if !definition_tail_ok(tail) {
+        return None;
+    }
     Some((normalize_label(label), decode_destination(dest)))
+}
+
+/// 裸目标从串首扫到 ASCII 空白为止；未转义的圆括号必须成对（`\(`/`\)` 是字面量），
+/// 不允许 ASCII 控制字符。违背 ⇒ None（整行不是定义）。
+fn bare_destination_end(s: &str) -> Option<usize> {
+    let mut i = 0usize;
+    let mut depth = 0usize;
+    while i < s.len() {
+        let c = s[i..].chars().next()?;
+        if c == '\\' {
+            i += c.len_utf8();
+            if let Some(next) = s[i..].chars().next() {
+                if is_ascii_punct(next) {
+                    i += next.len_utf8();
+                }
+            }
+            continue;
+        }
+        if matches!(c, ' ' | '\t' | '\n' | '\r') {
+            break;
+        }
+        if c.is_ascii_control() {
+            return None;
+        }
+        if c == '(' {
+            depth += 1;
+        } else if c == ')' {
+            if depth == 0 {
+                return None;
+            }
+            depth -= 1;
+        }
+        i += c.len_utf8();
+    }
+    if depth != 0 {
+        return None;
+    }
+    Some(i)
+}
+
+/// 目标之后只允许：空格/Tab 结束，或至少一个空格/Tab 后跟一个合法标题，标题后只能
+/// 再有空格/Tab。合法标题为 `"…"`、`'…'` 或 `(…)`：反斜杠转义下一个字符；
+/// 括号标题里不能有未转义的 `(`。其余（尾随文字、未闭合、两个标题、无空白分隔）⇒ false。
+fn definition_tail_ok(tail: &str) -> bool {
+    let rest = tail.trim_start_matches([' ', '\t']);
+    if rest.is_empty() {
+        return true;
+    }
+    if rest.len() == tail.len() {
+        return false; // 标题与目标之间必须有空格或 Tab
+    }
+    let mut chars = rest.char_indices();
+    let Some((_, open)) = chars.next() else {
+        return false;
+    };
+    let close = match open {
+        '"' | '\'' => open,
+        '(' => ')',
+        _ => return false,
+    };
+    let mut escaped = false;
+    for (idx, c) in chars {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if c == '\\' {
+            escaped = true;
+            continue;
+        }
+        if c == close {
+            let after = &rest[idx + c.len_utf8()..];
+            return after.trim_start_matches([' ', '\t']).is_empty();
+        }
+        if open == '(' && c == '(' {
+            return false;
+        }
+    }
+    false
 }
 
 /// `[^标签]: 正文` ⇒ Some((规范化标签, 正文))。正文一律**一行写完**（缩进续行的多段注脚
@@ -4694,6 +4779,84 @@ mod tests {
             vec![(u("a b"), u("/url"))],
             "标签跨行时换行按空白折叠，段落合并后显示为空格"
         );
+    }
+    /// 引用式定义行 `[标签]: 目标 [标题]`：目标后只允许空白或空白+一个合法标题
+    /// （`"…"`/`'…'`/`(…)`，可含反斜杠转义），标题后只能再有空格/Tab；其余尾随
+    /// 内容整行都不是定义、原样留在段落里（含冒号前有空格、目标与标题无空白分隔、
+    /// 裸目标的圆括号不配对）。旧 link_def 取到目标就把尾巴全忽略，23 例输入里
+    /// 13 个非法形状全被吃成定义、整行从预览消失。
+    #[test]
+    fn link_definition_tail_allows_only_whitespace_and_one_title() {
+        let links = |src: &str| -> Vec<(String, String)> {
+            parse_markdown(src)
+                .into_iter()
+                .flat_map(|b| match b {
+                    MdBlock::Paragraph { spans } => spans,
+                    _ => Vec::new(),
+                })
+                .filter(|s| s.is_link())
+                .map(|s| (s.text, s.link.unwrap_or_default()))
+                .collect()
+        };
+        let para_texts = |src: &str| -> Vec<String> {
+            parse_markdown(src)
+                .into_iter()
+                .filter_map(|b| match b {
+                    MdBlock::Paragraph { spans } => {
+                        Some(spans.iter().map(|s| s.text.as_str()).collect::<String>())
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        let u = |s: &str| s.to_owned();
+        // 合法形状：三种标题、转义引号/括号、标题后空白、多空格、无标题、平衡括号目标。
+        for (line, dest) in [
+            ("[foo]: /url \"title\"", "/url"),
+            ("[foo]: /url 'title'", "/url"),
+            ("[foo]: /url (title)", "/url"),
+            ("[foo]: /url (ti\\)tle)", "/url"),
+            ("[foo]: /url \"ti\\\"tle\"", "/url"),
+            ("[foo]: /url \"title\"   ", "/url"),
+            ("[foo]: /url   \"title\"", "/url"),
+            ("[foo]: /url", "/url"),
+            ("[foo]: /url(and) \"title\"", "/url(and)"),
+            ("[foo]: /url(and)", "/url(and)"),
+            ("[foo]: /url\\)ok", "/url)ok"),
+        ] {
+            assert_eq!(
+                links(&format!("{line}\n\n[foo]")),
+                vec![(u("foo"), u(dest))],
+                "{line} 应是合法定义"
+            );
+        }
+        // 非法尾随内容：整行不得成为定义，原样留在第一个段落里。
+        for line in [
+            "[foo]: /url \"title\" extra",
+            "[foo]: /url not a title",
+            "[foo]: /url (title",
+            "[foo]: /url \"title",
+            "[foo]: /url 'title",
+            "[foo]: /url (ti(t)le)",
+            "[foo]: <a b> \"title\" extra",
+            "[foo]: /url \"title\" \"second\"",
+            "[foo]: <url>\"title\"",
+            "[foo]: /url(and",
+            "[foo]: /url)bad",
+            "[foo]: /url(and))",
+            "[foo] : /url",
+        ] {
+            let src = format!("{line}\n\n[foo]");
+            assert!(
+                links(&src).is_empty(),
+                "{line} 不是合法定义，[foo] 不得解析成链接"
+            );
+            assert_eq!(
+                para_texts(&src),
+                vec![u(line), u("[foo]")],
+                "{line} 应原样保留为段落"
+            );
+        }
     }
     /// HTML 标签**除了 `<br>`** 都按字面量（本解析器不渲 HTML）。`<br>` 单独立出来
     /// 是因为它是「换行」而不是一种样式，见 `br_tags_become_line_breaks`。
