@@ -401,6 +401,9 @@ fn parse_lines(
             let mut prev_raw = lines[i];
             let mut blanks = 0usize;
             let mut k = i + 1;
+            // 项因「空行后下一行不缩进」而结束时，下一行回到顶层；若它是 4 格/Tab
+            // 缩进的正文（空项之后常见，如 `-\n\n    foo`），该按顶层缩进代码走。
+            let mut code_after_gap = false;
             while k < lines.len() {
                 let raw = lines[k];
                 let t = raw.trim();
@@ -413,10 +416,18 @@ fn parse_lines(
                 // 空过行之后只有缩进够到正文列的那一行还归本项。引用层已确认的懒续行
                 // 必须归本项，不能再被列表标记等拆走。
                 let forced = forced_from.is_some_and(|from| k >= from);
-                let belongs = forced
-                    || (!starts_new_block(lines, k, is_def)
-                        && (blanks == 0 || indent_cols(raw) >= item.content_col));
+                // 首行为空的列表项（`-`、`1.` 或只剩任务框）没有可懒续的段落：第一行
+                // 正文必须缩进到正文列，且空行之后项即结束（CommonMark：列表项至多以
+                // 一个空行开头）；已有正文的项空白行前可懒续、空白行后要缩进够。
+                let continues = if body.is_empty() {
+                    blanks == 0 && indent_cols(raw) >= item.content_col
+                } else {
+                    blanks == 0 || indent_cols(raw) >= item.content_col
+                };
+                let new_block = starts_new_block(lines, k, is_def);
+                let belongs = forced || (!new_block && continues);
                 if !belongs {
+                    code_after_gap = blanks > 0 && !new_block;
                     break;
                 }
                 if !body.is_empty() {
@@ -445,7 +456,7 @@ fn parse_lines(
                 source_line: item.task.map(|_| orig[i]),
             });
             i = k;
-            indented_ok = false;
+            indented_ok = code_after_gap;
             continue;
         }
 
@@ -474,7 +485,7 @@ fn parse_lines(
                             break;
                         }
                     }
-                    if starts_new_block(lines, i, is_def) {
+                    if interrupts_paragraph(lines, i, is_def) {
                         break;
                     }
                 }
@@ -857,8 +868,9 @@ pub(crate) fn list_item(raw: &str) -> Option<MdListItem<'_>> {
         let after = tail.strip_prefix(['.', ')'])?;
         (Some(order), after, digits + 1)
     };
-    // 标记后必须跟空白，且不能是分隔线（`---` 已在块级先判掉）
-    if !after.starts_with([' ', '\t']) {
+    // 标记后必须跟空白或直接到行尾（`-`、`1.` 是空列表项），且不能是分隔线
+    // （`---` 已在块级先判掉）。CommonMark：标记后的空白可以没有，行尾即空项。
+    if !after.is_empty() && !after.starts_with([' ', '\t']) {
         return None;
     }
     let ws_cols = indent_cols(after);
@@ -1386,18 +1398,32 @@ fn looks_like_fence(line: &str) -> bool {
     fence_open(line).is_some()
 }
 
-/// 这一行是不是**另起一块**的开头：段落的续行与列表项的续行共用这一份判据
-/// （两处各写一遍就会各漏一格，比如列表项吃了 `>` 引用行）。
-fn starts_new_block(lines: &[&str], i: usize, is_def: &[bool]) -> bool {
+/// 列表标记能否**插入段落中间**（CommonMark）：列表项首行必须有正文（`foo\n* ` 的
+/// 空项不打断段落），有序列表还必须从 1 开始（`foo\n2. bar` 是一段两行，不是
+/// 段落＋列表）。无序项与 `1.`/`1)` 可以。只用于「段落是否在此断开」——
+/// 表格断行、引用懒行和列表项续行仍用 [`starts_new_block`]，那里任何列表标记都另起一块。
+fn list_interrupts_paragraph(raw: &str) -> bool {
+    list_item(raw).is_some_and(|item| !item.content.is_empty() && item.order.is_none_or(|n| n == 1))
+}
+
+/// 这一行是否打断一个**正在进行**的段落：与 [`starts_new_block`] 的差别只在列表标记——
+/// 只有能插入段落的列表（见 [`list_interrupts_paragraph`]）才算。
+fn interrupts_paragraph(lines: &[&str], i: usize, is_def: &[bool]) -> bool {
     let t = lines[i].trim();
     looks_like_fence(lines[i])
         || heading(t).is_some()
         || is_rule(t)
         || is_table_start(lines, i)
         || quote(lines[i].trim_end()).is_some()
-        || list_item(lines[i]).is_some()
+        || list_interrupts_paragraph(lines[i])
         || is_comment_start(lines[i])
         || is_def[i]
+}
+
+/// 这一行是不是**另起一块**的开头：列表项续行等场景用它（任何列表标记都另起一块，
+/// 包括 `2. bar` 与空项 `-`）；段落内部改用 [`interrupts_paragraph`]。
+fn starts_new_block(lines: &[&str], i: usize, is_def: &[bool]) -> bool {
+    interrupts_paragraph(lines, i, is_def) || list_item(lines[i]).is_some()
 }
 
 /// 表格的**形状**：`(各列对齐方式, 表格之后下一行的下标)`。不成表 ⇒ `None`。
@@ -2066,7 +2092,16 @@ fn collect_link_defs(lines: &[&str]) -> (LinkDefs, Vec<bool>) {
         }
         if let Some(item) = list_item(raw) {
             idx += 1;
-            // 与块解析同口径：非空列表项是一个开放段落，空项不是。
+            // 段落里的 setext 下划线（`-`/`- ` 现在也算空列表项）会把段落收成标题。
+            if in_paragraph && setext_level(t).is_some() {
+                in_paragraph = false;
+                continue;
+            }
+            // 能打断段落的列表项才结束上一段；`foo\n2. bar`、`foo\n* ` 这类不打断
+            // 段落的列表记号只是段落续行。能打断时，非空项自身是开放段落，空项不是。
+            if in_paragraph && !list_interrupts_paragraph(raw) {
+                continue;
+            }
             in_paragraph = !item.content.is_empty();
             continue;
         }
@@ -3590,6 +3625,193 @@ mod tests {
             kinds("- 甲\n\n- 乙\n"),
             vec!["item", "item"],
             "松散列表：空行之后的同级项仍是独立项"
+        );
+    }
+
+    /// 列表标记插入段落/空列表项的 CommonMark 规则（对照 cmark-gfm）：
+    /// * 有序列表只有从 1 开始、列表项首行非空才能打断段落——`foo\n2. bar`、`foo\n0. bar`、
+    ///   `foo\n* `、`foo\n1. ` 都只是一段两/三行；
+    /// * `-`、`*`、`+`、`1.`、`2.` 后直接换行是空列表项；空项没有可懒续的段落，
+    ///   首行正文必须缩进到正文列，空行后项即结束，之后的 4 格缩进行是顶层代码；
+    /// * 表格断行、引用懒行仍把任何列表标记当新块（`> foo\n2. bar` 断开引用）。
+    #[test]
+    fn list_markers_interrupt_paragraphs_only_when_nonempty_and_ordered_start_at_one() {
+        let para = |src: &str| -> Vec<MdSpan> {
+            let blocks = parse_markdown(src);
+            assert_eq!(blocks.len(), 1, "{src:?}：应只有一段：{blocks:?}");
+            match &blocks[0] {
+                MdBlock::Paragraph { spans } => spans.clone(),
+                other => panic!("{src:?}：期望段落：{other:?}"),
+            }
+        };
+        // 不能打断段落：有序非 1、空项（`foo\n- ` 是 setext，单列在下面）。
+        for (src, text) in [
+            ("foo\n2. bar\n", "foo 2. bar"),
+            ("foo\n2) bar\n", "foo 2) bar"),
+            ("foo\n0. bar\n", "foo 0. bar"),
+            ("foo\n* \nbar\n", "foo * bar"),
+            ("foo\n1. \nbar\n", "foo 1. bar"),
+            ("foo\n2. \nbar\n", "foo 2. bar"),
+        ] {
+            assert_eq!(spans_text(&para(src)), text, "{src:?}");
+        }
+        // 引用内部同一份段落判据：`2. bar` 留在引用里，`1. bar` 才断开成列表。
+        assert_eq!(
+            quote_reading(&parse_markdown("> foo\n> 2. bar\n")[0]),
+            (1, vec![("paragraph", "foo 2. bar".to_owned())])
+        );
+        let quoted_one = parse_markdown("> foo\n> 1. bar\n");
+        assert_eq!(
+            quote_reading(&quoted_one[0]).1,
+            vec![("paragraph", "foo".to_owned()), ("item", "bar".to_owned())]
+        );
+        // 能打断段落：无序非空、`1.`/`1)`/`01.`。
+        for src in [
+            "foo\n- bar\n",
+            "foo\n1. bar\n",
+            "foo\n1) bar\n",
+            "foo\n01. bar\n",
+        ] {
+            let blocks = parse_markdown(src);
+            assert!(
+                matches!(&blocks[0], MdBlock::Paragraph { spans } if spans_text(spans) == "foo"),
+                "{src:?}：{blocks:?}"
+            );
+            assert!(
+                matches!(&blocks[1], MdBlock::ListItem { .. }),
+                "{src:?}：{blocks:?}"
+            );
+        }
+        // `foo\n- ` / `foo\n-` 是 setext 下划线，仍是二级标题。
+        for src in ["foo\n- \nbar\n", "foo\n-\nbar\n"] {
+            let blocks = parse_markdown(src);
+            assert!(
+                matches!(&blocks[0], MdBlock::Heading { level: 2, spans } if spans_text(spans) == "foo"),
+                "{src:?}：{blocks:?}"
+            );
+            assert!(
+                matches!(&blocks[1], MdBlock::Paragraph { spans } if spans_text(spans) == "bar"),
+                "{src:?}：{blocks:?}"
+            );
+        }
+        // 标记后直接换行＝空列表项；有序号照样保留。
+        for (src, order) in [
+            ("-\n", None),
+            ("*\n", None),
+            ("+\n", None),
+            ("1.\n", Some(1)),
+            ("2.\n", Some(2)),
+            ("01.\n", Some(1)),
+        ] {
+            let blocks = parse_markdown(src);
+            assert_eq!(blocks.len(), 1, "{src:?}：{blocks:?}");
+            assert!(
+                matches!(&blocks[0], MdBlock::ListItem { order: got, spans, .. }
+                    if *got == order && spans.is_empty()),
+                "{src:?}：{blocks:?}"
+            );
+        }
+        // 空项后的正文必须缩进到正文列。
+        for (src, order) in [
+            ("-\n  foo\n", None),
+            ("- \n  foo\n", None),
+            ("1.\n   foo\n", Some(1)),
+            ("2.\n   foo\n", Some(2)),
+        ] {
+            let blocks = parse_markdown(src);
+            assert_eq!(blocks.len(), 1, "{src:?}：{blocks:?}");
+            assert!(
+                matches!(&blocks[0], MdBlock::ListItem { order: got, spans, .. }
+                    if *got == order && spans_text(spans) == "foo"),
+                "{src:?}：{blocks:?}"
+            );
+        }
+        // 空项不能懒续：不缩进的下一行另起段落。
+        for src in ["-\nfoo\n", "- \nfoo\n"] {
+            let blocks = parse_markdown(src);
+            assert_eq!(blocks.len(), 2, "{src:?}：{blocks:?}");
+            assert!(
+                matches!(&blocks[0], MdBlock::ListItem { spans, .. } if spans.is_empty()),
+                "{src:?}：{blocks:?}"
+            );
+            assert!(
+                matches!(&blocks[1], MdBlock::Paragraph { spans } if spans_text(spans) == "foo"),
+                "{src:?}：{blocks:?}"
+            );
+        }
+        // 空项遇空行即结束：之后 2 格是顶层段落，4 格是顶层缩进代码。
+        let after_blank = parse_markdown("-\n\n  foo\n");
+        assert_eq!(after_blank.len(), 2, "{after_blank:?}");
+        assert!(matches!(&after_blank[0], MdBlock::ListItem { spans, .. } if spans.is_empty()));
+        assert!(
+            matches!(&after_blank[1], MdBlock::Paragraph { spans } if spans_text(spans) == "foo"),
+            "{after_blank:?}"
+        );
+        let code_after_blank = parse_markdown("-\n\n    foo\n");
+        assert_eq!(code_after_blank.len(), 2, "{code_after_blank:?}");
+        assert!(
+            matches!(&code_after_blank[0], MdBlock::ListItem { spans, .. } if spans.is_empty()),
+            "{code_after_blank:?}"
+        );
+        assert!(
+            matches!(&code_after_blank[1], MdBlock::CodeBlock { lines, .. }
+                if lines == &vec!["foo".to_owned()]),
+            "{code_after_blank:?}"
+        );
+        // 表格断行与引用懒行仍认任何列表标记。
+        let table = parse_markdown("| a | b |\n| - | - |\n2. bar\n");
+        assert!(matches!(&table[0], MdBlock::Table { .. }), "{table:?}");
+        assert!(
+            matches!(&table[1], MdBlock::ListItem { order: Some(2), spans, .. }
+                if spans_text(spans) == "bar"),
+            "{table:?}"
+        );
+        let table_dash = parse_markdown("| a | b |\n| - | - |\n-\n");
+        assert!(
+            matches!(&table_dash[0], MdBlock::Table { .. }),
+            "{table_dash:?}"
+        );
+        assert!(
+            matches!(&table_dash[1], MdBlock::ListItem { spans, .. } if spans.is_empty()),
+            "{table_dash:?}"
+        );
+        let quoted_break = parse_markdown("> foo\n* \nbar\n");
+        assert_eq!(quoted_break.len(), 3, "{quoted_break:?}");
+        assert_eq!(
+            quote_reading(&quoted_break[0]),
+            (1, vec![("paragraph", "foo".to_owned())])
+        );
+        assert!(
+            matches!(&quoted_break[1], MdBlock::ListItem { spans, .. } if spans.is_empty()),
+            "{quoted_break:?}"
+        );
+        assert!(
+            matches!(&quoted_break[2], MdBlock::Paragraph { spans } if spans_text(spans) == "bar"),
+            "{quoted_break:?}"
+        );
+        // 定义预扫同口径：`2. ` 不打断段落 ⇒ 后面的定义样式行留作正文；`- ` 是 setext。
+        let cont = parse_markdown("foo\n2. \n[ref]: /url\n\n[ref]\n");
+        assert!(
+            matches!(&cont[0], MdBlock::Paragraph { spans }
+                if spans_text(spans) == "foo 2. [ref]: /url"),
+            "{cont:?}"
+        );
+        assert!(
+            matches!(&cont[1], MdBlock::Paragraph { spans }
+                if spans_text(spans) == "[ref]" && spans.iter().all(|s| s.link.is_none())),
+            "{cont:?}"
+        );
+        let setext_def = parse_markdown("foo\n- \n[ref]: /url\n\n[ref]\n");
+        assert!(
+            matches!(&setext_def[0], MdBlock::Heading { level: 2, spans } if spans_text(spans) == "foo"),
+            "{setext_def:?}"
+        );
+        assert!(
+            matches!(&setext_def[1], MdBlock::Paragraph { spans }
+                if spans.iter().any(|s| s.is_link()
+                    && s.text == "ref"
+                    && s.link.as_deref() == Some("/url"))),
+            "{setext_def:?}"
         );
     }
 
