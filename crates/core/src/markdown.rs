@@ -297,7 +297,7 @@ fn parse_lines(
             continue;
         }
 
-        if let Some((depth, content)) = quote(trimmed) {
+        if let Some((depth, content)) = quote(lines[i].trim_end()) {
             // 同深度的连续引用行收在一起**去栏**后交给同一份 parse_lines：引用里的列表、
             // 标题、代码围栏、表格都是真块。`>>` 的深度在这一格收成 depth，
             // 去栏去掉了所有 `>` ⇒ 内部不会再套出第二层 Quote。
@@ -305,7 +305,7 @@ fn parse_lines(
             let mut inner_orig: Vec<usize> = vec![orig[i]];
             i += 1;
             while i < lines.len() {
-                match quote(lines[i].trim()) {
+                match quote(lines[i].trim_end()) {
                     Some((same, next_content)) if same == depth => {
                         inner.push(next_content);
                         inner_orig.push(orig[i]);
@@ -709,7 +709,11 @@ fn is_rule(line: &str) -> bool {
 /// 缩进一起抹平，引用栏内的子列表在预览里全部贴平父项（现量 `indent` 两档同 0），
 /// 用户多敲的那几格空格一个字都不体现。栏后**不带**空白（`>甲`／`>- 甲`）照旧认。
 pub(crate) fn quote(line: &str) -> Option<(usize, &str)> {
-    let mut rest = line.trim_start();
+    // 行首缩进只认 ASCII 空格/Tab（CommonMark 口径），与 list_item 及编辑面
+    // quote_list_enter_action 的 head_len 同一份判据。trim_start() 还会吃掉
+    // 全角空格、NBSP、NEL 等 Unicode 空白，解析器认引用而编辑面按字节步进
+    // 就会切在字符中间 panic。
+    let mut rest = line.trim_start_matches([' ', '\t']);
     let mut depth = 0usize;
     while let Some(after) = rest.strip_prefix('>') {
         depth += 1;
@@ -1308,7 +1312,7 @@ fn starts_new_block(lines: &[&str], i: usize, is_def: &[bool]) -> bool {
         || heading(t).is_some()
         || is_rule(t)
         || is_table_start(lines, i)
-        || quote(t).is_some()
+        || quote(lines[i].trim_end()).is_some()
         || list_item(lines[i]).is_some()
         || is_comment_start(lines[i])
         || is_def[i]
@@ -4377,6 +4381,29 @@ mod tests {
         assert_eq!(exit("- "), (0, 2));
         assert!(quote_list_enter_action("正文").is_none());
         assert!(quote_list_enter_action("").is_none());
+    }
+
+    /// 行首 Unicode 空白（全角空格、NBSP、NEL 等）不是引用缩进：解析器与编辑面
+    /// 都必须按同一份 ASCII 空白口径判，否则回车续写会在多字节字符中间切片。
+    #[test]
+    fn unicode_leading_whitespace_is_not_quote_indent() {
+        for line in [
+            "\u{3000}> 甲",
+            "\u{00a0}> 甲",
+            "\u{2003}> 甲",
+            "\u{0085}> 甲",
+        ] {
+            assert!(
+                quote_list_enter_action(line).is_none(),
+                "{line:?} 不应被当作引用行续写"
+            );
+            assert!(quote(line).is_none(), "{line:?} 不应被解析成引用");
+        }
+        let blocks = parse_markdown("\u{3000}> 甲\n");
+        assert!(
+            matches!(blocks.as_slice(), [MdBlock::Paragraph { .. }]),
+            "全角空格后的 > 只是普通正文：{blocks:?}"
+        );
     }
 
     // ---------- 第 315 轮 C1：包／解行内标记（编辑面判据） ----------
