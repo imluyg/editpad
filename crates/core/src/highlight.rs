@@ -807,7 +807,14 @@ pub fn sniff_language(sample: &str, file_name: Option<&str>) -> Option<String> {
         }
     }
 
-    let head = sample.get(..4096).unwrap_or(sample);
+    // 只读样本前 4KB；切点压在多字节字符中间时退到前一个字符边界。
+    // 旧写法 get(..4096).unwrap_or(sample) 会在这时退回整份样本，
+    // 让 4KB 之后的引号/冒号参与 JSON 启发，结果取决于切点是否压中边界。
+    let mut head_end = sample.len().min(4096);
+    while head_end > 0 && !sample.is_char_boundary(head_end) {
+        head_end -= 1;
+    }
+    let head = &sample[..head_end];
     let trimmed = head.trim_start();
 
     // shebang：取解释器路径末段（剥 env、剥 .exe）
@@ -1893,6 +1900,27 @@ mod tests {
 
         // 普通无扩展名内容 → None
         assert_eq!(sniff_language("just some words\n", None), None);
+    }
+
+    /// 内容嗅探只读样本前 4KB。切点落在多字节字符中间时必须回退到前一个
+    /// 字符边界，不能把整份样本当成 head（否则 4KB 之后才出现的引号/冒号
+    /// 会被 JSON 启发误读，且结果取决于切点是否正好压中字符边界）。
+    #[test]
+    fn sniffing_caps_the_sample_before_a_multibyte_character() {
+        let mut sample = String::from("[\n");
+        while sample.len() < 4096 {
+            sample.push('中');
+        }
+        assert!(
+            !sample.is_char_boundary(4096),
+            "夹具自证：4096 必须落在多字节字符内部"
+        );
+        sample.push_str("\"x\": 1");
+        assert_eq!(
+            sniff_language(&sample, None),
+            None,
+            "4KB 之后的 JSON 标记不得进入嗅探范围"
+        );
     }
 
     #[test]
