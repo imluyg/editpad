@@ -1577,23 +1577,29 @@ fn named_entity(name: &str) -> Option<char> {
 
 /// 串首若是一个合法实体引用 ⇒（解码后的文本，吃掉的字节数）。
 ///
-/// 只认带 `;` 收尾的写法（CommonMark 早就不认无分号的老式），名字限 ASCII 且 ≤ 10 字符；
-/// 数值型挡掉 0、代理区与超出 `char` 上界的码位。**解不动就原样留着**——坏数据被译成
-/// 一个怪字符，比留着 `&#xD800;` 这种可见的原文更难查。
+/// 只认带 `;` 收尾的写法（CommonMark 早就不认无分号的老式）。数值型按规范限十进制
+/// 1–7 位、十六进制 1–6 位（`x`/`X` 均可），位数超出就不是实体引用、原样留着；具名实体
+/// 只查内置表（名字限 ASCII 且 ≤ 10 字符）。数值型挡掉 0、除 Tab 外的 C0 控制字符、
+/// 代理区与超出 `char` 上界的码位（规范要求这些换成 U+FFFD，本编辑器按既有口径保留
+/// 原文）。**解不动就原样留着**——坏数据被译成一个怪字符，比留着 `&#xD800;` 这种可见的
+/// 原文更难查。
 fn parse_entity(text: &str) -> Option<(String, usize)> {
     let body = text.strip_prefix('&')?;
     let semicolon = body.find(';')?;
     let name = &body[..semicolon];
-    if name.is_empty() || name.len() > 10 || !name.is_ascii() {
+    if name.is_empty() || !name.is_ascii() {
         return None;
     }
     let decoded = match name.strip_prefix('#') {
         Some(rest) => {
-            let (radix, digits) = match rest.as_bytes().first() {
-                Some(b'x') | Some(b'X') => (16, &rest[1..]),
-                _ => (10, rest),
+            let (radix, max_digits, digits) = match rest.as_bytes().first() {
+                Some(b'x') | Some(b'X') => (16, 6, &rest[1..]),
+                _ => (10, 7, rest),
             };
+            // CommonMark：十进制 1–7 位、十六进制 1–6 位。旧实现只看实体名总长 ≤10，
+            // 把 8–9 位十进制（`&#00000065;`）与 7–8 位十六进制（`&#x0000041;`）也解了。
             if digits.is_empty()
+                || digits.len() > max_digits
                 || !digits.bytes().all(|b| {
                     if radix == 16 {
                         (b as char).is_ascii_hexdigit()
@@ -1613,7 +1619,12 @@ fn parse_entity(text: &str) -> Option<(String, usize)> {
             }
             char::from_u32(cp)?
         }
-        None => named_entity(name)?,
+        None => {
+            if name.len() > 10 {
+                return None;
+            }
+            named_entity(name)?
+        }
     };
     Some((decoded.to_string(), 1 + semicolon + 1))
 }
@@ -5859,6 +5870,49 @@ mod tests {
         assert_eq!(link, "https://e.io/a?x=1&y=2", "目标里的 &amp; 要解开");
     }
 
+    /// 数值型字符引用按 CommonMark 的位数语法：十进制 1–7 位、十六进制 1–6 位，
+    /// `x`/`X` 均可。旧 `parse_entity` 只限制实体名总长 ≤10，把 8–9 位十进制
+    /// （`&#00000065;`）与 7–8 位十六进制（`&#x0000041;`）也解成 A；位数超出的
+    /// 写进正文或链接目标都该原样保留。
+    #[test]
+    fn numeric_entities_allow_only_spec_digit_counts() {
+        let para = |src: &str| -> String {
+            match &parse_markdown(src)[0] {
+                MdBlock::Paragraph { spans } => spans_text(spans),
+                other => panic!("期望一个段落：{other:?}"),
+            }
+        };
+        // 7 位十进制、6 位十六进制（含大写 X）合法；十进制 8/9 位、十六进制 7/8 位原样。
+        assert_eq!(para("&#65;"), "A");
+        assert_eq!(para("&#0000065;"), "A");
+        assert_eq!(para("&#00000065;"), "&#00000065;");
+        assert_eq!(para("&#000000065;"), "&#000000065;");
+        assert_eq!(para("&#x41;"), "A");
+        assert_eq!(para("&#X41;"), "A");
+        assert_eq!(para("&#x000041;"), "A");
+        assert_eq!(para("&#x0000041;"), "&#x0000041;");
+        assert_eq!(para("&#x00000041;"), "&#x00000041;");
+        assert_eq!(para("&#000000000065;"), "&#000000000065;");
+        // 非法数字与空位数仍原样。
+        for src in ["&#;", "&#x;", "&#12a;", "&#xZZ;"] {
+            assert_eq!(para(src), src, "{src:?}");
+        }
+        // 链接目标走同一判据：合法实体解码，超位数原样留在目标里。
+        let dest = |src: &str| -> String {
+            parse_markdown(src)
+                .into_iter()
+                .flat_map(|b| match b {
+                    MdBlock::Paragraph { spans } => spans,
+                    _ => Vec::new(),
+                })
+                .find_map(|s| s.link)
+                .unwrap_or_default()
+        };
+        assert_eq!(dest("[x](&#0000065;)"), "A");
+        assert_eq!(dest("[x](&#x000041;)"), "A");
+        assert_eq!(dest("[x](&#00000065;)"), "&#00000065;");
+        assert_eq!(dest("[x](&#x0000041;)"), "&#x0000041;");
+    }
     /// 硬换行的两种写法都要在段落的文本里留一个 `\n`（渲染层据此折行），
     /// 单个尾空格与被转义的双反斜杠仍算软换行——不区分这两格就会把「换行」
     /// 变成「每个回车都断行」。
