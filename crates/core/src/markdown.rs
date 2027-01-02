@@ -1889,43 +1889,77 @@ fn link_label_end(s: &str) -> Option<usize> {
     None
 }
 
-/// `[标签]: 目标 "可选标题"` ⇒ Some((规范化标签, 目标))。只吃**一行写完**的写法：
-/// 目标可带 `<…>` 包裹；目标后只允许空白，或空白后跟一个合法标题（`"…"`/`'…'`/
-/// `(…)`，可含反斜杠转义），标题之后只能再有空格/Tab。其余尾随内容（多余文字、
-/// 未闭合标题、括号标题里未转义的括号、连续两个标题）都使整行不是定义（CommonMark）。
-/// 标题内容直接忽略——预览没有 tooltip 这份状态；目标为空 ⇒ 不是定义。
-/// 目标与标题之间必须有空格或 Tab；冒号必须紧跟在标签的 `]` 后面。
-fn link_def(line: &str) -> Option<(String, String)> {
+/// 链接定义的行首：`[标签]:` 之后（已去掉冒号后空格/Tab）。标签按 CommonMark 约束
+/// （[`link_label_end`]：无未转义 `[`、至多 999 字符）；`[^…]` 是脚注，不从这里进链接表——
+/// 让它进链接表的话，注脚正文会被当成 URL，正文里那个 `[^1]` 就渲成断链、注脚整篇消失。
+fn link_def_head(line: &str) -> Option<(&str, &str)> {
     let rest = line.strip_prefix('[')?;
     let close = link_label_end(rest)?;
     let label = &rest[..close];
-    if label.trim().is_empty() {
-        return None;
-    }
-    // `[^标签]` 是脚注不是引用式链接：让它进链接表的话，注脚正文会被当成 URL，
-    // 正文里那个 `[^1]` 就渲成一个下划线断链、注脚整篇消失
-    // 护栏：`[^标签]` 是脚注不是引用式链接。**收集顺序已经保证**脚注定义先被
-    // `footnote_def` 收走（变异探针现量：摘掉这一格 39 条 core 用例全绿），这里再挡一次
-    // 是因为哪天两次判定调了个位，注脚正文就会变成一条 URL、`[^1]` 变成断链。
-    if label.starts_with('^') {
+    if label.trim().is_empty() || label.starts_with('^') {
         return None;
     }
     let after = rest[close + 1..].strip_prefix(':')?;
-    let after = after.trim_start_matches([' ', '\t']);
-    let (dest, tail) = if let Some(inner) = after.strip_prefix('<') {
+    Some((label, after.trim_start_matches([' ', '\t'])))
+}
+
+/// 一行里的「目标 + 可选标题」：返回 `(解码后的目标, 本行是否已带标题)`。
+/// 目标为空或本行尾部不合法（多余文字、未闭合标题、括号标题内嵌括号、两个标题……）
+/// ⇒ None。目标可带 `<…>` 包裹；目标与标题之间必须有空格或 Tab；尾随内容规则见
+/// [`definition_tail_ok`]。
+fn link_dest_tail_ok(s: &str) -> Option<(String, bool)> {
+    let (dest, tail) = if let Some(inner) = s.strip_prefix('<') {
         let end = find_angle_close(inner)?;
-        (&inner[..end], &after[1 + end + 1..])
+        (&inner[..end], &s[1 + end + 1..])
     } else {
-        let end = bare_destination_end(after)?;
-        (&after[..end], &after[end..])
+        let end = bare_destination_end(s)?;
+        (&s[..end], &s[end..])
     };
-    if dest.is_empty() {
+    if dest.is_empty() || !definition_tail_ok(tail) {
         return None;
     }
-    if !definition_tail_ok(tail) {
+    let has_title = !tail.trim_start_matches([' ', '\t']).is_empty();
+    Some((decode_destination(dest), has_title))
+}
+
+/// `[标签]: 目标 "可选标题"` ⇒ Some((规范化标签, 目标))。只吃**一行写完**的写法：
+/// 目标可带 `<…>` 包裹；目标后只允许空白，或空白后跟一个合法标题（`"…"`/`'…'`/
+/// `(…)`，可含反斜杠转义），标题之后只能再有空格/Tab。其余尾随内容使整行不是定义。
+/// 标题内容直接忽略——预览没有 tooltip 这份状态；目标为空 ⇒ 不是定义。
+/// 跨行形状见 [`link_def_lines`]。生产路径走 `link_def_lines`，这里只给既有单测用。
+#[cfg(test)]
+fn link_def(line: &str) -> Option<(String, String)> {
+    let (label, after) = link_def_head(line)?;
+    if after.is_empty() {
         return None;
     }
-    Some((normalize_label(label), decode_destination(dest)))
+    let (dest, _) = link_dest_tail_ok(after)?;
+    Some((normalize_label(label), dest))
+}
+
+/// 跨行的链接定义（CommonMark）：冒号后目标可以换到下一行；目标行之后若还有一行
+/// 合法标题（`"…"`/`'…'`/`(…)`，行首空格/Tab 不限）且本行没带标题，也一并吃掉。
+/// 返回 `(规范化标签, 目标, 定义之后下一行的下标)`；标题内容忽略（预览没有 tooltip）。
+/// 下一行目标若带尾随垃圾则整条定义不成立（cmark-gfm：`[ref]:\n/url extra` 是两段正文）；
+/// 标题行不合法则不消费它，定义本身仍然成立（`[ref]: /url\n"title" extra`）。
+fn link_def_lines(lines: &[&str], idx: usize) -> Option<(String, String, usize)> {
+    let (label, after) = link_def_head(lines[idx].trim())?;
+    let (dest, has_title, mut next) = if after.is_empty() {
+        let cont = lines.get(idx + 1)?.trim_start_matches([' ', '\t']);
+        let (dest, has_title) = link_dest_tail_ok(cont)?;
+        (dest, has_title, idx + 2)
+    } else {
+        let (dest, has_title) = link_dest_tail_ok(after)?;
+        (dest, has_title, idx + 1)
+    };
+    if !has_title {
+        if let Some(line) = lines.get(next) {
+            if title_tail_ok(line.trim_start_matches([' ', '\t'])) {
+                next += 1;
+            }
+        }
+    }
+    Some((normalize_label(label), dest, next))
 }
 
 /// 裸目标从串首扫到 ASCII 空白为止；未转义的圆括号必须成对（`\(`/`\)` 是字面量），
@@ -1971,12 +2005,12 @@ fn bare_destination_end(s: &str) -> Option<usize> {
 /// 括号标题里不能有未转义的 `(`。其余（尾随文字、未闭合、两个标题、无空白分隔）⇒ false。
 fn definition_tail_ok(tail: &str) -> bool {
     let rest = tail.trim_start_matches([' ', '\t']);
-    if rest.is_empty() {
-        return true;
-    }
-    if rest.len() == tail.len() {
-        return false; // 标题与目标之间必须有空格或 Tab
-    }
+    rest.is_empty() || (rest.len() < tail.len() && title_tail_ok(rest))
+}
+
+/// 一整段是否就是一个合法链接标题，且标题之后只跟空格/Tab。`"…"` 与 `'…'` 可含
+/// 反斜杠转义；`(…)` 内不能有未转义的 `(`。用于定义后**另起一行**的标题。
+fn title_tail_ok(rest: &str) -> bool {
     let mut chars = rest.char_indices();
     let Some((_, open)) = chars.next() else {
         return false;
@@ -2120,10 +2154,12 @@ fn collect_link_defs(lines: &[&str]) -> (LinkDefs, Vec<bool>) {
             idx += 1;
             continue;
         }
-        if let Some((label, dest)) = link_def(t) {
+        if let Some((label, dest, next)) = link_def_lines(lines, idx) {
             defs.insert(label, dest);
-            consumed[idx] = true;
-            idx += 1;
+            for flag in &mut consumed[idx..next] {
+                *flag = true;
+            }
+            idx = next;
             continue;
         }
         // 普通正文行开启一个段落；紧随其后的定义候选行只是这段的续行。
@@ -6954,6 +6990,155 @@ mod tests {
             matches!(&two[0], MdBlock::Paragraph { spans }
                 if spans.iter().filter(|s| s.link.is_some()).count() == 2),
             "{two:?}"
+        );
+    }
+
+    /// 链接定义可以跨行（CommonMark，对照 cmark-gfm）：
+    /// * `[ref]:` 后目标换到下一行（缩进不限）——`[ref]:\n/url` 成链，定义两行都不显示；
+    /// * 目标行写完（不论目标本行还是下一行），下一行若是合法标题（`"…"`/`'…'`/`(…)`，
+    ///   可再缩进/制表）也属于定义、一并消费；非法标题行不消费但定义仍成立；
+    /// * 目标换行后若带尾随垃圾（`/url extra`）整条定义不成立，两行留作正文；
+    ///   `[ref]:` 与目标之间夹空行不成立；定义仍不能打断段落；连续多条多行定义都收。
+    #[test]
+    fn link_definitions_can_span_lines_for_destination_and_title() {
+        fn gather(blocks: &[MdBlock], out: &mut Vec<(String, String)>) {
+            for b in blocks {
+                match b {
+                    MdBlock::Paragraph { spans }
+                    | MdBlock::Heading { spans, .. }
+                    | MdBlock::ListItem { spans, .. } => {
+                        for s in spans {
+                            if let Some(link) = &s.link {
+                                out.push((s.text.clone(), link.clone()));
+                            }
+                        }
+                    }
+                    MdBlock::Quote { blocks, .. } => gather(blocks, out),
+                    MdBlock::Table { header, rows, .. } => {
+                        for s in header.iter().flatten() {
+                            if let Some(link) = &s.link {
+                                out.push((s.text.clone(), link.clone()));
+                            }
+                        }
+                        for row in rows {
+                            for s in row.iter().flatten() {
+                                if let Some(link) = &s.link {
+                                    out.push((s.text.clone(), link.clone()));
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let links = |src: &str| -> Vec<(String, String)> {
+            let mut out = Vec::new();
+            gather(&parse_markdown(src), &mut out);
+            out
+        };
+
+        for (src, dest, blocks) in [
+            ("[ref]:\n/url\n\n[ref]\n", "/url", 1),
+            ("[ref]:\n/url \"title\"\n\n[ref]\n", "/url", 1),
+            ("[ref]: /url\n\"title\"\n\n[ref]\n", "/url", 1),
+            ("[ref]: /url\n'title'\n\n[ref]\n", "/url", 1),
+            ("[ref]: /url\n(title)\n\n[ref]\n", "/url", 1),
+            ("[ref]: /url\n  \"title\"\n\n[ref]\n", "/url", 1),
+            ("[ref]: /url\n    \"title\"\n\n[ref]\n", "/url", 1),
+            ("[ref]: /url\n\t\"title\"\n\n[ref]\n", "/url", 1),
+            ("[ref]: /url\n(title \\))\n\n[ref]\n", "/url", 1),
+            ("[ref]:\n  /url\n  \"title\"\n\n[ref]\n", "/url", 1),
+            ("[ref]:\n    /url\n\n[ref]\n", "/url", 1),
+            ("[ref]:\n\t/url\n\n[ref]\n", "/url", 1),
+            ("[ref]:\n<a b> 't'\n\n[ref]\n", "a b", 1),
+            ("[ref]: <a b>\n\"title\"\n\n[ref]\n", "a b", 1),
+            ("[ref]:   \n   /url\n\n[ref]\n", "/url", 1),
+            ("[ref]: /url\n# h\n\n[ref]\n", "/url", 2),
+            ("[ref]: /url\n\"title\"\n# h\n\n[ref]\n", "/url", 2),
+        ] {
+            let parsed = parse_markdown(src);
+            assert_eq!(parsed.len(), blocks, "{src:?}：{parsed:?}");
+            let found = links(src);
+            assert!(
+                found.iter().any(|(t, l)| t == "ref" && l == dest),
+                "{src:?}：应解析出指向 {dest} 的链接：{parsed:?}"
+            );
+        }
+        // 目标或标题写到文末：定义完整消费，不留下块。
+        assert!(parse_markdown("[ref]:\n/url").is_empty());
+        assert!(parse_markdown("[ref]: /url\n\"title\"").is_empty());
+        // 连续多条多行定义都收（两条定义共六行全消费）。
+        let two = parse_markdown("[a]:\n/a\n\"t1\"\n[b]: /b\n\"t2\"\n\n[a] [b]\n");
+        assert_eq!(two.len(), 1, "{two:?}");
+        let found = links("[a]:\n/a\n\"t1\"\n[b]: /b\n\"t2\"\n\n[a] [b]\n");
+        assert_eq!(
+            found,
+            vec![
+                ("a".to_owned(), "/a".to_owned()),
+                ("b".to_owned(), "/b".to_owned())
+            ]
+        );
+        // 目标换行后带尾随垃圾：整条定义不成立，两行留作正文，后面的 [ref] 不成链。
+        for src in [
+            "[ref]:\n/url extra\n\n[ref]\n",
+            "[ref]:\n/url \"title\" extra\n\n[ref]\n",
+        ] {
+            let parsed = parse_markdown(src);
+            assert_eq!(parsed.len(), 2, "{src:?}：{parsed:?}");
+            assert!(
+                matches!(&parsed[0], MdBlock::Paragraph { spans }
+                    if spans_text(spans).starts_with("[ref]: /url")),
+                "{src:?}：{parsed:?}"
+            );
+            assert!(
+                matches!(&parsed[1], MdBlock::Paragraph { spans }
+                    if spans_text(spans) == "[ref]" && spans.iter().all(|s| s.link.is_none())),
+                "{src:?}：{parsed:?}"
+            );
+        }
+        // 标题行不合法：不消费它，但定义本身（无标题）仍成立。
+        for line in ["\"title\" extra", "(title (x))", "\"title"] {
+            let src = format!("[ref]: /url\n{line}\n\n[ref]\n");
+            let parsed = parse_markdown(&src);
+            assert_eq!(parsed.len(), 2, "{src:?}：{parsed:?}");
+            assert!(
+                matches!(&parsed[0], MdBlock::Paragraph { spans } if spans_text(spans) == line),
+                "{src:?}：{parsed:?}"
+            );
+            assert!(
+                links(&src).iter().any(|(t, l)| t == "ref" && l == "/url"),
+                "{src:?}：定义仍应成立：{parsed:?}"
+            );
+        }
+        // 冒号与目标之间夹空行：不是定义，三行各自成段，[ref] 保持字面量。
+        let blank = parse_markdown("[ref]:\n\n/url\n\n[ref]\n");
+        assert_eq!(blank.len(), 3, "{blank:?}");
+        assert!(
+            matches!(&blank[0], MdBlock::Paragraph { spans } if spans_text(spans) == "[ref]:"),
+            "{blank:?}"
+        );
+        assert!(
+            matches!(&blank[1], MdBlock::Paragraph { spans } if spans_text(spans) == "/url"),
+            "{blank:?}"
+        );
+        assert!(
+            matches!(&blank[2], MdBlock::Paragraph { spans }
+                if spans_text(spans) == "[ref]" && spans.iter().all(|s| s.link.is_none())),
+            "{blank:?}"
+        );
+        // 跨行定义仍不能打断段落：三行留在同一段，[ref] 不成链。
+        let cont = parse_markdown("foo\n[ref]:\n/url\n\n[ref]\n");
+        assert_eq!(cont.len(), 2, "{cont:?}");
+        assert!(
+            matches!(&cont[0], MdBlock::Paragraph { spans }
+                if spans_text(spans) == "foo [ref]: /url"),
+            "{cont:?}"
+        );
+        assert!(
+            matches!(&cont[1], MdBlock::Paragraph { spans }
+                if spans_text(spans) == "[ref]" && spans.iter().all(|s| s.link.is_none())),
+            "{cont:?}"
         );
     }
 
