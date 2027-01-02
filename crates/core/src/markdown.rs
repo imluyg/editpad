@@ -12,7 +12,7 @@
 //!   缩进代码块（空行后 ≥4 列或制表符）、整行 HTML 注释（隐去）、GFM 表格
 //!   （含 `:---`/`:---:`/`---:` 对齐、`\|` 转义竖线算单元格里的字符）
 //! * 行内：`**粗**`/`__粗__`、`*斜*`/`_斜_`、`` `代码` ``（任意反引号成串）、
-//!   `~~删除线~~`、`[文字](目标)` 链接、`![替代文字](地址)` 图片、
+//!   `~删除线~`/`~~删除线~~`、`[文字](目标)` 链接、`![替代文字](地址)` 图片、
 //!   `<https://…>` 自动链接、**裸 URL**（`https://…` 与 `www.…`，GFM autolink literal）、
 //!   `\` 转义标点
 //! * 行内标记**要求闭合**：找不到闭栏时按字面量输出（与 CommonMark 一致），
@@ -2245,61 +2245,13 @@ fn parse_inline(text: &str, base: u8, link: Option<&str>, out: &mut Vec<MdSpan>,
             }
         }
 
-        // 删除线 `~`：仍按“往后找第一个合格闭栏”递归配对（`*`/`_` 改走末尾的定界符栈）
-        if c == '~' {
-            let run = run_len(&text[i..], c);
-            let opts: &[(u8, usize)] = &[(MD_STRIKE, 2)];
-            let mut opened = false;
-            for &(style, len) in opts {
-                if run < len {
-                    continue;
-                }
-                // 贴边（flanking）判据：紧跟标点的那一串不能开栏——中文正文里
-                // 「是**“重点”**的部分」这种写法按 GitHub 的渲染就是字面量，
-                // 而我们旧的"只要后面不是空格就开栏"会把后面一大段染成粗体
-                let prev_open = text[..i].chars().next_back();
-                let next_open = text[i + len..].chars().next();
-                if !can_open_emphasis(c, prev_open, next_open) {
-                    continue;
-                }
-                // 往后找**第一个能当闭栏的**同种串：改前只取第一个，于是 `**粗 ** 与 后**`
-                // 里那串前面跟着空格的 `**` 当不了闭栏，就直接放弃整对——哪怕后面明明还有
-                // 一对能配上（CommonMark 的配对是跳过不合格的位置继续找）
-                let mut search = i + len;
-                while let Some((abs_close, rl)) = next_emphasis_run(text, search, c, len, defs) {
-                    search = abs_close + rl;
-                    if abs_close == i + len {
-                        continue; // 空内容不成段
-                    }
-                    // 候选闭栏必须**自己也能当闭栏**（贴边判据），不合格就跳过去继续往后找
-                    let prev_close = text[..abs_close].chars().next_back();
-                    let next_close = text[abs_close + rl..].chars().next();
-                    if !can_close_emphasis(c, prev_close, next_close) {
-                        continue;
-                    }
-                    flush!();
-                    parse_inline(&text[i + len..abs_close], base | style, link, out, defs);
-                    i = abs_close + len;
-                    opened = true;
-                    break;
-                }
-                if opened {
-                    break;
-                }
-            }
-            if opened {
-                continue;
-            }
-            lit.push_str(&text[i..i + run]);
-            i += run;
-            continue;
-        }
-
-        // `*`/`_`：先按原文记下定界符串与贴边属性，整段扫完再按 CommonMark 的
-        // 定界符栈（rule of 3、最近合格开栏、每次至多取 2 个）统一配对。
-        // 旧实现边扫边贪心配对，看不到后文：`*foo**bar**baz*` 整段只成一层斜体、
-        // `**foo *bar** baz*` 找不到能与后文 `**` 互配的开栏。
-        if matches!(c, '*' | '_') {
+        // 强调 `*`/`_` 与 GFM 删除线 `~`：先按原文记下定界符串与贴边属性，整段扫完
+        // 再按 CommonMark/GFM 的定界符栈统一配对。旧实现边扫边贪心配对，看不到后文：
+        // `*foo**bar**baz*` 整段只成一层斜体、`**foo *bar** baz*` 找不到能与后文
+        // `**` 互配的开栏；`~` 更只认 `~~`，单个 `~`、`~~~`/`~~~~` 与嵌套都不对。
+        // GFM 删除线只让 1~2 个 `~` 入栈（3 个及以上整串是字面量）；`*`/`_` 任意
+        // 串长都可入栈（配对时可只消耗 1 个或 2 个）。
+        if matches!(c, '*' | '_' | '~') {
             let run = run_len(&text[i..], c);
             let prev = text[..i].chars().next_back();
             let next = text[i + run..].chars().next();
@@ -2312,7 +2264,8 @@ fn parse_inline(text: &str, base: u8, link: Option<&str>, out: &mut Vec<MdSpan>,
                 style: base,
                 link: link.map(str::to_owned),
             });
-            if can_open || can_close {
+            let registers = if c == '~' { run <= 2 } else { true };
+            if registers && (can_open || can_close) {
                 delims.push(EmphDelim {
                     idx,
                     ch: c,
@@ -2336,8 +2289,9 @@ fn parse_inline(text: &str, base: u8, link: Option<&str>, out: &mut Vec<MdSpan>,
     }
 }
 
-/// 一枚强调定界符串在栈里留下的记录（`idx` 相对本次 `parse_inline` 的起始位置）。
-/// `orig` 保留原始串长给 CommonMark 的 rule of 3 用；`count` 是还没配掉的字符数。
+/// 一枚强调/删除线定界符串在栈里留下的记录（`idx` 相对本次 `parse_inline` 的起始位置）。
+/// `orig` 保留原始串长给 CommonMark 的 rule of 3 用；`count` 是还没配掉的字符数
+/// （`~` 从不部分消耗：成对即清零，失配或未配则保持原长当字面量）。
 struct EmphDelim {
     idx: usize,
     ch: char,
@@ -2348,13 +2302,15 @@ struct EmphDelim {
     active: bool,
 }
 
-/// CommonMark 过程（规范「强调与加粗」的算法）里 `processEmphasis` 的等价实现：
-/// 从前往后找闭栏，向回找最近的、同种、仍可开栏且不受 rule of 3 禁止的串；
-/// 双方都剩 ≥2 个时取 2 个成粗体，否则取 1 个成斜体。配上的那一对把中间**所有**
-/// 样式位都或上粗/斜（嵌套按位累积），中间定界符从栈上摘掉（余下的字面星号仍留在
-/// 原位并继承外层样式），两端各按剩余个数留下字面量。没配上的串原样保留为字面量。
-/// 旧实现边扫边按 3/2/1 贪心递归，不知道后文、也没有 rule of 3，
-/// `*foo**bar**baz*`、`***foo**bar*`、`****a****` 等一律与参考实现不同。
+/// CommonMark「强调与加粗」/ GFM 删除线的 `processEmphasis` 等价实现：
+/// 从前往后找闭栏，向回找最近的、同种、仍可开栏且不受 rule of 3 禁止的串。
+/// `*`/`_`：双方都剩 ≥2 个时取 2 个成粗体，否则取 1 个成斜体；配上的那一对把中间
+/// **所有**样式位都或上粗/斜（嵌套按位累积），中间定界符从栈上摘掉（余下的字面星号
+/// 仍留在原位并继承外层样式），两端各按剩余个数留下字面量。
+/// `~`（GFM 删除线）：只有 1/2 个的串入栈，且必须两端等长才成删除线；无论配上还是
+/// 因长度不等失配，都按 cmark-gfm 的 `insert` 把两端与中间定界符一起摘掉（失配时
+/// 两端保持字面量，配上时中间所有样式位或上删除线）；3 个及以上整串始终是字面量。
+/// 没配上的串原样保留为字面量。旧实现边扫边贪心，没有栈与 rule of 3，许多形状不符。
 fn resolve_emphasis(spans: &mut Vec<MdSpan>, elem_start: usize, delims: &mut [EmphDelim]) {
     let mut closer = 0usize;
     while closer < delims.len() {
@@ -2393,14 +2349,36 @@ fn resolve_emphasis(spans: &mut Vec<MdSpan>, elem_start: usize, delims: &mut [Em
             closer += 1;
             continue;
         };
+        let open_rel = delims[oi].idx;
+        let close_rel = delims[closer].idx;
+        if ch == '~' {
+            // GFM 删除线：等长才成立；长度不等时 cmark-gfm 也会把这一对及中间的
+            // 定界符一起从栈上摘掉（但两端保留字面量、别处不再拿它们配对）。
+            if delims[oi].orig == delims[closer].orig {
+                let open_idx = elem_start + open_rel;
+                let close_idx = elem_start + close_rel;
+                for span in &mut spans[open_idx + 1..close_idx] {
+                    span.style |= MD_STRIKE;
+                }
+                delims[oi].count = 0;
+                delims[closer].count = 0;
+            }
+            delims[oi].active = false;
+            delims[closer].active = false;
+            for d in delims.iter_mut() {
+                if d.active && d.idx > open_rel && d.idx < close_rel {
+                    d.active = false;
+                }
+            }
+            closer += 1;
+            continue;
+        }
         let use_delims = if delims[oi].count >= 2 && delims[closer].count >= 2 {
             2
         } else {
             1
         };
         let style = if use_delims == 2 { MD_BOLD } else { MD_ITALIC };
-        let open_rel = delims[oi].idx;
-        let close_rel = delims[closer].idx;
         delims[oi].count -= use_delims;
         delims[closer].count -= use_delims;
         let open_idx = elem_start + open_rel;
@@ -2593,66 +2571,6 @@ fn can_close_emphasis(c: char, prev: Option<char>, next: Option<char>) -> bool {
 /// 从串首数连续同字符的长度。
 fn run_len(s: &str, c: char) -> usize {
     s.chars().take_while(|&x| x == c).count()
-}
-
-/// 强调用的"下一个候选闭栏"：返回（在 `text` 里的绝对字节偏移，这一串的长度）。
-/// 与 [`find_exact_run`] 的差别就是要**带出串长**，好让调用方跳过不合格的候选继续往后找。
-///
-/// 前瞻扫描复用主循环对"哪些字节不是分隔符"的同一套判据：反斜杠转义吞掉紧跟
-/// 的一个字符（`\*`/`\_`/`\~` 是字面标点）；行内代码段整段跳过（反引号串按
-/// `run_len`/`find_exact_run` 配对，未配对的串按字面量只跳过反引号本身）；链接、图片、
-/// 脚注与自动链接等整体构造也整段跳过——链接优先于强调，构造里的记号不能关闭外层。
-fn next_emphasis_run(
-    text: &str,
-    from: usize,
-    c: char,
-    min: usize,
-    defs: &LinkDefs,
-) -> Option<(usize, usize)> {
-    let mut pos = from;
-    while pos < text.len() {
-        let ch = text[pos..].chars().next()?;
-        match ch {
-            '\\' => {
-                pos += ch.len_utf8();
-                if pos < text.len() {
-                    let escaped = text[pos..].chars().next()?;
-                    pos += escaped.len_utf8();
-                }
-            }
-            '`' => {
-                let run = run_len(&text[pos..], '`');
-                if let Some(close) = find_exact_run(&text[pos + run..], '`', run) {
-                    pos += run + close + run;
-                } else {
-                    pos += run;
-                }
-            }
-            '[' | '!' => {
-                if let Some(hit) = match_link_at(text, pos, defs) {
-                    pos = hit.end;
-                } else {
-                    pos += ch.len_utf8();
-                }
-            }
-            '<' => {
-                if let Some((_, end)) = angle_at(text, pos) {
-                    pos = end;
-                } else {
-                    pos += ch.len_utf8();
-                }
-            }
-            _ if ch == c => {
-                let run = run_len(&text[pos..], c);
-                if run >= min {
-                    return Some((pos, run));
-                }
-                pos += run * ch.len_utf8();
-            }
-            _ => pos += ch.len_utf8(),
-        }
-    }
-    None
 }
 
 /// 在 `s` 中找第一个长度**恰好等于** `len` 的 `c` 串，返回其起始字节偏移。
@@ -4833,10 +4751,18 @@ mod tests {
             vec![styled("a ** b", MD_BOLD)],
             "两颗都转义的星号才是正文，粗体照常"
         );
+        // GFM 删除线：`~~a \~~ b~~` 里转义的 `~` 是文字，紧随其后的单 `~` 与开栏的
+        // `~~` 长度不等；cmark-gfm 把这对失配定界符连同中间的定界符一起摘掉，
+        // 末尾 `~~` 再无开栏可配，整串保持字面量。
         assert_eq!(
             inline("~~a \\~~ b~~"),
-            vec![styled("a ~~ b", MD_STRIKE)],
-            "删除线同口径"
+            vec![MdSpan::plain("~~a ~~ b~~")],
+            "删除线同样跳过转义；单双波浪号失配时整对摘掉"
+        );
+        assert_eq!(
+            inline("~a \\~ b~"),
+            vec![styled("a ~ b", MD_STRIKE)],
+            "转义波浪号是正文，单 ~ 同长配对"
         );
         assert_eq!(
             inline("*a `b*c` d*"),
@@ -4874,6 +4800,147 @@ mod tests {
         );
         // 对照：转义的开栏仍不成样式。
         assert_eq!(inline("\\*a*"), vec![MdSpan::plain("*a*")]);
+    }
+
+    /// GFM 删除线的定界符规则（对拍 cmark-gfm / GitHub）：单个 `~` 与两个 `~~`
+    /// 都能配对，但两端必须等长；三个及以上 `~` 整串是字面量；同种可以嵌套，
+    /// 异种等长也可互包（`~a~~b~~c~`）；`*`/`_` 与 `~` 共用同一栈，先配上的会把
+    /// 中间定界符摘掉（`**~~test**~~` 里的 `~~` 不再闭合）。旧实现只认 `~~`、
+    /// 贪心找闭栏：`~Strikeout~` 不成删除线、`~~a \~~ b~~` 错成删除线、
+    /// `a ~~~foo~~~ b` 却把中间的 `~~` 配成删除线。
+    #[test]
+    fn strikethrough_delimiters_match_gfm_single_double_and_nesting() {
+        assert_eq!(inline("~Strikeout~"), vec![styled("Strikeout", MD_STRIKE)]);
+        assert_eq!(
+            inline("~~Strikeout~~"),
+            vec![styled("Strikeout", MD_STRIKE)]
+        );
+        assert_eq!(
+            inline("~single~ and ~~double~~"),
+            vec![
+                styled("single", MD_STRIKE),
+                MdSpan::plain(" and "),
+                styled("double", MD_STRIKE),
+            ]
+        );
+        assert_eq!(inline("~foo~~"), vec![MdSpan::plain("~foo~~")]);
+        assert_eq!(inline("~~foo~"), vec![MdSpan::plain("~~foo~")]);
+        assert_eq!(
+            inline("a ~~~foo~~~ b"),
+            vec![MdSpan::plain("a ~~~foo~~~ b")]
+        );
+        assert_eq!(
+            inline("a ~~~~foo~~~~ b"),
+            vec![MdSpan::plain("a ~~~~foo~~~~ b")]
+        );
+        assert_eq!(inline("~~a ~~~ b~~"), vec![styled("a ~~~ b", MD_STRIKE)]);
+        assert_eq!(
+            inline("~foo ~~bar~~ baz~"),
+            vec![styled("foo bar baz", MD_STRIKE)]
+        );
+        assert_eq!(inline("~a~~b~~c~"), vec![styled("abc", MD_STRIKE)]);
+        assert_eq!(inline("~~a~b~c~~"), vec![styled("abc", MD_STRIKE)]);
+        assert_eq!(
+            inline("~~foo~~bar~~baz~~"),
+            vec![
+                styled("foo", MD_STRIKE),
+                MdSpan::plain("bar"),
+                styled("baz", MD_STRIKE),
+            ]
+        );
+        assert_eq!(inline("~a~~b~"), vec![styled("a~~b", MD_STRIKE)]);
+        assert_eq!(inline("~~a~b~~"), vec![styled("a~b", MD_STRIKE)]);
+        assert_eq!(
+            inline("No ~mismatch~~"),
+            vec![MdSpan::plain("No ~mismatch~~")]
+        );
+        assert_eq!(
+            inline("~foo~bar"),
+            vec![styled("foo", MD_STRIKE), MdSpan::plain("bar")]
+        );
+        assert_eq!(
+            inline("foo~bar~baz"),
+            vec![
+                MdSpan::plain("foo"),
+                styled("bar", MD_STRIKE),
+                MdSpan::plain("baz"),
+            ]
+        );
+        assert_eq!(
+            inline("foo ~ bar ~ baz"),
+            vec![MdSpan::plain("foo ~ bar ~ baz")]
+        );
+        assert_eq!(inline("~ a ~"), vec![MdSpan::plain("~ a ~")]);
+        assert_eq!(inline("~~ a ~~"), vec![MdSpan::plain("~~ a ~~")]);
+        assert_eq!(inline("a~~\"foo\"~~"), vec![MdSpan::plain("a~~\"foo\"~~")]);
+        assert_eq!(inline("~a \\~ b~"), vec![styled("a ~ b", MD_STRIKE)]);
+        assert_eq!(inline("~~a\\~~~"), vec![styled("a~", MD_STRIKE)]);
+        assert_eq!(
+            inline("**~test**~"),
+            vec![styled("~test", MD_BOLD), MdSpan::plain("~")]
+        );
+        assert_eq!(
+            inline("**~~test**~~"),
+            vec![styled("~~test", MD_BOLD), MdSpan::plain("~~")]
+        );
+        assert_eq!(
+            inline("~~**test~~**"),
+            vec![styled("**test", MD_STRIKE), MdSpan::plain("**")]
+        );
+        assert_eq!(
+            inline("~a **b** c~"),
+            vec![
+                styled("a ", MD_STRIKE),
+                styled("b", MD_STRIKE | MD_BOLD),
+                styled(" c", MD_STRIKE),
+            ]
+        );
+        assert_eq!(
+            inline("~a `b~c` d~"),
+            vec![
+                styled("a ", MD_STRIKE),
+                styled("b~c", MD_STRIKE | MD_CODE),
+                styled(" d", MD_STRIKE),
+            ]
+        );
+        assert_eq!(
+            inline("[~~foo~~](url)"),
+            vec![MdSpan {
+                text: "foo".into(),
+                style: MD_LINK | MD_STRIKE,
+                link: Some("url".into()),
+            }]
+        );
+        assert_eq!(
+            inline("~~[link](url)~~"),
+            vec![MdSpan {
+                text: "link".into(),
+                style: MD_LINK | MD_STRIKE,
+                link: Some("url".into()),
+            }]
+        );
+        assert_eq!(
+            inline("[~link](url)~"),
+            vec![
+                MdSpan {
+                    text: "~link".into(),
+                    style: MD_LINK,
+                    link: Some("url".into()),
+                },
+                MdSpan::plain("~"),
+            ]
+        );
+        assert_eq!(
+            inline("~~[link~~](url)"),
+            vec![
+                MdSpan::plain("~~"),
+                MdSpan {
+                    text: "link~~".into(),
+                    style: MD_LINK,
+                    link: Some("url".into()),
+                },
+            ]
+        );
     }
 
     /// 相邻强调串按 CommonMark 的定界符栈配对：rule of 3 禁止原始长度和为 3 的
