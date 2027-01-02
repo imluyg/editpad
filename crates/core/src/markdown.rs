@@ -1339,7 +1339,13 @@ fn table_shape(lines: &[&str], start: usize) -> Option<(Vec<MdAlign>, usize)> {
     let delim = lines.get(start + 1)?.trim();
     if delim.is_empty()
         || !delim.contains('-')
-        || !delim.chars().all(|c| matches!(c, '|' | ':' | '-' | ' '))
+        // 分隔行允许空格与 Tab；NBSP 等 Unicode 空白不是 GFM 的分隔空白，拒绝。
+        || !delim
+            .chars()
+            .all(|c| matches!(c, '|' | ':' | '-' | ' ' | '\t'))
+        // 整行只有连字符时是 setext 标题下划线（`| a |` 后接 `---` 成二级标题），
+        // 不能抢在段落解析前当成一格表格；带 `|` 或对齐冒号的分隔行仍成表。
+        || setext_level(delim).is_some()
     {
         return None;
     }
@@ -1359,17 +1365,30 @@ fn table_shape(lines: &[&str], start: usize) -> Option<(Vec<MdAlign>, usize)> {
         return None;
     }
     let mut k = start + 2;
-    while k < lines.len() {
-        let line = lines[k].trim();
-        if line.is_empty() || !line.contains('|') {
-            break;
-        }
+    while k < lines.len() && !breaks_table_row(lines[k]) {
         k += 1;
     }
     Some((align, k))
 }
 
-/// GFM 表格：表头行 + 分隔行（只含 `| : - 空格`）+ 数据行。
+/// GFM 表格数据行的断点：空行，或另起一个块级结构（标题、围栏、分隔线、引用、
+/// 列表、缩进代码、HTML 注释）。与段落续行的 [`starts_new_block`] 不同：表体里的
+/// 另一个「表头 + 分隔行」与链接定义行仍只是普通数据行（cmark-gfm 实测：表内的
+/// `| --- |` 会被当成单元格内容，`[x]: /url` 也成为一格）；原始 HTML 块本仓明确
+/// 不支持（保持字面量），所以不在这里断表。
+fn breaks_table_row(line: &str) -> bool {
+    let t = line.trim();
+    t.is_empty()
+        || indent_cols(line) >= 4
+        || looks_like_fence(line)
+        || heading(t).is_some()
+        || is_rule(t)
+        || quote(line.trim_end()).is_some()
+        || list_item(line).is_some()
+        || is_comment_start(line)
+}
+
+/// GFM 表格：表头行 + 分隔行（只含 `| : - 空格/Tab`）+ 数据行（不必含 `|`）。
 ///
 /// 形状判据在 [`table_shape`]，这里只把区间内的格子填上内容。
 fn table(lines: &[&str], start: usize, defs: &LinkDefs) -> Option<(MdBlock, usize)> {
@@ -1478,16 +1497,16 @@ fn normalize_row(mut row: Vec<Vec<MdSpan>>, cols: usize) -> Vec<Vec<MdSpan>> {
     row
 }
 
-/// `:---`/`:--:`/`---:`；不合法（无 `-`）返回 `None` → 整张表不成立。
+/// `:---`/`:--:`/`---:`；单元格只允许两侧各至多一个冒号、中间全为连字符
+/// （两侧空白由 `split_row` 摘掉）。旧实现用 `trim_matches([':', '-', ' '])` 把
+/// 内部空白与多余冒号一起抹掉，`-- --`、`::--`、`- - -` 都被误当合法分隔格。
 fn parse_align(cell: &str) -> Option<MdAlign> {
     let t = cell.trim();
-    if !t.contains('-') {
-        return None;
-    }
     let left = t.starts_with(':');
     let right = t.ends_with(':');
-    let core = t.trim_matches(|c| c == ':' || c == '-' || c == ' ');
-    if !core.is_empty() {
+    let body = t.strip_prefix(':').unwrap_or(t);
+    let body = body.strip_suffix(':').unwrap_or(body);
+    if body.is_empty() || !body.chars().all(|c| c == '-') {
         return None;
     }
     Some(match (left, right) {
@@ -1918,6 +1937,13 @@ fn collect_link_defs(lines: &[&str]) -> (LinkDefs, Vec<bool>) {
         // `in_fence` 布尔、"开头像围栏就翻状态" ⇒ `~~~ / ``` / ~~~` 这类混排会把扫描
         // 卡在"栏内"，后半篇的定义行整片不收（前文的引用因此断成字面量）。
         if let Some((_, next)) = fence_span(lines, idx) {
+            idx = next;
+            continue;
+        }
+        // 整张表（表头/分隔行/数据行）里的 `[x]: /url`、`[^n]: 正文` 都不是定义：
+        // GFM 先成表，表体里的这些行只是数据格内容（cmark-gfm 实测表格里
+        // `[x]: /url` 成一行、`[x]` 也不解析成链接）。
+        if let Some((_, next)) = table_shape(lines, idx) {
             idx = next;
             continue;
         }
@@ -3944,6 +3970,161 @@ mod tests {
             panic!("数据行多格那一形仍该是表：{extra:?}");
         };
         assert_eq!(rows[0].len(), 2, "数据行多出来的格按 GFM 裁掉：{rows:?}");
+    }
+
+    /// GFM 表格的定界行与表体边界（对拍 cmark-gfm）：
+    /// * 分隔格只能是可选的冒号 + 至少一个连字符 + 可选冒号，格内空白和多余冒号
+    ///   不接受；空格/Tab 作为格两侧空白可以；整行全是连字符的 `---` 是 setext
+    ///   标题下划线（`| a |` 后接 `---` 成二级标题），不能抢成表格分隔行。
+    /// * 表体行不要求含 `|`：`baz` 是补空列的一行；直到空行或新块（标题/引用/
+    ///   列表/围栏/分隔线/缩进代码/注释）才断表；表内再出现表头+分隔行或链接/
+    ///   脚注定义行仍是普通数据行（定义行不进入定义表）。旧实现只认含 `|` 的行、
+    ///   分隔格用 `trim_matches` 乱抹内部空白/冒号，这些形状全错。
+    #[test]
+    fn gfm_table_delimiter_grammar_and_body_row_boundaries() {
+        let is_table = |src: &str| {
+            parse_markdown(src)
+                .iter()
+                .any(|b| matches!(b, MdBlock::Table { .. }))
+        };
+        for src in [
+            "| a | b |\n| -- -- | --- |\n| c | d |",
+            "| a | b |\n| - - - | --- |\n| c | d |",
+            "| a | b |\n| ::-- | --- |\n| c | d |",
+            "| a | b |\n| --:: | --- |\n| c | d |",
+            "| a | b |\n| : | --- |\n| c | d |",
+            "| a | b |\n| --- | --- | |",
+            "| a | b |\n| --- | --- | x",
+            "| a | b |\n|\u{00A0}---\u{00A0}|---|",
+        ] {
+            assert!(!is_table(src), "分隔格非法不应成表：{src:?}");
+        }
+        // Tab 是分隔行合法的空白（cmark-gfm 接受）。
+        let blocks = parse_markdown("| a | b |\n|\t---\t|\t---\t|\n| c | d |");
+        let MdBlock::Table {
+            align,
+            header,
+            rows,
+        } = &blocks[0]
+        else {
+            panic!("Tab 分隔行应成表：{blocks:?}");
+        };
+        assert_eq!(align, &vec![MdAlign::Left, MdAlign::Left]);
+        assert_eq!(spans_text(&header[0]), "a");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(spans_text(&rows[0][1]), "d");
+        // 两侧冒号/无竖线的一列分隔行仍是合法表格；纯连字符让位给 setext。
+        for (src, want) in [
+            ("| a |\n:---", MdAlign::Left),
+            ("| a |\n-:", MdAlign::Right),
+            ("| a |\n:---:", MdAlign::Center),
+        ] {
+            let blocks = parse_markdown(src);
+            match &blocks[0] {
+                MdBlock::Table { align, .. } => assert_eq!(align[0], want, "{src:?}"),
+                other => panic!("{src:?} 应成一列表格：{other:?}"),
+            }
+        }
+        for src in ["| a |\n---", "| a |\n-", "| a |\n----", "| a |\n---\t"] {
+            let blocks = parse_markdown(src);
+            assert!(
+                matches!(&blocks[..], [MdBlock::Heading { level: 2, spans }] if spans_text(spans) == "| a |"),
+                "{src:?} 应是二级 setext 标题而非表格：{blocks:?}"
+            );
+        }
+        // 表体：无竖线的普通行也是数据行（补空列），直到空行才断。
+        let blocks = parse_markdown("| a | b |\n| --- | --- |\n| c | d |\nbaz\nqux");
+        let MdBlock::Table { rows, .. } = &blocks[0] else {
+            panic!("应成表：{blocks:?}");
+        };
+        assert_eq!(rows.len(), 3);
+        assert_eq!(spans_text(&rows[1][0]), "baz");
+        assert!(rows[1][1].is_empty());
+        assert_eq!(spans_text(&rows[2][0]), "qux");
+        // 新块在表体里断表。
+        let blocks = parse_markdown("| a | b |\n| --- | --- |\n# heading | x\nbaz");
+        assert!(
+            matches!(&blocks[0], MdBlock::Table { rows, .. } if rows.is_empty()),
+            "标题行不能成数据行：{blocks:?}"
+        );
+        let MdBlock::Heading { level, spans } = &blocks[1] else {
+            panic!("应出标题块：{blocks:?}");
+        };
+        assert_eq!(*level, 1);
+        assert_eq!(spans_text(spans), "heading | x");
+        assert!(
+            matches!(&blocks[2], MdBlock::Paragraph { spans } if spans_text(spans) == "baz"),
+            "{blocks:?}"
+        );
+        let blocks = parse_markdown("| a | b |\n| --- | --- |\n> quote | x\nbaz");
+        assert!(
+            matches!(&blocks[0], MdBlock::Table { rows, .. } if rows.is_empty())
+                && matches!(&blocks[1], MdBlock::Quote { .. }),
+            "引用行不能成数据行：{blocks:?}"
+        );
+        let blocks = parse_markdown("| a | b |\n| --- | --- |\n- item | x");
+        assert!(
+            matches!(&blocks[0], MdBlock::Table { rows, .. } if rows.is_empty())
+                && matches!(&blocks[1], MdBlock::ListItem { spans, .. } if spans_text(spans) == "item | x"),
+            "列表行不能成数据行：{blocks:?}"
+        );
+        let blocks = parse_markdown("| a | b |\n| --- | --- |\n~~~ | x\nbaz\n~~~");
+        assert!(
+            matches!(&blocks[0], MdBlock::Table { rows, .. } if rows.is_empty())
+                && matches!(&blocks[1], MdBlock::CodeBlock { lang: Some(lang), lines } if lang == "|" && lines == &vec!["baz".to_owned()]),
+            "围栏行不能成数据行：{blocks:?}"
+        );
+        let blocks = parse_markdown("| a | b |\n| --- | --- |\n| c | d |\n---");
+        assert!(
+            matches!(&blocks[0], MdBlock::Table { rows, .. } if rows.len() == 1)
+                && matches!(&blocks[1], MdBlock::Rule),
+            "分隔线应断表：{blocks:?}"
+        );
+        // 缩进行先断表（行本身是否成缩进代码块见既有 indented_code 的空行判据）。
+        let blocks = parse_markdown("| a | b |\n| --- | --- |\n    indented | x");
+        assert!(
+            matches!(&blocks[0], MdBlock::Table { rows, .. } if rows.is_empty()),
+            "缩进行不能成数据行：{blocks:?}"
+        );
+        let blocks = parse_markdown("| a | b |\n| --- | --- |\n<!-- comment -->\nbaz");
+        assert!(
+            matches!(&blocks[..], [MdBlock::Table { rows, .. }, MdBlock::Paragraph { spans }]
+                if rows.is_empty() && spans_text(spans) == "baz"),
+            "注释行断表且本身隐去：{blocks:?}"
+        );
+        // 表内的「第二个表格」与链接/脚注定义行都仍是普通数据行。
+        let blocks = parse_markdown(
+            "| a | b |\n| --- | --- |\n| c | d |\n| e | f |\n| --- | --- |\n| g | h |",
+        );
+        assert_eq!(blocks.len(), 1, "不应另起第二张表：{blocks:?}");
+        let MdBlock::Table { rows, .. } = &blocks[0] else {
+            panic!("{blocks:?}");
+        };
+        assert_eq!(rows.len(), 4);
+        assert_eq!(spans_text(&rows[2][0]), "---");
+        let blocks = parse_markdown("| a | b |\n| --- | --- |\n[x]: /url\n\n[x]");
+        let MdBlock::Table { rows, .. } = &blocks[0] else {
+            panic!("定义行应留在表体：{blocks:?}");
+        };
+        assert_eq!(rows.len(), 1);
+        assert_eq!(spans_text(&rows[0][0]), "[x]: /url");
+        let MdBlock::Paragraph { spans } = &blocks[1] else {
+            panic!("{blocks:?}");
+        };
+        assert_eq!(spans_text(spans), "[x]");
+        assert!(
+            spans.iter().all(|s| !s.is_link()),
+            "表体里的定义行不该进定义表：{blocks:?}"
+        );
+        let blocks = parse_markdown("| a | b |\n| --- | --- |\n[^1]: note\n\n[^1]");
+        assert!(
+            matches!(&blocks[0], MdBlock::Table { rows, .. } if rows.len() == 1 && spans_text(&rows[0][0]) == "[^1]: note")
+                && !blocks
+                    .iter()
+                    .any(|b| matches!(b, MdBlock::Footnotes { .. }))
+                && matches!(blocks.get(1), Some(MdBlock::Paragraph { spans }) if spans_text(spans) == "[^1]"),
+            "表体里的脚注定义行也不该成定义：{blocks:?}"
+        );
     }
 
     /// P376（池 ⑬）：行内代码段里的 `*` 是**字面量**，不参与样式开关。
