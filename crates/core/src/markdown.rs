@@ -1848,6 +1848,12 @@ fn match_link_at<'a>(text: &'a str, i: usize, defs: &LinkDefs) -> Option<LinkHit
             }
         }
     }
+    // CommonMark：链接不能包含链接（任意嵌套深度，含图片描述里的链接）。标签里
+    // 已经有可成立的链接时，外层这一条不是链接，由主循环把外层 `[` 当字面量后
+    // 继续扫到内层；图片不受此限（`[![alt](img)](/url)` 仍成立）。
+    if !is_image && label_contains_link(label, defs) {
+        return None;
+    }
     let after = &text[label_at + close + 1..];
     if let Some(dest_end) = after.strip_prefix('(').and_then(find_paren) {
         // dest_end 是**剥掉 `(` 之后**串内的偏移
@@ -1874,6 +1880,49 @@ fn match_link_at<'a>(text: &'a str, i: usize, defs: &LinkDefs) -> Option<LinkHit
         }
     }
     None
+}
+
+/// 标签里是否已经含有一个可成立的**链接**（不含图片与脚注）。与主循环同一套跳过
+/// 规则：反斜杠转义与行内代码段里的方括号不算构造；图片本身不算链接，但图片描述
+/// 里的链接按 CommonMark 仍算（链接不能包含链接，任意嵌套深度）。
+fn label_contains_link(label: &str, defs: &LinkDefs) -> bool {
+    let mut i = 0usize;
+    while i < label.len() {
+        let Some(c) = label[i..].chars().next() else {
+            break;
+        };
+        match c {
+            '\\' => {
+                i += c.len_utf8();
+                if let Some(next) = label[i..].chars().next() {
+                    i += next.len_utf8();
+                }
+            }
+            '`' => {
+                let run = run_len(&label[i..], '`');
+                if let Some(close) = find_exact_run(&label[i + run..], '`', run) {
+                    i += run + close + run;
+                } else {
+                    i += run;
+                }
+            }
+            '[' | '!' => {
+                if let Some(hit) = match_link_at(label, i, defs) {
+                    if !hit.is_image {
+                        return true;
+                    }
+                    if label_contains_link(hit.label, defs) {
+                        return true;
+                    }
+                    i = hit.end;
+                } else {
+                    i += c.len_utf8();
+                }
+            }
+            _ => i += c.len_utf8(),
+        }
+    }
+    false
 }
 
 /// `<br>` 的大小写、空白与自闭合写法。
@@ -4259,6 +4308,131 @@ mod tests {
         assert_eq!(
             def_dest("[ref]: foo\\)\\:\n\n[ref]"),
             Some("foo):".to_owned())
+        );
+    }
+    /// CommonMark：链接不能包含链接（任意嵌套深度，含图片描述里的链接）；内层链接
+    /// 成立时外层的 `[...]` 按字面量，后面的 `[ref]` 等仍按自己的规则解析。
+    /// 旧 match_link_at 只看最外层括号配不配、目标有没有，`[foo [bar](/uri)](/uri)`
+    /// 被并成一条链接 "foo bar"，内层目标与外层字面量一起消失。
+    #[test]
+    fn links_cannot_contain_links() {
+        let link = |text: &str, dest: &str| MdSpan {
+            text: text.into(),
+            style: MD_LINK,
+            link: Some(dest.into()),
+        };
+        let paragraph_spans = |src: &str| match parse_markdown(src).remove(0) {
+            MdBlock::Paragraph { spans } => spans,
+            other => panic!("期望段落：{other:?}"),
+        };
+        assert_eq!(
+            inline("[foo [bar](/uri)](/uri)"),
+            vec![
+                MdSpan::plain("[foo "),
+                link("bar", "/uri"),
+                MdSpan::plain("](/uri)"),
+            ],
+            "外层 `[` 与 `](/uri)` 保持字面量，只认内层链接"
+        );
+        // 外层是引用式：同样不成立；尾随的 `[ref]` 自己仍是 shortcut 链接（与 commonmark.js 对拍）。
+        assert_eq!(
+            paragraph_spans("[foo [bar](/uri)][ref]\n\n[ref]: /uri"),
+            vec![
+                MdSpan::plain("[foo "),
+                link("bar", "/uri"),
+                MdSpan::plain("]"),
+                link("ref", "/uri"),
+            ]
+        );
+        // 强调包住内层链接：外层括号按字面量，强调仍照常闭合。
+        assert_eq!(
+            paragraph_spans("[foo *bar [baz][ref]*][ref]\n\n[ref]: /uri"),
+            vec![
+                MdSpan::plain("[foo "),
+                styled("bar ", MD_ITALIC),
+                MdSpan {
+                    text: "baz".into(),
+                    style: MD_ITALIC | MD_LINK,
+                    link: Some("/uri".into()),
+                },
+                MdSpan::plain("]"),
+                link("ref", "/uri"),
+            ]
+        );
+        // 对照：图片可以放进链接（徽章写法），链接成立。
+        assert_eq!(
+            inline("[![moon](moon.jpg)](/uri)"),
+            vec![MdSpan {
+                text: "moon".into(),
+                style: MD_LINK | MD_IMAGE,
+                link: Some("moon.jpg".into()),
+            }]
+        );
+        // 对照：图片描述里可以有链接，图片本身照常成立。
+        assert_eq!(
+            inline("![foo [bar](/uri)](/url2)"),
+            vec![
+                MdSpan {
+                    text: "foo ".into(),
+                    style: MD_LINK | MD_IMAGE,
+                    link: Some("/url2".into()),
+                },
+                MdSpan {
+                    text: "bar".into(),
+                    style: MD_LINK | MD_IMAGE,
+                    link: Some("/uri".into()),
+                },
+            ]
+        );
+        assert_eq!(
+            inline("[foo ![bar](/img)](/url)"),
+            vec![
+                link("foo ", "/url"),
+                MdSpan {
+                    text: "bar".into(),
+                    style: MD_LINK | MD_IMAGE,
+                    link: Some("/img".into()),
+                },
+            ]
+        );
+        // 图片描述里有链接时，外层链接同样不成立（链接不能包含链接，任意深度）。
+        assert_eq!(
+            inline("[foo ![bar [baz](/u1)](img)](/u2)"),
+            vec![
+                MdSpan::plain("[foo "),
+                MdSpan {
+                    text: "bar ".into(),
+                    style: MD_LINK | MD_IMAGE,
+                    link: Some("img".into()),
+                },
+                MdSpan {
+                    text: "baz".into(),
+                    style: MD_LINK | MD_IMAGE,
+                    link: Some("/u1".into()),
+                },
+                MdSpan::plain("](/u2)"),
+            ]
+        );
+        // 对照：嵌套方括号里没有链接、代码段与转义里的“链接”都不算，外层照常成立。
+        assert_eq!(
+            inline("[a [b] c](https://e.io)"),
+            vec![link("a [b] c", "https://e.io")]
+        );
+        assert_eq!(
+            inline("[foo `[bar](/u)` baz](/u2)"),
+            vec![
+                link("foo ", "/u2"),
+                MdSpan {
+                    text: "[bar](/u)".into(),
+                    style: MD_LINK | MD_CODE,
+                    link: Some("/u2".into()),
+                },
+                link(" baz", "/u2"),
+            ]
+        );
+        assert_eq!(
+            inline("[foo \\[bar](/u) baz](/u2)"),
+            vec![link("foo [bar", "/u"), MdSpan::plain(" baz](/u2)")]
         );
     }
     /// HTML 标签**除了 `<br>`** 都按字面量（本解析器不渲 HTML）。`<br>` 单独立出来
