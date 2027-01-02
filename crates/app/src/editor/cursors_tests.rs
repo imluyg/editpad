@@ -70,11 +70,14 @@ fn extra_cursor_toggle_add_remove_and_invariants() {
 
 #[test]
 fn extra_cursor_guards_and_cap() {
-    // 折行开态拒绝
+    // 折行开态允许（软换行多光标）：加得到、关折行后仍保留
     let mut c = core_with("abc\ndef");
     c.set_word_wrap(true);
-    assert!(!c.toggle_extra_cursor(CursorPos { line: 0, col: 1 }));
+    assert!(c.toggle_extra_cursor(CursorPos { line: 0, col: 1 }));
+    assert!(c.has_multi(), "折行开态应允许 Alt+点击加光标");
     c.set_word_wrap(false);
+    assert!(c.has_multi(), "关折行不得丢掉已有附加光标");
+    c.collapse_multi();
 
     // 列块态拒绝
     c.begin_block_select(CursorPos { line: 0, col: 0 });
@@ -166,22 +169,22 @@ fn multi_motion_horizontal_crosses_lines_and_vertical_moves_all_cursors() {
 }
 
 #[test]
-fn multi_collapse_on_select_all_word_wrap_and_undo_path() {
+fn multi_collapse_on_select_all_and_preserves_across_word_wrap() {
     // select_all（白名单外）折叠
     let mut c = core_with("ab\ncd");
     assert!(c.toggle_extra_cursor(CursorPos { line: 1, col: 1 }));
     c.select_all();
     assert!(!c.has_multi(), "SelectAll 折叠多光标");
 
-    // 折行开启折叠
+    // 折行开启/关闭都保留多光标（软换行多光标）
     assert!(c.toggle_extra_cursor(CursorPos { line: 0, col: 1 }));
     c.set_word_wrap(true);
-    assert!(!c.has_multi(), "折行开启折叠多光标");
+    assert!(c.has_multi(), "折行开启不得折叠多光标");
+    assert_eq!(c.extra_cursors.len(), 1);
     c.set_word_wrap(false);
-
-    // 折叠后主光标不被 select_all 破坏前的位置语义由 select_all 自身
-    // 决定（doc 末尾）；此处只钉「附加集已清 + 光标落在新行数域内」
-    assert!(!c.has_multi());
+    assert!(c.has_multi(), "折行关闭不得折叠多光标");
+    assert_eq!(c.extra_cursors.len(), 1);
+    // 主光标位置仍在文档范围内
     assert!(c.cursor.line < c.doc.line_count());
 }
 
@@ -415,11 +418,16 @@ fn add_next_match_guards() {
         .add_next_match()
         .is_err_and(|e| e == EditErr::CursorNotOnWord));
 
-    // 折行开态拒绝（Ok(false) 静默）
-    let mut c = core_with("foo foo");
-    c.set_word_wrap(true);
-    assert_eq!(c.add_next_match(), Ok(false));
-    c.set_word_wrap(false);
+    // 折行开态允许（软换行多光标）
+    let mut wrapped = core_with("foo foo");
+    wrapped.set_word_wrap(true);
+    assert_eq!(wrapped.add_next_match(), Ok(true));
+    assert!(wrapped.has_multi(), "折行开态 Ctrl+M 应可加下一匹配");
+    wrapped.set_word_wrap(false);
+    assert!(wrapped.has_multi(), "关折行仍保留附加光标");
+
+    let mut c = core_with("foo , bar");
+    c.cursor = CursorPos { line: 0, col: 5 };
 
     // 列块态拒绝
     c.begin_block_select(CursorPos { line: 0, col: 0 });
@@ -1412,14 +1420,21 @@ fn multi_cursor_boundary_motion_collapses_selection_without_closing_set() {
 }
 
 #[test]
-fn split_refused_in_structural_states() {
+fn split_works_in_wrap_and_is_refused_in_block_and_preedit() {
     // 三种互斥态各配一支干净夹具（复用一支会让"前一格的副作用"混进后一格）
     let mut wrap = core_with("aaa\nbbb\nccc");
     wrap.cursor = CursorPos { line: 0, col: 0 };
     wrap.anchor = Some(CursorPos { line: 2, col: 1 });
     wrap.set_word_wrap(true);
-    assert_eq!(wrap.split_selection_by_lines(), Ok(false));
-    assert!(!wrap.has_multi(), "折行开态不产生多光标（设计 §4 #7）");
+    assert_eq!(wrap.split_selection_by_lines(), Ok(true));
+    assert!(wrap.has_multi(), "折行开态应允许按行拆分出多光标");
+    assert_eq!(
+        wrap.extra_cursors
+            .iter()
+            .map(|e| e.cursor)
+            .collect::<Vec<_>>(),
+        vec![CursorPos { line: 1, col: 3 }, CursorPos { line: 2, col: 3 }]
+    );
 
     let mut block = core_with("aaa\nbbb\nccc");
     block.cursor = CursorPos { line: 0, col: 0 };
@@ -1619,8 +1634,12 @@ fn tap_extra_selection_shares_the_gesture_guards_and_cap() {
     let mut c = core_with("abc def\nghi jkl");
     c.cursor = CursorPos { line: 1, col: 7 };
     c.set_word_wrap(true);
-    assert!(!c.tap_extra_cursor(CursorPos { line: 0, col: 1 }, ExtraTap::Word));
-    assert!(!c.tap_extra_cursor(CursorPos { line: 0, col: 1 }, ExtraTap::Line));
+    assert!(
+        c.tap_extra_cursor(CursorPos { line: 0, col: 1 }, ExtraTap::Word),
+        "折行开态 Alt+双击选词应成立"
+    );
+    assert_eq!(c.extra_cursors.len(), 1);
+    c.extra_cursors.clear();
     c.set_word_wrap(false);
     c.begin_block_select(CursorPos { line: 0, col: 0 });
     assert!(!c.tap_extra_cursor(CursorPos { line: 0, col: 1 }, ExtraTap::Word));

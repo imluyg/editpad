@@ -4094,6 +4094,177 @@ fn s5_extra_cursor_word_selection_inks_on_its_own_row() {
         "无光标的行出现蓝调（{b3}/{b4}px）⇒ 判据把别的东西当成了选区带"
     );
 }
+#[test]
+fn wrap_multi_extra_cursors_paint_selection_and_caret_on_continuation_rows() {
+    use super::super::CursorPos;
+    let font = Font {
+        family: iced::font::Family::Name("NSimSun"),
+        ..iced::Font::MONOSPACE
+    };
+    let (w, h) = (600u32, 400u32);
+    let (ex, ey, ew, eh) = (20.0f32, 20.0f32, 540.0f32, 340.0f32);
+    let core = EditorHandle::default();
+    {
+        let mut c = core.borrow_mut();
+        c.set_viewport_width(ew);
+        c.set_viewport_height(eh);
+        c.set_word_wrap(true);
+    }
+    // 先经控件 layout 注入真实字宽，再按列预算造长行，保证第二个 foo 在续段。
+    {
+        let measure = EditorView {
+            core: core.clone(),
+            font,
+            zoom_accum: 0.0,
+        };
+        measure.ensure_measured_char_width();
+    }
+    let cols = core.borrow().wrap_max_cols().max(8);
+    let pad = "b".repeat(cols * 2);
+    let second_start = 4 + cols * 2;
+    let second_end = second_start + 3;
+    let text = format!("foo {pad}foo");
+    {
+        let mut c = core.borrow_mut();
+        c.reset_document(editpad_core::Document::from_str(&text));
+        c.set_viewport_width(ew);
+        c.set_viewport_height(eh);
+        c.set_word_wrap(true);
+        c.cursor = CursorPos { line: 0, col: 1 };
+        c.anchor = None;
+        assert_eq!(c.add_next_match(), Ok(true), "折行态应能添加下一匹配");
+        let extra = c.extra_cursors[0];
+        assert_eq!(
+            extra.anchor,
+            Some(CursorPos {
+                line: 0,
+                col: second_start
+            })
+        );
+        assert_eq!(
+            extra.cursor,
+            CursorPos {
+                line: 0,
+                col: second_end
+            }
+        );
+        let row = c.visual_row_of(0, second_start);
+        assert!(
+            row >= 1,
+            "夹具自证：第二个 foo 必须落在折行续段（row={row}）"
+        );
+        assert_eq!(
+            row,
+            c.visual_row_of(0, second_end),
+            "夹具自证：第二个 foo 不应跨视觉段边界"
+        );
+        c.scroll_top = 0.0;
+        c.sb_activity = None;
+        c.last_activity = None;
+        c.blink_on = true;
+    }
+    let render = |core: &EditorHandle| -> (tiny_skia::Pixmap, f32, f32) {
+        let mut view = EditorView {
+            core: core.clone(),
+            font,
+            zoom_accum: 0.0,
+        };
+        let mut renderer = iced::Renderer::new(font, Pixels(16.0));
+        let mut tree = Tree::empty();
+        let limits = layout::Limits::new(Size::new(ew, eh), Size::new(ew, eh));
+        let node = view.layout(&mut tree, &renderer, &limits);
+        let node = node.translate(iced::Vector::new(ex, ey));
+        let lyt = Layout::new(&node);
+        let mut pixels = tiny_skia::Pixmap::new(w, h).expect("pixmap");
+        pixels.fill(tiny_skia::Color::from_rgba8(255, 255, 255, 255));
+        let mut mask = tiny_skia::Mask::new(w, h).expect("mask");
+        let rect = Rectangle::with_size(Size::new(w as f32, h as f32));
+        let viewport = iced_graphics::Viewport::with_physical_size(Size::new(w, h), 1.0);
+        view.draw(
+            &tree,
+            &mut renderer,
+            &Theme::Light,
+            &iced::advanced::renderer::Style::default(),
+            lyt,
+            mouse::Cursor::Unavailable,
+            &rect,
+        );
+        renderer.draw(
+            &mut pixels.as_mut(),
+            &mut mask,
+            &viewport,
+            &[rect],
+            Color::WHITE,
+        );
+        let (lh, gutter) = {
+            let c = core.borrow();
+            (c.line_height(), c.gutter_width())
+        };
+        (pixels, lh, gutter)
+    };
+
+    let (pix_sel, lh, gutter) = render(&core);
+    let row_extra = core.borrow().visual_row_of(0, second_start);
+    let blue_row = |px: &tiny_skia::Pixmap, row: u32| -> u32 {
+        let y0 = (ey + row as f32 * lh).floor() as i32;
+        let y1 = (ey + (row + 1) as f32 * lh).ceil() as i32;
+        let x0 = (ex + gutter).ceil() as i32;
+        let mut n = 0u32;
+        for y in y0..y1 {
+            for x in x0..w as i32 {
+                if let Some(p) = px.pixel(x as u32, y as u32) {
+                    if ((p.red() as i32) - (p.blue() as i32)).abs() >= 25 {
+                        n += 1;
+                    }
+                }
+            }
+        }
+        n
+    };
+    let b_extra = blue_row(&pix_sel, row_extra);
+    let b_prev = blue_row(&pix_sel, row_extra - 1);
+    let b_next = blue_row(&pix_sel, row_extra + 1);
+    assert!(
+        b_extra >= 20,
+        "折行续段上的附加选区未上屏（row={row_extra} 蓝调 {b_extra}px）"
+    );
+    assert!(
+        b_prev <= 1,
+        "附加选区只应占自己那一段（上一视觉行 {b_prev}px 蓝调）"
+    );
+    assert!(b_next <= 1, "附加选区不应漏到下一视觉行（{b_next}px 蓝调）");
+
+    // 去掉附加选区只留点光标，与“无附加光标”帧差分，隔离光标层
+    let caret_rect = {
+        let mut c = core.borrow_mut();
+        c.extra_cursors[0].anchor = None;
+        c.last_activity = None;
+        c.blink_on = true;
+        c.caret_rect_at(c.extra_cursors[0].cursor)
+    };
+    let (pix_caret, _, _) = render(&core);
+    {
+        let mut c = core.borrow_mut();
+        c.extra_cursors.clear();
+        c.last_activity = None;
+        c.blink_on = true;
+    }
+    let (pix_plain, _, _) = render(&core);
+    let cx = ((ex + caret_rect.x + caret_rect.width * 0.5).round() as u32).min(w - 1);
+    let cy = ((ey + caret_rect.y + caret_rect.height * 0.5).round() as u32).min(h - 1);
+    let pa = pix_caret.pixel(cx, cy).expect("caret px");
+    let pb = pix_plain.pixel(cx, cy).expect("plain px");
+    let diff = (pa.red() as i32 - pb.red() as i32).abs()
+        + (pa.green() as i32 - pb.green() as i32).abs()
+        + (pa.blue() as i32 - pb.blue() as i32).abs();
+    let caret_row = ((caret_rect.y + caret_rect.height * 0.5) / lh).floor() as u32;
+    assert_eq!(
+        caret_row, row_extra,
+        "附加光标矩形应落在折行续段（y={} lh={lh} row_extra={row_extra}）",
+        caret_rect.y
+    );
+    assert!(diff > 60, "折行续段上的附加光标未绘制（中心像素差 {diff}）");
+}
 
 /// 第 60 轮（headless 像素级）：书签圆点必须画在行号栏左侧条带内——
 /// 标记行在条带采样区出现琥珀墨迹，摘除后同区归零；且圆点不得污染

@@ -1607,6 +1607,45 @@ fn multi_cursor_shift_down_selections_edit_and_undo_via_apply_edit() {
     );
 }
 
+#[test]
+fn wrap_multi_cursor_stays_multi_through_apply_edit_pipeline() {
+    use crate::editor::{CursorPos, Motion};
+    let mut app = Editpad::default();
+    dispatch(
+        &mut app,
+        Message::Edit(EditOp::InsertText("foo 111\nfoo 222\nfoo 333".into())),
+    );
+    {
+        let mut h = app.cur_handle.borrow_mut();
+        h.set_viewport_width(300.0);
+        h.set_viewport_height(220.0);
+        h.cursor = CursorPos { line: 0, col: 1 };
+        h.set_word_wrap(true);
+    }
+    dispatch(&mut app, Message::Edit(EditOp::AddNextMatch));
+    assert!(
+        app.cur_handle.borrow().has_multi(),
+        "折行态 AddNextMatch 经应用层闸门不得折叠"
+    );
+    dispatch(&mut app, Message::Edit(EditOp::Motion(Motion::Down, false)));
+    {
+        let h = app.cur_handle.borrow();
+        assert!(h.has_multi(), "折行态竖向移动经应用层闸门不得折叠");
+        assert_eq!(h.extra_cursors.len(), 1);
+    }
+    dispatch(&mut app, Message::Edit(EditOp::InsertText("X".into())));
+    {
+        let h = app.cur_handle.borrow();
+        assert_eq!(h.doc.to_text(), "foo 111\nfXoo 222\nfooX 333");
+        assert!(h.has_multi(), "折行态同步输入不折叠");
+    }
+    dispatch(&mut app, Message::Edit(EditOp::Undo));
+    assert_eq!(
+        app.cur_handle.borrow().doc.to_text(),
+        "foo 111\nfoo 222\nfoo 333"
+    );
+}
+
 /// P326：撤销→重做的往返**逐格**保住附加光标集。
 ///
 /// 缺陷形状（改前）：`apply_edit` 的多光标存活白名单不含 Undo/Redo ⇒ 闸门先把

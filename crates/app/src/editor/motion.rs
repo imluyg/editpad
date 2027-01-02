@@ -844,15 +844,15 @@ impl EditorCore {
 
     /// 设置软换行开关（应用层 Settings 下发，fresh_tab 幂等）。
     /// 开启瞬间：清列块（设计 §4.10 互斥）、锁水平滚动为 0、整表重置；
-    /// 关闭瞬间：清竖向目标列（goal 只在开态有意义）。
+    /// 多光标保留（光标是逻辑行列，视觉段按需换算）。开/关都清竖向目标列：
+    /// 目标像素列在“逻辑行”与“视觉行”两套移动口径之间不可沿用。
     pub fn set_word_wrap(&mut self, enabled: bool) {
         if enabled == self.wrap.borrow().enabled {
             return;
         }
         if enabled {
             self.clear_block();
-            // B10：折行开态多光标互斥（设计 §4 #7）——附加光标随块一并折叠
-            self.collapse_multi();
+            self.clear_vertical_goal();
             self.scroll_left = 0.0;
             let (lines, cols) = (self.doc.line_count(), self.wrap_max_cols());
             let px = self.wrap_max_px();

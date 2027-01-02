@@ -2192,6 +2192,9 @@ mod hits_tests;
 #[cfg(test)]
 #[path = "multi_crossline_tests.rs"]
 mod multi_crossline_tests;
+#[cfg(test)]
+#[path = "multi_wrap_tests.rs"]
+mod multi_wrap_tests;
 // P311：智能 Home 的两档边界
 #[cfg(test)]
 #[path = "home_tests.rs"]

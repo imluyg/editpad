@@ -43,16 +43,17 @@ impl EditorCore {
             .dedup_by_key(|e| (e.cursor.line, e.cursor.col));
     }
 
-    /// 多光标手势的结构性互斥（设计 §3.3/§4）：软换行开态（视觉行几何
-    /// × N 光标）、列块态（自带一套锚点语义）、组字态（IME 只锚主光标）
-    /// 一律拒绝。四条生产者（Alt+点／Ctrl+M／拆行／Alt+双击三击）共用
-    /// 这一份判据——曾经各抄一遍，而本仓的口径分叉历来长在这种副本上。
+    /// 多光标手势的结构性互斥（设计 §3.3/§4）：列块态（自带一套锚点语义）
+    /// 与组字态（IME 只锚主光标）一律拒绝。四条生产者（Alt+点／Ctrl+M／
+    /// 拆行／Alt+双击三击）共用这一份判据——曾经各抄一遍，而本仓的口径
+    /// 分叉历来长在这种副本上。软换行开态自“软换行多光标”起不再拒绝：
+    /// 光标位置仍是逻辑行列，视觉行几何只在导航/绘制时按各自光标换算。
     fn multi_gesture_blocked(&self) -> bool {
-        self.wrap.borrow().enabled || self.block_sel.is_some() || self.preedit.is_some()
+        self.block_sel.is_some() || self.preedit.is_some()
     }
 
-    /// Alt+Click：点击处加/移除附加光标。守卫（设计 §3.3/§4）：折行
-    /// 开态 / 列块态 / 组字态拒绝；点击主光标位 = 无意义 no-op；命中
+    /// Alt+Click：点击处加/移除附加光标。守卫（设计 §3.3/§4）：列块态 /
+    /// 组字态拒绝（软换行允许）；点击主光标位 = 无意义 no-op；命中
     /// 既有附加光标（同行列）= 移除；封顶拒新增。成功后打断组字组。
     /// 返回集合是否发生变化（调用方据此刷新）。
     pub(crate) fn toggle_extra_cursor(&mut self, at: CursorPos) -> bool {
@@ -318,7 +319,7 @@ impl EditorCore {
     }
 
     /// 任意位置的光标矩形（主光标 `caret_rect_relative` 提参重入；
-    /// 折行开态多光标被拒，此路径实际只服务关态——分支保留以复用）。
+    /// 折行开态按该光标所在视觉段定位，绘制层逐光标消费）。
     pub(crate) fn caret_rect_at(&self, pos: CursorPos) -> Rectangle {
         // P450：光标几何改吃「同帧共享的整行 memo + O(1) 行末判定」。改前这里是
         // `line_text()`（整行物化一次）＋两遍 `chars().count()`（`px_of` 内部一
@@ -510,10 +511,11 @@ impl EditorCore {
         self.sort_dedup_cursors();
         self.break_typing();
         // 纵向收敛让新实例进入视口（ensure_visible 只锚主光标——设计
-        // §4 #1——故这里对新增实例单独做一次行级收敛；折行态已拒，
-        // 逻辑行即视觉行）。水平不追：词选区通常落在可视宽度内。
+        // §4 #1——故这里对新增实例单独做一次视觉行收敛；软换行开态下
+        // 逻辑行可能对应多个视觉行，必须按新落点的视觉行滚动）。
+        // 水平不追：词选区通常落在可视宽度内（折行态水平行程恒 0）。
         let rows_visible = (self.viewport_h / self.line_height()).max(1.0);
-        let row = el as f32;
+        let row = self.visual_row_of(el, ec) as f32;
         if row < self.scroll_top {
             self.scroll_top = row;
         } else if row > self.scroll_top + rows_visible - 1.0 {
