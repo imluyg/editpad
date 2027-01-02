@@ -1406,18 +1406,24 @@ fn list_interrupts_paragraph(raw: &str) -> bool {
     list_item(raw).is_some_and(|item| !item.content.is_empty() && item.order.is_none_or(|n| n == 1))
 }
 
+/// 单行层面的「会打断段落」记号：标题、围栏、分隔线、引用、能插入段落的列表
+/// （[\`list_interrupts_paragraph\`]）、HTML 注释。不含缩进判断（调用方按 0–3 格把关）、
+/// 表格（要看下一行，交给 [\`is_table_start\`]）与定义行标记（预扫当下还没标到后面）。
+/// 段落续行与链接标题跨行（[\`title_scan\`]）共用这一份记号表。
+fn line_interrupts_paragraph(line: &str) -> bool {
+    let t = line.trim();
+    looks_like_fence(line)
+        || heading(t).is_some()
+        || is_rule(t)
+        || quote(line.trim_end()).is_some()
+        || list_interrupts_paragraph(line)
+        || is_comment_start(line)
+}
+
 /// 这一行是否打断一个**正在进行**的段落：与 [`starts_new_block`] 的差别只在列表标记——
 /// 只有能插入段落的列表（见 [`list_interrupts_paragraph`]）才算。
 fn interrupts_paragraph(lines: &[&str], i: usize, is_def: &[bool]) -> bool {
-    let t = lines[i].trim();
-    looks_like_fence(lines[i])
-        || heading(t).is_some()
-        || is_rule(t)
-        || is_table_start(lines, i)
-        || quote(lines[i].trim_end()).is_some()
-        || list_interrupts_paragraph(lines[i])
-        || is_comment_start(lines[i])
-        || is_def[i]
+    line_interrupts_paragraph(lines[i]) || is_table_start(lines, i) || is_def[i]
 }
 
 /// 这一行是不是**另起一块**的开头：列表项续行等场景用它（任何列表标记都另起一块，
@@ -1907,7 +1913,7 @@ fn link_def_head(line: &str) -> Option<(&str, &str)> {
 /// 目标为空或本行尾部不合法（多余文字、未闭合标题、括号标题内嵌括号、两个标题……）
 /// ⇒ None。目标可带 `<…>` 包裹；目标与标题之间必须有空格或 Tab；尾随内容规则见
 /// [`definition_tail_ok`]。
-fn link_dest_tail_ok(s: &str) -> Option<(String, bool)> {
+fn link_dest_split(s: &str) -> Option<(&str, &str)> {
     let (dest, tail) = if let Some(inner) = s.strip_prefix('<') {
         let end = find_angle_close(inner)?;
         (&inner[..end], &s[1 + end + 1..])
@@ -1915,7 +1921,13 @@ fn link_dest_tail_ok(s: &str) -> Option<(String, bool)> {
         let end = bare_destination_end(s)?;
         (&s[..end], &s[end..])
     };
-    if dest.is_empty() || !definition_tail_ok(tail) {
+    (!dest.is_empty()).then_some((dest, tail))
+}
+
+#[cfg(test)]
+fn link_dest_tail_ok(s: &str) -> Option<(String, bool)> {
+    let (dest, tail) = link_dest_split(s)?;
+    if !definition_tail_ok(tail) {
         return None;
     }
     let has_title = !tail.trim_start_matches([' ', '\t']).is_empty();
@@ -1944,22 +1956,85 @@ fn link_def(line: &str) -> Option<(String, String)> {
 /// 标题行不合法则不消费它，定义本身仍然成立（`[ref]: /url\n"title" extra`）。
 fn link_def_lines(lines: &[&str], idx: usize) -> Option<(String, String, usize)> {
     let (label, after) = link_def_head(lines[idx].trim())?;
-    let (dest, has_title, mut next) = if after.is_empty() {
+    let (dest, tail, dest_line) = if after.is_empty() {
         let cont = lines.get(idx + 1)?.trim_start_matches([' ', '\t']);
-        let (dest, has_title) = link_dest_tail_ok(cont)?;
-        (dest, has_title, idx + 2)
+        let (dest, tail) = link_dest_split(cont)?;
+        (decode_destination(dest), tail, idx + 1)
     } else {
-        let (dest, has_title) = link_dest_tail_ok(after)?;
-        (dest, has_title, idx + 1)
+        let (dest, tail) = link_dest_split(after)?;
+        (decode_destination(dest), tail, idx)
     };
-    if !has_title {
-        if let Some(line) = lines.get(next) {
-            if title_tail_ok(line.trim_start_matches([' ', '\t'])) {
-                next += 1;
+    let tail_rest = tail.trim_start_matches([' ', '\t']);
+    let mut next = dest_line + 1;
+    if !tail_rest.is_empty() {
+        // 目标后接标题：必须有空格/Tab 分隔；标题从本行开始，可跨行，必须完整合法。
+        if tail_rest.len() == tail.len() {
+            return None;
+        }
+        next = title_scan(lines, dest_line, tail_rest)? + 1;
+    } else if let Some(line) = lines.get(next) {
+        // 目标行不带标题：下一行若以标题开引号起头，尝试按跨行标题消费；不合法就当
+        // 没有标题（定义仍成立、该行留给普通解析，与 cmark-gfm 一致）。
+        let t = line.trim_start_matches([' ', '\t']);
+        if matches!(t.chars().next(), Some('"' | '\'' | '(')) {
+            if let Some(end) = title_scan(lines, next, t) {
+                next = end + 1;
             }
         }
     }
     Some((normalize_label(label), dest, next))
+}
+
+/// 从第 `start_line` 行的 `rest`（以标题开引号起）扫描一个链接标题，允许跨行：
+/// 双引号/单引号标题可含反斜杠转义；括号标题内不能有未转义的 `(`。返回**标题闭合**
+/// 所在行下标，当且仅当闭合后只跟空格/Tab；空行或会打断段落的行（[`line_interrupts_paragraph`]，
+/// 只看 0–3 格缩进；表格看下一行）、文末、未转义 `(`、闭合后还有字符都使标题不成立 ⇒ None。
+/// 行尾反斜杠不转义下一行（cmark-gfm：`"a\\\n"` 的引号照常闭合）。
+fn title_scan(lines: &[&str], start_line: usize, rest: &str) -> Option<usize> {
+    let mut chars = rest.chars();
+    let open = chars.next()?;
+    let close = match open {
+        '"' | '\'' => open,
+        '(' => ')',
+        _ => return None,
+    };
+    let mut line_idx = start_line;
+    let mut text = rest;
+    let mut from = open.len_utf8();
+    loop {
+        let mut escaped = false;
+        let slice = &text[from..];
+        for (off, c) in slice.char_indices() {
+            if escaped {
+                escaped = false;
+                continue;
+            }
+            if c == '\\' {
+                escaped = true;
+                continue;
+            }
+            if c == close {
+                let after = &slice[off + c.len_utf8()..];
+                return after
+                    .trim_start_matches([' ', '\t'])
+                    .is_empty()
+                    .then_some(line_idx);
+            }
+            if open == '(' && c == '(' {
+                return None;
+            }
+        }
+        line_idx += 1;
+        let next = *lines.get(line_idx)?;
+        if next.trim().is_empty()
+            || (indent_cols(next) < 4
+                && (line_interrupts_paragraph(next) || is_table_start(lines, line_idx)))
+        {
+            return None;
+        }
+        text = next.trim_start_matches([' ', '\t']);
+        from = 0;
+    }
 }
 
 /// 裸目标从串首扫到 ASCII 空白为止；未转义的圆括号必须成对（`\(`/`\)` 是字面量），
@@ -2003,6 +2078,7 @@ fn bare_destination_end(s: &str) -> Option<usize> {
 /// 目标之后只允许：空格/Tab 结束，或至少一个空格/Tab 后跟一个合法标题，标题后只能
 /// 再有空格/Tab。合法标题为 `"…"`、`'…'` 或 `(…)`：反斜杠转义下一个字符；
 /// 括号标题里不能有未转义的 `(`。其余（尾随文字、未闭合、两个标题、无空白分隔）⇒ false。
+#[cfg(test)]
 fn definition_tail_ok(tail: &str) -> bool {
     let rest = tail.trim_start_matches([' ', '\t']);
     rest.is_empty() || (rest.len() < tail.len() && title_tail_ok(rest))
@@ -2010,6 +2086,7 @@ fn definition_tail_ok(tail: &str) -> bool {
 
 /// 一整段是否就是一个合法链接标题，且标题之后只跟空格/Tab。`"…"` 与 `'…'` 可含
 /// 反斜杠转义；`(…)` 内不能有未转义的 `(`。用于定义后**另起一行**的标题。
+#[cfg(test)]
 fn title_tail_ok(rest: &str) -> bool {
     let mut chars = rest.char_indices();
     let Some((_, open)) = chars.next() else {
@@ -7140,6 +7217,141 @@ mod tests {
                 if spans_text(spans) == "[ref]" && spans.iter().all(|s| s.link.is_none())),
             "{cont:?}"
         );
+    }
+
+    /// 链接定义的标题可跨多行（CommonMark，对照 cmark-gfm）：
+    /// * 双引号/单引号/括号标题可从目标行开始跨行直到闭合，也可从目标下一行开始再跨行；
+    ///   行首空格/Tab 不限，行尾反斜杠不转义下一行，闭合后只许空格/Tab；
+    /// * 空行或会打断段落的行（标题等，0–3 格缩进）让标题未闭合 ⇒ 同出现的定义无效；
+    /// * 目标行之后的标题若不合法：定义仍成立（无标题），那几行留给普通解析；
+    /// * 括号标题内未转义 `(`、闭合后还有字符 ⇒ 同出现的定义失效 / 下一行则不消费。
+    #[test]
+    fn link_definition_titles_can_span_multiple_lines() {
+        fn link_named(blocks: &[MdBlock], name: &str, dest: &str) -> bool {
+            blocks.iter().any(|b| match b {
+                MdBlock::Paragraph { spans }
+                | MdBlock::Heading { spans, .. }
+                | MdBlock::ListItem { spans, .. } => spans
+                    .iter()
+                    .any(|s| s.text == name && s.link.as_deref() == Some(dest)),
+                MdBlock::Quote { blocks, .. } => link_named(blocks, name, dest),
+                _ => false,
+            })
+        }
+        fn para_text(blocks: &[MdBlock], i: usize) -> String {
+            match &blocks[i] {
+                MdBlock::Paragraph { spans } => spans_text(spans),
+                other => panic!("期望段落：{other:?}"),
+            }
+        }
+        for (src, n) in [
+            ("[ref]: /url \"title\nline2\"\n\n[ref]\n", 1),
+            ("[ref]: /url 'title\nline2'\n\n[ref]\n", 1),
+            ("[ref]: /url (title\nline2)\n\n[ref]\n", 1),
+            ("[ref]: /url\n\"title\nline2\"\n\n[ref]\n", 1),
+            ("[ref]:\n/url \"title\nline2\"\n\n[ref]\n", 1),
+            ("[ref]: /url \"line1\nline2\nline3\"\n\n[ref]\n", 1),
+            ("[ref]: /url \"title\\\"\nline2\"\n\n[ref]\n", 1),
+            ("[ref]: /url \"ti\\\"tle\"\n\n[ref]\n", 1),
+            ("[ref]: /url \"a\\\nb\"\n\n[ref]\n", 1),
+            ("[ref]: /url \"a\\\n\"\n\n[ref]\n", 1),
+            ("[ref]: /url \"title\n[ref]\"\n\n[ref]\n", 1),
+            ("[ref]: /url \"title\n    # h\"\n\n[ref]\n", 1),
+        ] {
+            let blocks = parse_markdown(src);
+            assert_eq!(blocks.len(), n, "{src:?}：{blocks:?}");
+            assert!(link_named(&blocks, "ref", "/url"), "{src:?}：{blocks:?}");
+        }
+        // 标题消费完，后续段落/引用照常解析。
+        let after_para = parse_markdown("[ref]: /url \"title\nline2\"\npara\n\n[ref]\n");
+        assert_eq!(after_para.len(), 2, "{after_para:?}");
+        assert_eq!(para_text(&after_para, 0), "para");
+        assert!(link_named(&after_para, "ref", "/url"));
+        let after_quote = parse_markdown("[ref]: /url \"title\nline2\"\n> q\n\n[ref]\n");
+        assert_eq!(after_quote.len(), 2, "{after_quote:?}");
+        assert!(matches!(&after_quote[0], MdBlock::Quote { .. }));
+        assert!(link_named(&after_quote, "ref", "/url"));
+        // 文末：定义与跨行标题都完整消费，不留块。
+        assert!(parse_markdown("[ref]: /url \"title\nline2\"").is_empty());
+        assert!(parse_markdown("[ref]: /url\n\"title\nline2\"").is_empty());
+        // 连续定义：前一条的标题跨行，后一条照收。
+        let two = parse_markdown("[a]: /a \"t1\nx\"\n[b]: /b\n\n[a] [b]\n");
+        assert_eq!(two.len(), 1, "{two:?}");
+        assert!(link_named(&two, "a", "/a"));
+        assert!(link_named(&two, "b", "/b"));
+        // 同一行的标题跨行后不合法/未闭合：整条定义不成立，原行留作正文。
+        for (src, first) in [
+            (
+                "[ref]: /url \"title\nline2\" extra\n\n[ref]\n",
+                "[ref]: /url \"title line2\" extra",
+            ),
+            (
+                "[ref]: /url (title\n(x)\n)\n\n[ref]\n",
+                "[ref]: /url (title (x) )",
+            ),
+        ] {
+            let blocks = parse_markdown(src);
+            assert_eq!(blocks.len(), 2, "{src:?}：{blocks:?}");
+            assert_eq!(para_text(&blocks, 0), first, "{src:?}");
+            assert!(
+                matches!(&blocks[1], MdBlock::Paragraph { spans } if spans_text(spans) == "[ref]"),
+                "{src:?}：{blocks:?}"
+            );
+            assert!(!link_named(&blocks, "ref", "/url"), "{src:?}：{blocks:?}");
+        }
+        // 空行截断 / 标题行打断段落：未闭合 ⇒ 定义不成立，空行/标题按普通块解析。
+        let blank = parse_markdown("[ref]: /url \"title\n\nline2\"\n\n[ref]\n");
+        assert_eq!(blank.len(), 3, "{blank:?}");
+        assert_eq!(para_text(&blank, 0), "[ref]: /url \"title");
+        assert_eq!(para_text(&blank, 1), "line2\"");
+        assert!(!link_named(&blank, "ref", "/url"));
+        let heading = parse_markdown("[ref]: /url \"title\n# h\"\n\n[ref]\n");
+        assert_eq!(heading.len(), 3, "{heading:?}");
+        assert_eq!(para_text(&heading, 0), "[ref]: /url \"title");
+        assert!(
+            matches!(&heading[1], MdBlock::Heading { level: 1, spans } if spans_text(spans) == "h\""),
+            "{heading:?}"
+        );
+        assert!(!link_named(&heading, "ref", "/url"));
+        // 文末仍未闭合：定义不成立，两行留作正文。
+        let eof = parse_markdown("[ref]: /url \"title\nline2\n");
+        assert_eq!(eof.len(), 1, "{eof:?}");
+        assert_eq!(para_text(&eof, 0), "[ref]: /url \"title line2");
+        assert!(!link_named(&eof, "ref", "/url"));
+        // 下一行标题不合法：定义仍成立（无标题），标题样式行留给普通解析。
+        for (src, first) in [
+            (
+                "[ref]: /url\n\"title\nline2\" extra\n\n[ref]\n",
+                "\"title line2\" extra",
+            ),
+            ("[ref]: /url\n(title\n(x))\n\n[ref]\n", "(title (x))"),
+            (
+                "[ref]: /url\n\"title\" \"second\"\n\n[ref]\n",
+                "\"title\" \"second\"",
+            ),
+            (
+                "[ref]: /url\n\"title\nline2\" tail\npara\n\n[ref]\n",
+                "\"title line2\" tail para",
+            ),
+        ] {
+            let blocks = parse_markdown(src);
+            assert_eq!(blocks.len(), 2, "{src:?}：{blocks:?}");
+            assert_eq!(para_text(&blocks, 0), first, "{src:?}");
+            assert!(link_named(&blocks, "ref", "/url"), "{src:?}：{blocks:?}");
+        }
+        // 下一行标题跨到打断段落的标题行：标题不成立，但定义仍成立；标题行照常成标题。
+        let next_heading = parse_markdown("[ref]: /url\n\"title\n# h\"\n\n[ref]\n");
+        assert_eq!(next_heading.len(), 3, "{next_heading:?}");
+        assert_eq!(para_text(&next_heading, 0), "\"title");
+        assert!(
+            matches!(&next_heading[1], MdBlock::Heading { level: 1, spans } if spans_text(spans) == "h\""),
+            "{next_heading:?}"
+        );
+        assert!(link_named(&next_heading, "ref", "/url"));
+        // 下一行标题写到文末仍未闭合：定义成立，标题样式行留作段落。
+        let next_eof = parse_markdown("[ref]: /url\n\"title\nline2\n");
+        assert_eq!(next_eof.len(), 1, "{next_eof:?}");
+        assert_eq!(para_text(&next_eof, 0), "\"title line2");
     }
 
     /// 定义行的「4 格以上是缩进代码」必须与块解析共用同一把 ASCII 列尺子。
