@@ -1373,7 +1373,8 @@ fn table(lines: &[&str], start: usize, defs: &LinkDefs) -> Option<(MdBlock, usiz
             .into_iter()
             .map(|cell| {
                 note_cell_parse();
-                inline_with(cell, defs)
+                let cell = unescape_table_pipes(cell);
+                inline_with(cell.as_ref(), defs)
             })
             .collect(),
         cols,
@@ -1384,7 +1385,8 @@ fn table(lines: &[&str], start: usize, defs: &LinkDefs) -> Option<(MdBlock, usiz
             .into_iter()
             .map(|cell| {
                 note_cell_parse();
-                inline_with(cell, defs)
+                let cell = unescape_table_pipes(cell);
+                inline_with(cell.as_ref(), defs)
             })
             .collect();
         rows.push(normalize_row(row, cols));
@@ -1437,6 +1439,27 @@ fn split_row(line: &str) -> Vec<&str> {
     }
     cells.push(t[start..].trim());
     cells
+}
+
+/// 表格层把 `\|` 还原为格内竖线：摘掉紧邻竖线的那一个反斜杠，再交给行内解析。
+///
+/// `split_row` 保证留在格内的 `|` 前面都是奇数个反斜杠（偶数个已被当真分列）。
+/// 普通文字由行内转义同样会吃掉这个反斜杠，但行内代码段按 CommonMark 不处理
+/// 反斜杠转义——不在这里先摘的话，表格代码段里的 `a \| b` 会在预览里多显示
+/// 一个反斜杠，与 GFM「表格转义不属于代码内容」的口径不符。
+fn unescape_table_pipes(cell: &str) -> std::borrow::Cow<'_, str> {
+    if !cell.contains('|') {
+        return std::borrow::Cow::Borrowed(cell);
+    }
+    let mut out = String::with_capacity(cell.len());
+    for c in cell.chars() {
+        if c == '|' && out.ends_with('\\') {
+            // 格内竖线必来自奇数串：紧邻它的那一个反斜杠是表格转义符本身。
+            out.pop();
+        }
+        out.push(c);
+    }
+    std::borrow::Cow::Owned(out)
 }
 
 /// 单元格数补齐／裁到列数。
@@ -3092,6 +3115,30 @@ mod tests {
             })
             .collect();
         assert_eq!(got, vec![Some(1), Some(2)], "{inside:?}");
+    }
+
+    /// GFM 表格里的 `\|` 首先是**表格层**的转义：先把紧邻竖线的那一个反斜杠
+    /// 摘掉，再把剩下的内容交给行内解析。行内代码段按 CommonMark 不处理反斜杠
+    /// 转义，旧实现把 `\|` 原样留给行内解析 ⇒ 表格的代码段里显示成 `a \| b`；
+    /// GitHub 的渲染是 `a | b`（表格转义不属于代码内容）。
+    #[test]
+    fn escaped_pipe_in_table_code_span_renders_as_a_pipe() {
+        let blocks = parse_markdown("| code | 值 |\n| --- | --- |\n| `a \\| b` | x |\n");
+        let MdBlock::Table { rows, .. } = &blocks[0] else {
+            panic!("期望一张表：{blocks:?}");
+        };
+        assert_eq!(rows[0].len(), 2, "先自证没被切出额外列：{rows:?}");
+        assert_eq!(
+            spans_text(&rows[0][0]),
+            "a | b",
+            "代码段里的表格转义反斜杠应在进代码段前被摘掉"
+        );
+        // 对照：普通文字里的同一格仍渲染为 a | b（摘不摘都同样可见）。
+        let plain = parse_markdown("| code | 值 |\n| --- | --- |\n| a \\| b | x |\n");
+        let MdBlock::Table { rows, .. } = &plain[0] else {
+            panic!("期望一张表：{plain:?}");
+        };
+        assert_eq!(spans_text(&rows[0][0]), "a | b");
     }
 
     /// 表格单元里的 `\|` 是一个竖线字符，不是分列记号。改前它照样分列，多出来那一列被
