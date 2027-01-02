@@ -280,3 +280,22 @@ fn table_export_maps_rows_and_drops_separator_and_blank_bookmarks() {
         "空行 1 与分隔行 2 均无输出行，它们自己的书签必须全部丢弃"
     );
 }
+
+/// TSV 以制表符定列，格内的字面制表符不能被原样带出去：否则导出后同一行会
+/// 被拆成比表格更多的列（表头甚至还多出半截正文），粘进表格软件整行错位。
+/// TSV 没有公认的引号规则，与换行同口径折成空格，保证每行恰为表格列数。
+#[test]
+fn table_export_to_tsv_folds_literal_tabs_inside_cells_to_spaces() {
+    let src = "| a\tb | c |\n| --- | --- |\n| 1\t2 | 3 |\n";
+    let mut app = app_with(src);
+    dispatch(&mut app, Message::Edit(EditOp::TableToDelimited('\t')));
+    let out = app.cur_handle.borrow().doc.to_text();
+    assert_eq!(
+        out, "a b\tc\n1 2\t3\n",
+        "格内制表符必须折成空格，不能被当成 TSV 列分隔符：{out:?}"
+    );
+    assert!(
+        out.lines().all(|line| line.split('\t').count() == 2),
+        "每行都必须恰好两列：{out:?}"
+    );
+}

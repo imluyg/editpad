@@ -163,7 +163,7 @@ pub enum ExportSkip {
 ///
 /// 行界沿用首个非空行那一种；末尾有没有行尾按输入原样保持。逗号/分号档按 CSV
 /// 规则给「含分隔符、引号或换行」的格子加引号（内部引号两个一组）；制表符档不加
-/// 引号（TSV 没有公认的引号规则），只把格内换行折成空格。
+/// 引号（TSV 没有公认的引号规则），只把格内换行与制表符折成空格。
 pub fn table_to_delimited(src: &str, delim: char) -> Result<String, ExportSkip> {
     table_to_delimited_with_map(src, delim).map(|(text, _)| text)
 }
@@ -250,7 +250,9 @@ fn quote_cell(cell: &str, delim: char) -> String {
                 cell.to_owned()
             }
         }
-        _ => cell.replace(['\n', '\r'], " "),
+        // 制表符档：换行与字面制表符都折成空格——后者本就是这个 TSV 的列分隔符，
+        // 原样带出去会把一格拆成两列。
+        _ => cell.replace(['\n', '\r', '\t'], " "),
     }
 }
 
