@@ -2107,19 +2107,39 @@ fn run_len(s: &str, c: char) -> usize {
 }
 
 /// 强调用的"下一个候选闭栏"：返回（串内字节偏移，这一串的长度）。
-/// 与 [`find_run`] 的差别就是要**带出串长**，好让调用方跳过不合格的候选继续往后找。
+/// 与 [`find_exact_run`] 的差别就是要**带出串长**，好让调用方跳过不合格的候选继续往后找。
+///
+/// 前瞻扫描复用行内解析对"哪些字节不是分隔符"的同一套判据：反斜杠转义吞掉紧跟
+/// 的一个字符（`\*`/`\_`/`\~` 是字面标点），行内代码段整段跳过（反引号串按
+/// `run_len`/`find_exact_run` 配对，未配对的串按字面量只跳过反引号本身）。
 fn next_emphasis_run(s: &str, c: char, min: usize) -> Option<(usize, usize)> {
     let mut offset = 0usize;
     while offset < s.len() {
         let ch = s[offset..].chars().next()?;
-        if ch == c {
-            let run = run_len(&s[offset..], c);
-            if run >= min {
-                return Some((offset, run));
+        match ch {
+            '\\' => {
+                offset += ch.len_utf8();
+                if offset < s.len() {
+                    let escaped = s[offset..].chars().next()?;
+                    offset += escaped.len_utf8();
+                }
             }
-            offset += run * ch.len_utf8();
-        } else {
-            offset += ch.len_utf8();
+            '`' => {
+                let run = run_len(&s[offset..], '`');
+                if let Some(close) = find_exact_run(&s[offset + run..], '`', run) {
+                    offset += run + close + run;
+                } else {
+                    offset += run;
+                }
+            }
+            _ if ch == c => {
+                let run = run_len(&s[offset..], c);
+                if run >= min {
+                    return Some((offset, run));
+                }
+                offset += run * ch.len_utf8();
+            }
+            _ => offset += ch.len_utf8(),
         }
     }
     None
@@ -3847,6 +3867,70 @@ mod tests {
             inline("*斜*体"),
             vec![styled("斜", MD_ITALIC), MdSpan::plain("体")]
         );
+    }
+
+    /// 强调闭栏的**前瞻扫描**只把真分隔符当候选：`\*`/`\_`/`\~` 是转义后的字面标点，
+    /// 行内代码段里的同种字符是代码内容，都不能收口。旧 `next_emphasis_run` 逐字符找同种
+    /// 字符 ⇒ `*a \* b*` 在转义处提前收口并留下孤立反斜杠和尾巴；`*a `b*c` d*` 在代码段
+    /// 中间收口、反引号被拆散；粗体与删除线同病。
+    #[test]
+    fn emphasis_closers_skip_escaped_markers_and_code_spans() {
+        assert_eq!(
+            inline("*a \\* b*"),
+            vec![styled("a * b", MD_ITALIC)],
+            "转义星号是字面量，不能当闭栏"
+        );
+        assert_eq!(
+            inline("_a \\_ b_"),
+            vec![styled("a _ b", MD_ITALIC)],
+            "转义下划线是字面量"
+        );
+        assert_eq!(
+            inline("**a \\** b**"),
+            vec![styled("a ** b", MD_BOLD)],
+            "粗体中间的 \\* 与紧随的 * 都是正文"
+        );
+        assert_eq!(
+            inline("~~a \\~~ b~~"),
+            vec![styled("a ~~ b", MD_STRIKE)],
+            "删除线同口径"
+        );
+        assert_eq!(
+            inline("*a `b*c` d*"),
+            vec![
+                styled("a ", MD_ITALIC),
+                styled("b*c", MD_ITALIC | MD_CODE),
+                styled(" d", MD_ITALIC),
+            ],
+            "代码段里的 * 不能提前收口，反引号必须成对"
+        );
+        assert_eq!(
+            inline("**a `b**c` d**"),
+            vec![
+                styled("a ", MD_BOLD),
+                styled("b**c", MD_BOLD | MD_CODE),
+                styled(" d", MD_BOLD),
+            ],
+            "粗体里的代码段同样受保护"
+        );
+        assert_eq!(
+            inline("*a ``b`c*d`` e*"),
+            vec![
+                styled("a ", MD_ITALIC),
+                styled("b`c*d", MD_ITALIC | MD_CODE),
+                styled(" e", MD_ITALIC),
+            ],
+            "双反引号代码段按等长闭合串整段跳过"
+        );
+        // 对照：未配对的反引号只是字面量，不能把真正的闭栏一起吞掉。
+        assert_eq!(inline("*a ` b*"), vec![styled("a ` b", MD_ITALIC)]);
+        // 对照：转义的反引号不开代码段，紧随其后的 `*` 仍是可用的闭栏。
+        assert_eq!(
+            inline("*a \\`b* c*"),
+            vec![styled("a `b", MD_ITALIC), MdSpan::plain(" c*")]
+        );
+        // 对照：转义的开栏仍不成样式。
+        assert_eq!(inline("\\*a*"), vec![MdSpan::plain("*a*")]);
     }
 
     /// HTML 标签**除了 `<br>`** 都按字面量（本解析器不渲 HTML）。`<br>` 单独立出来
