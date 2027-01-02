@@ -2573,6 +2573,8 @@ fn find_bracket(s: &str) -> Option<usize> {
 /// 尖括号目标 `<…>` 里的 `)` 属于路径（不是层级）；引号标题 `"…"`/`'…'` 里的
 /// `)` 属于标题；无标题时裸目标只按**未转义**的平衡括号数层级：`\)`/`\(` 是目标
 /// 内容的字面标点，不算层级也不收口，`\>` 在尖括号目标里同样不是收口。
+/// 标题必须与目标用空白分隔（`<a b>"t"` 不是链接）；括号标题里不允许未转义的
+/// `(`（`(ti(t)le)` 整条不成链，`(ti\)tle)` 合法）。
 /// 旧实现把所有 `)` 一律当层级，于是带 `)` 的本地路径整条不成链、带 `)` 的标题
 /// 让链接提前收口并留下 `")` 尾巴；`a\)b` 更是把目标截成 `a\` 并泄漏 `b)`。
 fn find_paren(s: &str) -> Option<usize> {
@@ -2619,16 +2621,23 @@ fn find_paren(s: &str) -> Option<usize> {
             return None;
         }
     }
+    let mut separated = false;
     while let Some(c) = s[i..].chars().next() {
         if !c.is_whitespace() {
             break;
         }
+        separated = true;
         i += c.len_utf8();
     }
     let c = s[i..].chars().next()?;
     match c {
         ')' => Some(i),
+        // 标题必须与目标用空白分隔（规范：两者同时出现时必须有空格/Tab/换行）；
+        // `[x](<a b>"title")` 这种紧贴的写法不是链接。
         c if c == '"' || c == '\'' => {
+            if !separated {
+                return None;
+            }
             let quote = c;
             i += quote.len_utf8();
             let mut closed = false;
@@ -2663,14 +2672,23 @@ fn find_paren(s: &str) -> Option<usize> {
             }
         }
         '(' => {
-            let mut title_depth = 0usize;
+            if !separated {
+                return None;
+            }
+            // 括号标题不能含未转义的 `(` 或 `)`（转义的 `\(`/`\)` 是标题内容）；
+            // 旧实现按 title_depth 计嵌套，把 `[x](/url (ti(t)le))` 当合法标题。
+            i += 1;
             while i < s.len() {
                 let ch = s[i..].chars().next()?;
-                if ch == '(' {
-                    title_depth += 1;
-                } else if ch == ')' {
-                    title_depth -= 1;
-                    if title_depth == 0 {
+                match ch {
+                    '\\' => {
+                        i += ch.len_utf8();
+                        if let Some(escaped) = s[i..].chars().next() {
+                            i += escaped.len_utf8();
+                        }
+                    }
+                    '(' => return None,
+                    ')' => {
                         i += ch.len_utf8();
                         while let Some(w) = s[i..].chars().next() {
                             if !w.is_whitespace() {
@@ -2683,15 +2701,8 @@ fn find_paren(s: &str) -> Option<usize> {
                             _ => None,
                         };
                     }
-                } else if ch == '\\' {
-                    i += ch.len_utf8();
-                    if i < s.len() {
-                        let escaped = s[i..].chars().next()?;
-                        i += escaped.len_utf8();
-                    }
-                    continue;
+                    _ => i += ch.len_utf8(),
                 }
-                i += ch.len_utf8();
             }
             None
         }
@@ -4096,6 +4107,71 @@ mod tests {
         );
     }
 
+    /// 行内链接的标题与目标必须用空白分隔（`<a b>"title"`/`<a b>(title)` 整条不成链），
+    /// 括号标题里不许有未转义的 `(`（`(ti(t)le)` 不成链，`(ti\)tle)` 与 `(a\(b)` 合法），
+    /// 标题后只允许空白再接 `)`。旧 `find_paren` 对括号标题按深度计嵌套且不检查
+    /// 目标与标题间的空白，`[x](/url (ti(t)le))`、`[x](<a b>"title")` 都被错误接受。
+    /// 空白分隔按 CommonMark 规范接受空格、Tab、换行（commonmark.js 现量拒绝 Tab，
+    /// 与定义行同属参考实现偏差，按规范来）。
+    #[test]
+    fn inline_link_title_separation_and_paren_rules() {
+        let linked = |src: &str| -> Vec<(String, String)> {
+            inline(src)
+                .into_iter()
+                .filter(|s| s.is_link())
+                .map(|s| (s.text, s.link.unwrap_or_default()))
+                .collect()
+        };
+        let u = |s: &str| s.to_owned();
+        // 合法：带转义括号的括号标题、有空白分隔的括号/引号标题、括号标题后空白。
+        for (src, dest) in [
+            ("[x](/url (title))", "/url"),
+            ("[x](/url (ti\\)tle))", "/url"),
+            ("[x](/url (a\\(b))", "/url"),
+            ("[x](/url (a\\)b))", "/url"),
+            ("[x](/url (title) )", "/url"),
+            ("[x](/url  \"title\")", "/url"),
+            ("[x](<a b> \"title\")", "a b"),
+            ("[x](<a b> (title))", "a b"),
+            ("[x](/url\n\"title\")", "/url"),
+            ("[x](/url\t\"title\")", "/url"),
+        ] {
+            assert_eq!(linked(src), vec![(u("x"), u(dest))], "{src:?} 应是合法链接");
+        }
+        // 非法：括号标题内未转义 `(`、目标与标题紧贴、标题后多余内容、未闭合标题。
+        for src in [
+            "[x](/url (ti(t)le))",
+            "[x](/url (a(b)))",
+            "[x](<a b>\"title\")",
+            "[x](<url>\"title\")",
+            "[x](<a b>(title))",
+            "[x](/url (title) extra)",
+            "[x](/url \"title\" junk)",
+            "[x](/url not a title)",
+            "[x](/url \"title\" \"second\")",
+            "[x](/url \"title)",
+            "[x](/url (title)",
+            "[x](/url \"a\" (b))",
+        ] {
+            assert_eq!(
+                linked(src),
+                Vec::<(String, String)>::new(),
+                "{src:?} 不成链"
+            );
+            assert_eq!(inline(src), vec![MdSpan::plain(src)], "{src:?} 原样字面量");
+        }
+        // 对照：无空白时引号/括号属于裸目标的一部分，括号仍按平衡计入。
+        assert_eq!(
+            linked("[x](/url\"title\")"),
+            vec![(u("x"), u("/url\"title\""))]
+        );
+        assert_eq!(linked("[x](/url((ok)))"), vec![(u("x"), u("/url((ok))"))]);
+        // 对照：双引号标题里转义的匹配引号仍是标题内容。
+        assert_eq!(linked("[x](/url \"ti\\\"tle\")"), vec![(u("x"), u("/url"))]);
+        // 对照（既定口径）：空目标仍按字面量。
+        assert_eq!(inline("[x]()"), vec![MdSpan::plain("[x]()")]);
+        assert_eq!(inline("[x](<>)"), vec![MdSpan::plain("[x](<>)")]);
+    }
     /// 链接标签里的 `]` 只有**未被转义**才算收口；写在行内代码段里的 `]` 也属于
     /// 代码内容。旧 find_bracket 无条件计数 ⇒ `[a \] b](url)` 标签提前结束，
     /// `[a `]` b](url)` 被代码段里的 `]` 截断，两条合法链接都退回字面量。
